@@ -533,16 +533,14 @@ mod with_postgres {
         assert_no_password(&db, "process listing", &listing);
         let (status, _) = http(&server.addr, "GET", "/healthz", &[], "");
         assert_eq!(status, 200);
-        drop(server);
-        assert_no_password(&db, "serve stderr", &stderr.text());
+        assert_no_password(&db, "serve stderr", &stderr.after_exit(server));
 
         // A server from the environment: the same.
         let (server, stderr) = spawn_capturing(serve(&db.url()));
         assert_no_password(&db, "process listing", &process_listing(&server));
         let (status, _) = http(&server.addr, "GET", "/healthz", &[], "");
         assert_eq!(status, 200);
-        drop(server);
-        assert_no_password(&db, "serve stderr", &stderr.text());
+        assert_no_password(&db, "serve stderr", &stderr.after_exit(server));
 
         // A failure names the target, never the password.
         let out = run_with_url(&["admin", "security-log"], &db.url_on_port(1));
@@ -578,8 +576,7 @@ mod with_postgres {
         let (server, stderr) = spawn_capturing(cmd);
         let (status, _) = http(&server.addr, "GET", "/healthz", &[], "");
         assert_eq!(status, 200);
-        drop(server);
-        let text = stderr.text();
+        let text = stderr.after_exit(server);
         assert_eq!(text.matches("--data-dir is ignored").count(), 1, "{text}");
         assert!(
             !std::path::Path::new(dir).exists(),
