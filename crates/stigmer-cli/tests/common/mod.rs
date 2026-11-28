@@ -1,4 +1,4 @@
-//! Helpers shared by the stigmer-cli end-to-end tests: build and locate the binaries, start the
+//! Helpers shared by the stigmer-cli end-to-end tests: locate (and for stigmerd, build) the binaries, start the
 //! real stigmerd under a kill-on-drop guard, run the CLI with an isolated environment, and a tiny
 //! capture server that records what the CLI sends.
 #![allow(dead_code)] // each test crate uses a different subset
@@ -6,6 +6,7 @@
 pub mod fixtures;
 pub mod tls;
 
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -36,44 +37,75 @@ pub fn isolate(cmd: &mut Command) -> &mut Command {
         .env("XDG_CONFIG_HOME", home.join("config"))
 }
 
-fn bin_dir() -> PathBuf {
-    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+/// The workspace target directory, as Cargo uses it for this run.
+fn target_dir() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR").map_or_else(
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"),
         PathBuf::from,
-    );
-    target.join("debug")
+    )
 }
 
-/// Builds both binaries once per test process and returns their directory.
-fn built_bin_dir() -> &'static PathBuf {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
+/// The CLI binary. Cargo builds it for this package's tests before any test runs and names it
+/// in `CARGO_BIN_EXE_stigmer`; no test rebuilds it.
+pub fn cli_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_stigmer"))
+}
+
+/// The stigmerd binary, built for this test process.
+///
+/// stigmerd is another package's binary, so Cargo does not build it for these tests (that needs
+/// the unstable artifact dependencies); the first caller in each test process runs
+/// `cargo build -p stigmerd`. Even when nothing changed, Cargo then re-links
+/// `target/debug/stigmerd` into place (it removes the old link first), so the file briefly
+/// does not exist. Two rules keep that from hitting a spawn:
+///
+/// - Only stigmerd is built here, never the CLI: the CLI binary that every test spawns
+///   (`cli_bin`) is never replaced while tests run. Building `-p stigmer-cli` here used to
+///   re-link it under the feet of tests running in parallel threads ("spawn child: NotFound").
+/// - The build runs under an exclusive lock on a file in the target directory, and each test
+///   process then holds a shared lock on it until it exits. Another test process (a parallel
+///   test runner) waits for every process still using the binary before it rebuilds.
+pub fn stigmerd_bin() -> &'static Path {
+    static BUILT: OnceLock<(PathBuf, File)> = OnceLock::new();
+    let (path, _held) = BUILT.get_or_init(|| {
+        let target = target_dir();
+        std::fs::create_dir_all(&target).expect("target dir");
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(target.join("stigmer-cli-tests-stigmerd.lock"))
+            .expect("open the stigmerd build lock");
+        lock.lock().expect("lock to build stigmerd");
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let status = Command::new(cargo)
-            .args([
-                "build",
-                "-q",
-                "--locked",
-                "-p",
-                "stigmerd",
-                "-p",
-                "stigmer-cli",
-            ])
+            .args(["build", "-q", "--locked", "-p", "stigmerd"])
             .status()
             .expect("run cargo build");
-        assert!(status.success(), "cargo build failed");
-        bin_dir()
-    })
+        assert!(status.success(), "cargo build -p stigmerd failed");
+        // Built: from now on this process only reads the binary. A builder elsewhere may slip
+        // in between these two calls; then this process waits for that build and uses its
+        // output, which is just as fresh.
+        lock.unlock().expect("unlock the stigmerd build lock");
+        lock.lock_shared().expect("share the stigmerd build lock");
+        let file = if cfg!(windows) {
+            "stigmerd.exe"
+        } else {
+            "stigmerd"
+        };
+        (target.join("debug").join(file), lock)
+    });
+    path
 }
 
-/// The path of a freshly built workspace binary.
+/// The path of a workspace binary: `stigmer` (the CLI) or `stigmerd`.
 pub fn bin(name: &str) -> PathBuf {
-    let file = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
-    };
-    built_bin_dir().join(file)
+    match name {
+        "stigmer" => cli_bin(),
+        "stigmerd" => stigmerd_bin().to_owned(),
+        other => panic!("no workspace binary named {other:?}"),
+    }
 }
 
 /// Kills the child on drop so a failing test cannot leak a process. The child is put under the
@@ -136,7 +168,7 @@ impl CliUser {
 
     /// `stigmer <args>` with STIGMER_* cleared and this user's HOME and XDG_CONFIG_HOME.
     pub fn cmd(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_stigmer"));
+        let mut cmd = Command::new(cli_bin());
         for name in CLI_ENV {
             cmd.env_remove(name);
         }
@@ -394,7 +426,7 @@ impl Stigmerd {
     /// Runs `stigmerd admin <args> --data-dir <data dir>` to completion; the server must be
     /// stopped first.
     pub fn admin(&self, args: &[&str]) -> Run {
-        let mut cmd = Command::new(bin("stigmerd"));
+        let mut cmd = Command::new(stigmerd_bin());
         cmd.arg("admin")
             .args(args)
             .arg("--data-dir")
@@ -425,7 +457,7 @@ impl Stigmerd {
     }
 
     fn serve(&mut self, bind: &str) {
-        let mut cmd = Command::new(bin("stigmerd"));
+        let mut cmd = Command::new(stigmerd_bin());
         cmd.args(["serve", "--bind", bind, "--data-dir"])
             .arg(Self::data_dir(self.dir.path()))
             .args(&self.extra)
