@@ -323,3 +323,48 @@ impl Backend {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        store: StoreArgs,
+    }
+
+    /// The safety-poll interval the store would be opened with, for these extra flags.
+    fn poll_interval(extra: &[&str]) -> Duration {
+        let mut args = vec![
+            "stigmerd",
+            "--database-url",
+            "postgres://stigmer@127.0.0.1:1/stigmer",
+        ];
+        args.extend_from_slice(extra);
+        let cli = Cli::try_parse_from(args).expect("parse the flags");
+        match cli.store.plan() {
+            Ok(Plan::Postgres(plan)) => plan.options.poll_interval,
+            Ok(Plan::Sqlite { .. }) => panic!("a database URL must plan Postgres"),
+            Err(_) => panic!("the flags were refused"),
+        }
+    }
+
+    /// The two-replica end-to-end tests prove a wake came through NOTIFY by setting this flag to
+    /// its maximum; a flag that was accepted but ignored would leave the 2 s default and let
+    /// them pass on the poll alone. This pins the flag to the store's options.
+    #[test]
+    fn the_poll_interval_flag_reaches_the_store_options() {
+        assert_eq!(poll_interval(&[]), Duration::from_secs(2));
+        assert_eq!(poll_interval(&[]), DEFAULT_POLL_INTERVAL);
+        assert_eq!(
+            poll_interval(&["--db-poll-interval-ms", "60000"]),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            poll_interval(&["--db-poll-interval-ms", "100"]),
+            Duration::from_millis(100)
+        );
+    }
+}
