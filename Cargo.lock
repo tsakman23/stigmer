@@ -1605,9 +1605,11 @@ dependencies = [
  "stigmer-api",
  "stigmer-core",
  "stigmer-store",
+ "stigmer-store-postgres",
  "stigmer-store-sqlite",
  "tempfile",
  "tokio",
+ "tokio-postgres",
  "ureq",
  "webpki-root-certs",
 ]
