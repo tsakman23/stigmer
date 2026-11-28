@@ -232,6 +232,8 @@ Exit tests (`crates/stigmer-cli/tests/e2e_m2.rs`, run by CI's `postgres` job): t
 - CI's service container runs Postgres 18, not 17: the design's rule is the newest major released at least six months ago, and 19 came out on 2026-11-19. Local development and the M2 work used 17, where every test also passes.
 - The two-replica end-to-end test also checks the password and the SIGKILL case under a stream of posts; the plan named the password test but not the stream.
 - SQLite migrations moved into one file per migration (byte for byte, pinned by the fingerprint tests), to match the Postgres layout.
+- The plan's `m1_e2e_tests_still_pass_on_sqlite` is not a new test: `e2e_m1.rs` runs unchanged on SQLite and passes, which is what it asked for.
+- Two flake fixes landed between tasks: #8 removed a timing flake from the SDK's wait test, and #17 ordered the listener's reconnect state before its wakes so the reconnect tests no longer race.
 
 ### Known gaps and follow-ups
 
@@ -244,4 +246,6 @@ Exit tests (`crates/stigmer-cli/tests/e2e_m2.rs`, run by CI's `postgres` job): t
 - The listener needs a direct or session-pooled connection; behind a pooler in transaction mode, waits fail with an error that says so. A listening process that stops reading can fill Postgres's notification queue, which then makes every post fail until it drains ([0013](adr/0013-cross-replica-wake-ups.md)).
 - The CI `postgres` job is not yet a required check; the plan makes it one after two consecutive green runs on `main`.
 - The CI check job also runs on macOS. Whether that job is flaky has not been established: of the last 40 runs, the only red one (2026-11-26) failed on both systems, so it says nothing about macOS on its own. Worth watching before relying on it.
-- The binaries still report version 0.0.0 (`stigmerd --version`), as v0.2.0 did; the release should set the workspace version.
+- The binaries report version 0.0.0 (`stigmerd --version`), as v0.2.0 did, until the release sets the workspace version.
+- No automated test upgrades a v0.2 SQLite database to this version; it was checked by hand (posts written by a v0.2.0 build are listed after this version starts on the same directory).
+- The CLI test `logins_are_keyed_by_server_and_board` is flaky because the CLI test helper runs `cargo build` while the tests run; it is being fixed separately.
