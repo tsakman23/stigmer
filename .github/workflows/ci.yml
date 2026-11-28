@@ -41,9 +41,16 @@ jobs:
       - run: "cargo test --locked --workspace --exclude stigmer-store-postgres -- --skip with_postgres::"
       - run: cargo deny --locked check
 
-  # Runs the Postgres store, and stigmerd on Postgres, against a real Postgres 17. Without
-  # STIGMER_TEST_DATABASE_URL (or, for the TLS tests, STIGMER_TEST_PG_BIN) these tests fail on CI
-  # by design, so they never pass by silently skipping.
+  # Runs the Postgres store, stigmerd on Postgres and the two-replica end-to-end test against a
+  # real Postgres. Without STIGMER_TEST_DATABASE_URL (or, for the TLS tests, STIGMER_TEST_PG_BIN)
+  # these tests fail on CI by design, so they never pass by silently skipping.
+  #
+  # The service container pins Postgres 18: the newest major released at least six months ago
+  # (the M2 design's rule, so CI tests what most deployments run rather than a brand-new major).
+  # Checked on 2026-11-28 against https://www.postgresql.org/support/versioning/: 18 was first
+  # released 2025-09-25 and is supported until 2030-11-14; 19 came out 2026-11-19, under six
+  # months ago. The postgres:18 tag on Docker Hub was current (updated 2026-11-26) that day.
+  # Re-check when 19 turns six months old (2027-05-19).
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -51,7 +58,7 @@ jobs:
       STIGMER_TEST_DATABASE_URL: postgres://stigmer:stigmer@localhost:5432/stigmer_test
     services:
       postgres:
-        image: postgres:17
+        image: postgres:18
         env:
           POSTGRES_USER: stigmer
           POSTGRES_PASSWORD: stigmer
@@ -86,8 +93,13 @@ jobs:
           test -x "$bin/initdb" && test -x "$bin/pg_ctl"
           echo "STIGMER_TEST_PG_BIN=$bin" >> "$GITHUB_ENV"
       - run: cargo test --locked -p stigmer-store-postgres
-      # Every crate's with_postgres tests (the check job skips them), so a new one anywhere runs here.
-      - run: "cargo test --locked --workspace --exclude stigmer-store-postgres -- with_postgres::"
+      # Every crate's with_postgres tests (the check job skips them), so a new one anywhere runs
+      # here: stigmerd's and the other crates' first, then the CLI's on their own step.
+      - run: "cargo test --locked --workspace --exclude stigmer-store-postgres --exclude stigmer-cli -- with_postgres::"
+      # Two real stigmerd processes on one database (crates/stigmer-cli/tests/e2e_m2.rs), and any
+      # other with_postgres test of the CLI crate.
+      - name: Two-replica end-to-end
+        run: "cargo test --locked -p stigmer-cli -- with_postgres::"
 
   sdk:
     runs-on: ubuntu-latest
