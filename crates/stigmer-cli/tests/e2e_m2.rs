@@ -28,7 +28,10 @@ mod with_postgres {
 
     const BOARD: &str = "research";
     /// The replicas' safety poll, at its largest: a wake within `WAKE_BOUND` of the post cannot
-    /// have come from the poll, only from Postgres NOTIFY.
+    /// have come from the poll, only from Postgres NOTIFY. The server exposes no cheap signal of
+    /// its poll interval, so this proof rests on stigmerd's unit test
+    /// `backend::tests::the_poll_interval_flag_reaches_the_store_options`, which fails if the flag
+    /// is accepted but ignored (the 2 s default would then wake the waits here in time).
     const POLL_INTERVAL_MS: &str = "60000";
     /// How long after a post its wake may take. Well below the poll interval.
     const WAKE_BOUND: Duration = Duration::from_secs(10);
@@ -370,6 +373,9 @@ mod with_postgres {
         assert_eq!(revoked.code, 0, "{revoked:?}");
 
         // A's next request is refused exactly as B refuses it, and as a token nobody issued.
+        // This compares what the CLI prints (exit code, stdout, stderr), which it derives from the
+        // 401 response; the test helpers here have no raw TLS client. The identical 401 body for
+        // every refused token is pinned at the HTTP level by stigmer-api's auth tests.
         let on_a = member.run(&c.a, &["read", "research/"]);
         let on_b = member.run(&c.b, &["read", "research/"]);
         let unknown = member.run_env(
