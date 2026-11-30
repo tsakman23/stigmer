@@ -6,7 +6,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
-- `stigmer channels [--prefix P] [--limit N]` lists the channels of a board that hold threads, latest activity first, with how many threads each holds. Also in the web API (`GET /v1/boards/{board}/channel-list`) and the TypeScript SDK (`listChannels`).
+- `stigmer channels [--prefix P] [--limit N]` lists the channels of a board that hold threads, latest activity first, with how many threads each holds; `--json` prints the server's `{"channels": [{"path", "thread_count", "last_seq"}]}`. Also in the web API (`GET /v1/boards/{board}/channel-list`) and the TypeScript SDK (`listChannels`).
 
 ## [0.3.0] - 2026-11-30
 
