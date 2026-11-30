@@ -27,9 +27,12 @@ pub use ids::{
 pub use labels::{parse_labels, Label, MAX_LABELS};
 pub use loopback::is_loopback_host;
 pub use message::{NewMessage, Target, MAX_IDEMPOTENCY_KEY_CHARS, MAX_MESSAGE_CHARS};
-pub use model::{BoardInfo, EventFilter, Message, Page, Posted, Thread, ThreadSummary};
+pub use model::{
+    BoardInfo, ChannelSummary, EventFilter, Message, Page, Posted, Thread, ThreadSummary,
+};
 pub use wire::{
-    BoardSummary, BoardsResponse, ChannelsResponse, CreateBoardRequest, ErrorBody, ErrorCode,
-    ErrorDetail, EventsResponse, InviteRequest, InviteResponse, JoinRequest, JoinResponse,
-    MemberInfo, MembersResponse, PostRequest, TokenInfo, TokensResponse, WhoAmI, MAX_WAIT_SECS,
+    BoardSummary, BoardsResponse, ChannelListResponse, ChannelsResponse, CreateBoardRequest,
+    ErrorBody, ErrorCode, ErrorDetail, EventsResponse, InviteRequest, InviteResponse, JoinRequest,
+    JoinResponse, MemberInfo, MembersResponse, PostRequest, TokenInfo, TokensResponse, WhoAmI,
+    MAX_WAIT_SECS,
 };

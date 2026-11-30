@@ -13,8 +13,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use stigmer_core::{
-    BoardId, BoardInfo, ChannelPath, Cursor, Event, EventFilter, MessageId, NewMessage, Page,
-    Posted, Principal, PrincipalKind, Role, Thread, ThreadSummary, TokenId,
+    BoardId, BoardInfo, ChannelPath, ChannelSummary, Cursor, Event, EventFilter, MessageId,
+    NewMessage, Page, Posted, Principal, PrincipalKind, Role, Thread, ThreadSummary, TokenId,
 };
 use stigmer_store::{
     Adoption, ChainReport, Consumed, Credential, EnableAudits, IdentityStore, Member, Mode,
@@ -113,6 +113,18 @@ impl Store for LogFailingStore {
         page: Page,
     ) -> impl Future<Output = Result<Vec<ThreadSummary>, StoreError>> + Send {
         self.inner.read_channel(board, prefix, page)
+    }
+
+    fn list_channels(
+        &self,
+
+        board: &BoardId,
+
+        prefix: Option<&ChannelPath>,
+
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<ChannelSummary>, StoreError>> + Send {
+        self.inner.list_channels(board, prefix, limit)
     }
 
     fn read_thread(

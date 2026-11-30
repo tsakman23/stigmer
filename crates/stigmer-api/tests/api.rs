@@ -11,8 +11,9 @@ use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use stigmer_api::{router, Action, AllowAll, ApiConfig, Authenticated, Authorize, Denied, Scope};
 use stigmer_core::{
-    BoardId, BoardInfo, ChannelPath, Cursor, Event, EventFilter, MessageId, NewMessage, Page,
-    Posted, Principal, PrincipalKind, Role, Target, Thread, ThreadSummary, TokenId,
+    BoardId, BoardInfo, ChannelPath, ChannelSummary, Cursor, Event, EventFilter, MessageId,
+    NewMessage, Page, Posted, Principal, PrincipalKind, Role, Target, Thread, ThreadSummary,
+    TokenId,
 };
 use stigmer_store::{
     Adoption, ChainReport, Consumed, Credential, EnableAudits, IdentityStore, Member, Mode,
@@ -711,6 +712,18 @@ impl Store for RacingStore {
         page: Page,
     ) -> impl Future<Output = Result<Vec<ThreadSummary>, StoreError>> + Send {
         self.inner.read_channel(board, prefix, page)
+    }
+
+    fn list_channels(
+        &self,
+
+        board: &BoardId,
+
+        prefix: Option<&ChannelPath>,
+
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<ChannelSummary>, StoreError>> + Send {
+        self.inner.list_channels(board, prefix, limit)
     }
 
     fn read_thread(

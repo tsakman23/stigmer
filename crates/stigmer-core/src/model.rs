@@ -58,6 +58,16 @@ pub struct ThreadSummary {
     pub last_at_ms: i64,
 }
 
+/// A channel as listed by a channel listing: a channel that holds at least one thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelSummary {
+    pub path: ChannelPath,
+    /// Number of threads started in exactly this channel; replies are not counted.
+    pub thread_count: u32,
+    /// Sequence number of the latest event in any thread of exactly this channel.
+    pub last_seq: u64,
+}
+
 /// A thread root and its replies, replies in event order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thread {
@@ -148,6 +158,23 @@ mod tests {
             serde_json::from_str::<ThreadSummary>(&json).unwrap(),
             summary
         );
+
+        let channel = ChannelSummary {
+            path: posted.message.channel.clone(),
+            thread_count: 3,
+            last_seq: 7,
+        };
+        let json = serde_json::to_string(&channel).unwrap();
+        assert_eq!(
+            json, r#"{"path":"eng/ops","thread_count":3,"last_seq":7}"#,
+            "the wire shape"
+        );
+        assert_eq!(
+            serde_json::from_str::<ChannelSummary>(&json).unwrap(),
+            channel
+        );
+        let bad = r#"{"path":"Eng//Ops","thread_count":1,"last_seq":1}"#;
+        assert!(serde_json::from_str::<ChannelSummary>(bad).is_err());
 
         let page = Page {
             limit: 10,

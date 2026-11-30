@@ -15,7 +15,9 @@ pub use identity::{
     NewCredential, NewInvite, NewJoinCredential, SecurityEvent, SecurityEventKind,
 };
 
-pub use stigmer_core::{BoardInfo, EventFilter, Message, Page, Posted, Thread, ThreadSummary};
+pub use stigmer_core::{
+    BoardInfo, ChannelSummary, EventFilter, Message, Page, Posted, Thread, ThreadSummary,
+};
 
 /// The kind of thing a lookup did not find.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +176,21 @@ pub trait Store: Send + Sync + 'static {
         page: Page,
     ) -> impl Future<Output = Result<Vec<ThreadSummary>, StoreError>> + Send;
 
+    /// Lists the channels of the board that hold at least one thread, under `prefix` (whole
+    /// path segments: `research` matches `research/tls` but not `research2`; `None` lists
+    /// every channel). Each entry counts the threads started in exactly that channel and carries
+    /// the sequence number of the latest event in any of them (ADR 0015's summary table). Ordered
+    /// by that sequence, descending, then by path, ascending; never by wall-clock time. `limit`
+    /// is clamped to 1..=500.
+    ///
+    /// An unknown board is `NotFound` with `Entity::Board`. Works on archived boards.
+    fn list_channels(
+        &self,
+        board: &BoardId,
+        prefix: Option<&ChannelPath>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<ChannelSummary>, StoreError>> + Send;
+
     /// Reads a thread root and its replies in event order. `NotFound` with `Entity::Thread`
     /// unless `thread` is a thread root on `board`: an id that does not exist, a reply's id, and
     /// any id on an unknown board all report the thread, not the board. Works on archived boards.
@@ -329,6 +346,7 @@ mod tests {
             before: None,
         };
         assert_send(store.read_channel(board, &prefix, page));
+        assert_send(store.list_channels(board, Some(&prefix), 1));
         assert_send(store.read_thread(board, &thread));
         let filter = EventFilter::default();
         assert_send(store.events_after(board, None, &filter, 1));
