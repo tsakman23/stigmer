@@ -1,14 +1,15 @@
 //! Thread and channel reads.
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
-use stigmer_core::{BoardId, ChannelPath, Label, Message, MessageId, Principal};
+use stigmer_core::{
+    BoardId, ChannelPath, Label, Message, MessageId, Principal, CHANNEL_LIST_MAX_LIMIT,
+};
 use stigmer_store::{ChannelSummary, Entity, Page, StoreError, Thread, ThreadSummary};
 
 use crate::posts::board_head;
 use crate::{backend, not_found};
 
 const MAX_PAGE: u32 = 200;
-const MAX_CHANNELS: u32 = 500;
 
 /// SQL condition: channel `?N` is the prefix itself or sits under it, on whole segments.
 /// `LIKE` is avoided on purpose: `_` is legal in channel paths and is a LIKE wildcard.
@@ -95,7 +96,7 @@ pub(crate) fn list_channels(
     prefix: Option<&ChannelPath>,
     limit: u32,
 ) -> Result<Vec<ChannelSummary>, StoreError> {
-    let limit = limit.clamp(1, MAX_CHANNELS);
+    let limit = limit.clamp(1, CHANNEL_LIST_MAX_LIMIT);
     // One read transaction, so the board check and the listing agree.
     let tx = conn.transaction().map_err(backend)?;
     board_head(&tx, board)?.ok_or_else(|| not_found(Entity::Board, board))?;

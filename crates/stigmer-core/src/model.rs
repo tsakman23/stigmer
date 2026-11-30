@@ -58,6 +58,11 @@ pub struct ThreadSummary {
     pub last_at_ms: i64,
 }
 
+/// How many channels a channel list returns when the request names no limit.
+pub const CHANNEL_LIST_DEFAULT_LIMIT: u32 = 200;
+/// The most channels one channel list returns; a larger limit is clamped to this.
+pub const CHANNEL_LIST_MAX_LIMIT: u32 = 500;
+
 /// A channel as listed by a channel listing: a channel that holds at least one thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelSummary {

@@ -1,7 +1,7 @@
 //! Channel lists: the channels of a board that hold threads, latest activity first (built on
 //! ADR 0015's thread summaries).
 
-use stigmer_core::{BoardId, ChannelPath, ChannelSummary};
+use stigmer_core::{BoardId, ChannelPath, ChannelSummary, CHANNEL_LIST_MAX_LIMIT};
 use stigmer_store::{Entity, Store, StoreError};
 
 use crate::support::{
@@ -133,30 +133,33 @@ pub(crate) async fn list_channels_matches_whole_path_segments_only<S: Store>(sto
     );
 }
 
-pub(crate) async fn list_channels_clamps_the_limit_to_1_and_500<S: Store>(store: S) {
-    const SCENARIO: &str = "list_channels_clamps_the_limit_to_1_and_500";
-    const CHANNELS: u64 = 501;
+pub(crate) async fn list_channels_clamps_the_limit_to_1_and_the_maximum<S: Store>(store: S) {
+    const SCENARIO: &str = "list_channels_clamps_the_limit_to_1_and_the_maximum";
+    let max = ok(usize::try_from(CHANNEL_LIST_MAX_LIMIT), SCENARIO);
+    // One channel more than a list may hold; channel `c<i>` gets event `i + 1`.
+    let name = |i: usize| format!("c{i:04}");
     let main = BoardId::main();
-    for i in 0..CHANNELS {
-        post_ok(
-            &store,
-            new_thread(&format!("c{i:03}"), "alice", "x"),
-            SCENARIO,
-        )
-        .await;
+    for i in 0..=max {
+        post_ok(&store, new_thread(&name(i), "alice", "x"), SCENARIO).await;
     }
-    let newest = summary("c500", 1, CHANNELS);
+    let seq = |i: usize| ok(u64::try_from(i + 1), SCENARIO);
+    let newest = summary(&name(max), 1, seq(max));
     let zero = list(&store, &main, None, 0, SCENARIO).await;
     assert_eq!(zero, vec![newest.clone()], "{SCENARIO}: 0 is 1");
     let three = list(&store, &main, None, 3, SCENARIO).await;
-    assert_eq!(paths(&three), vec!["c500", "c499", "c498"], "{SCENARIO}: 3");
-    for limit in [10_000, u32::MAX] {
+    let expected: Vec<String> = (max - 2..=max).rev().map(name).collect();
+    assert_eq!(paths(&three), expected, "{SCENARIO}: 3");
+    for limit in [CHANNEL_LIST_MAX_LIMIT + 1, 10_000, u32::MAX] {
         let all = list(&store, &main, None, limit, SCENARIO).await;
-        assert_eq!(all.len(), 500, "{SCENARIO}: {limit} is 500");
+        assert_eq!(
+            all.len(),
+            max,
+            "{SCENARIO}: {limit} is {CHANNEL_LIST_MAX_LIMIT}"
+        );
         assert_eq!(all[0], newest, "{SCENARIO}: {limit}: newest first");
         assert_eq!(
-            all[499],
-            summary("c001", 1, 2),
+            all[max - 1],
+            summary(&name(1), 1, seq(1)),
             "{SCENARIO}: {limit}: the oldest channel is the one left out"
         );
     }

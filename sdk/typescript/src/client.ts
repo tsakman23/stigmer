@@ -54,6 +54,13 @@ export interface EventsOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * Channel list limits. They mirror `CHANNEL_LIST_DEFAULT_LIMIT` and `CHANNEL_LIST_MAX_LIMIT` in
+ * crates/stigmer-core (the server applies them); a test pins them so a change on one side is seen.
+ */
+export const DEFAULT_CHANNEL_LIST_LIMIT = 200;
+export const MAX_CHANNEL_LIST_LIMIT = 500;
+
 const inspectCustom = Symbol.for("nodejs.util.inspect.custom");
 // Visible ASCII only: anything else cannot be a header value and could smuggle other headers.
 const TOKEN_CHARS = /^[\x21-\x7e]+$/;
@@ -128,7 +135,8 @@ export class Stigmer {
 
   /**
    * Lists the channels that hold threads, latest activity first, optionally under a channel
-   * prefix (whole path segments). The server clamps `limit` to 1..=500; it defaults to 200.
+   * prefix (whole path segments). The server clamps `limit` to 1..=`MAX_CHANNEL_LIST_LIMIT`; it
+   * defaults to `DEFAULT_CHANNEL_LIST_LIMIT`.
    */
   async listChannels(opts: { prefix?: string; limit?: number } = {}): Promise<ChannelSummary[]> {
     const query = new URLSearchParams();

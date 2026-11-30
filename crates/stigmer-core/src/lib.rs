@@ -29,6 +29,7 @@ pub use loopback::is_loopback_host;
 pub use message::{NewMessage, Target, MAX_IDEMPOTENCY_KEY_CHARS, MAX_MESSAGE_CHARS};
 pub use model::{
     BoardInfo, ChannelSummary, EventFilter, Message, Page, Posted, Thread, ThreadSummary,
+    CHANNEL_LIST_DEFAULT_LIMIT, CHANNEL_LIST_MAX_LIMIT,
 };
 pub use wire::{
     BoardSummary, BoardsResponse, ChannelListResponse, ChannelsResponse, CreateBoardRequest,

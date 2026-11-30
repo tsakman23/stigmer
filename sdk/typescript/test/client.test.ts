@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { inspect } from "node:util";
 import { test } from "node:test";
 
-import { Stigmer, StigmerError } from "../src/index.js";
+import { DEFAULT_CHANNEL_LIST_LIMIT, MAX_CHANNEL_LIST_LIMIT, Stigmer, StigmerError } from "../src/index.js";
 import { EMPTY_EVENTS, errorBody, json, scriptedFetch } from "./fakes.js";
 
 const SECRET = "stg_secretvalue1234567890";
@@ -93,6 +93,12 @@ test("list_channels_builds_the_url_and_parses_the_body", async () => {
   assert.deepEqual([...filtered!.url.searchParams], [["prefix", "research"], ["limit", "5"]]);
   assert.equal(all!.url.pathname, "/v1/boards/team/channel-list");
   assert.equal(all!.url.search, "", "no options, no query parameters");
+});
+
+test("channel_list_limits_mirror_the_core_constants", () => {
+  // CHANNEL_LIST_DEFAULT_LIMIT and CHANNEL_LIST_MAX_LIMIT in crates/stigmer-core/src/model.rs.
+  assert.equal(DEFAULT_CHANNEL_LIST_LIMIT, 200);
+  assert.equal(MAX_CHANNEL_LIST_LIMIT, 500);
 });
 
 test("list_channels_2xx_with_wrong_shape_is_bad_response", async () => {

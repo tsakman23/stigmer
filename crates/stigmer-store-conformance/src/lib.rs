@@ -97,7 +97,7 @@ where
     channels::list_channels_orders_by_latest_activity_and_counts_thread_roots(factory().await)
         .await;
     channels::list_channels_matches_whole_path_segments_only(factory().await).await;
-    channels::list_channels_clamps_the_limit_to_1_and_500(factory().await).await;
+    channels::list_channels_clamps_the_limit_to_1_and_the_maximum(factory().await).await;
     channels::list_channels_works_on_archived_boards_and_keeps_boards_apart(factory().await).await;
     channels::list_channels_of_an_unknown_board_is_not_found(factory().await).await;
     channels::list_channels_round_trips_the_longest_paths(factory().await).await;

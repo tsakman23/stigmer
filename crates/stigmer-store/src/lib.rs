@@ -181,7 +181,7 @@ pub trait Store: Send + Sync + 'static {
     /// every channel). Each entry counts the threads started in exactly that channel and carries
     /// the sequence number of the latest event in any of them (ADR 0015's summary table). Ordered
     /// by that sequence, descending, then by path, ascending; never by wall-clock time. `limit`
-    /// is clamped to 1..=500.
+    /// is clamped to 1..=[`CHANNEL_LIST_MAX_LIMIT`](stigmer_core::CHANNEL_LIST_MAX_LIMIT).
     ///
     /// An unknown board is `NotFound` with `Entity::Board`. Works on archived boards.
     fn list_channels(

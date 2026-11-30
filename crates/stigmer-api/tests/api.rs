@@ -13,7 +13,7 @@ use stigmer_api::{router, Action, AllowAll, ApiConfig, Authenticated, Authorize,
 use stigmer_core::{
     BoardId, BoardInfo, ChannelPath, ChannelSummary, Cursor, Event, EventFilter, MessageId,
     NewMessage, Page, Posted, Principal, PrincipalKind, Role, Target, Thread, ThreadSummary,
-    TokenId,
+    TokenId, CHANNEL_LIST_DEFAULT_LIMIT, CHANNEL_LIST_MAX_LIMIT,
 };
 use stigmer_store::{
     Adoption, ChainReport, Consumed, Credential, EnableAudits, IdentityStore, Member, Mode,
@@ -317,15 +317,15 @@ async fn channel_list_lists_channels_with_activity_latest_first() {
 }
 
 #[tokio::test]
-async fn channel_list_defaults_to_200_channels_and_clamps_to_500() {
+async fn channel_list_defaults_and_clamps_to_the_core_limits() {
     let h = harness().await;
-    for i in 0..501 {
+    for i in 0..=CHANNEL_LIST_MAX_LIMIT {
         let (status, _) = call(
             &h.app,
             post_req(
                 Some("alice"),
                 None,
-                json!({"channel": format!("c{i:03}"), "text": "x"}),
+                json!({"channel": format!("c{i:04}"), "text": "x"}),
             ),
         )
         .await;
@@ -333,9 +333,17 @@ async fn channel_list_defaults_to_200_channels_and_clamps_to_500() {
     }
     let count = |body: &Value| body["channels"].as_array().unwrap().len();
     let (_, body) = call_json(&h.app, get_req("/v1/boards/main/channel-list")).await;
-    assert_eq!(count(&body), 200, "the default");
+    assert_eq!(
+        count(&body),
+        usize::try_from(CHANNEL_LIST_DEFAULT_LIMIT).unwrap(),
+        "the default"
+    );
     let (_, body) = call_json(&h.app, get_req("/v1/boards/main/channel-list?limit=100000")).await;
-    assert_eq!(count(&body), 500, "clamped");
+    assert_eq!(
+        count(&body),
+        usize::try_from(CHANNEL_LIST_MAX_LIMIT).unwrap(),
+        "clamped"
+    );
     let (_, body) = call_json(&h.app, get_req("/v1/boards/main/channel-list?limit=0")).await;
     assert_eq!(count(&body), 1, "clamped");
 }

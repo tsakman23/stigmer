@@ -1,7 +1,7 @@
 //! Thread and channel reads, each in one read-only snapshot.
 
 use deadpool_postgres::{Object, Pool, Transaction};
-use stigmer_core::{BoardId, ChannelPath, Message, MessageId, Principal};
+use stigmer_core::{BoardId, ChannelPath, Message, MessageId, Principal, CHANNEL_LIST_MAX_LIMIT};
 use stigmer_store::{ChannelSummary, Entity, Page, StoreError, Thread, ThreadSummary};
 use tokio_postgres::{IsolationLevel, Row};
 
@@ -10,7 +10,6 @@ use crate::pool;
 use crate::posts::labels_of;
 
 const MAX_PAGE: u32 = 200;
-const MAX_CHANNELS: u32 = 500;
 
 /// SQL condition: channel `$N` is the prefix itself or sits under it, on whole segments.
 /// `LIKE` is avoided on purpose: `_` is legal in channel paths and is a LIKE wildcard.
@@ -105,7 +104,7 @@ pub(crate) async fn list_channels(
     prefix: Option<&ChannelPath>,
     limit: u32,
 ) -> Result<Vec<ChannelSummary>, StoreError> {
-    let limit = i64::from(limit.clamp(1, MAX_CHANNELS));
+    let limit = i64::from(limit.clamp(1, CHANNEL_LIST_MAX_LIMIT));
     let mut client = pool::client(pool).await?;
     // One snapshot, so the board check and the listing agree.
     let tx = snapshot(&mut client).await?;

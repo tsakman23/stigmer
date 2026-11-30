@@ -17,7 +17,7 @@ use serde::Deserialize;
 use stigmer_core::{
     parse_labels, BoardId, BoardInfo, ChannelListResponse, ChannelPath, ChannelsResponse, Cursor,
     ErrorCode, EventFilter, EventsResponse, MessageId, NewMessage, Page, PostRequest, Posted,
-    Principal, Target, Thread, MAX_WAIT_SECS,
+    Principal, Target, Thread, CHANNEL_LIST_DEFAULT_LIMIT, MAX_WAIT_SECS,
 };
 use stigmer_store::{CredentialScope, IdentityStore, Mode, SecurityEvent, Store, StoreError};
 use tokio::sync::{watch, Semaphore};
@@ -36,7 +36,6 @@ use crate::wait::{read_events, Read, WaitRequest};
 /// Largest accepted request body.
 const MAX_BODY_BYTES: usize = 256 * 1024;
 const DEFAULT_CHANNEL_LIMIT: u32 = 50;
-const DEFAULT_CHANNEL_LIST_LIMIT: u32 = 200;
 const DEFAULT_EVENTS_LIMIT: u32 = 100;
 const ANONYMOUS: &str = "anonymous";
 
@@ -380,7 +379,7 @@ async fn list_channels<S: Store, A: Authorize>(
     let board = authorize_board(&state, &who, Action::Read, &path_or_400(path)?).await?;
     let q = query_or_400(query)?;
     let prefix = q.prefix.as_deref().map(ChannelPath::new).transpose()?;
-    let limit = parse_limit(q.limit.as_deref(), DEFAULT_CHANNEL_LIST_LIMIT)?;
+    let limit = parse_limit(q.limit.as_deref(), CHANNEL_LIST_DEFAULT_LIMIT)?;
     let channels = state
         .store
         .list_channels(&board, prefix.as_ref(), limit)
