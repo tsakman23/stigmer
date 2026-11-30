@@ -9,6 +9,7 @@ use std::io::Write;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use stigmer_store_postgres::testing::{database_url, TestSchema};
@@ -164,13 +165,16 @@ fn require_with_postgres_module(test: &str) {
     );
 }
 
-/// `<pid>_<nanos>`: unique across test processes and calls.
+/// `<pid>_<nanos>_<n>`: unique across test processes and calls (the counter keeps calls apart
+/// when the clock is coarser than the calls are close, as on macOS).
 fn unique() -> String {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    format!("{}_{nanos}", std::process::id())
+    let n = CALLS.fetch_add(1, Ordering::Relaxed);
+    format!("{}_{nanos}_{n}", std::process::id())
 }
 
 /// The directory holding `initdb` and `pg_ctl`: `STIGMER_TEST_PG_BIN`, then `PATH`, then

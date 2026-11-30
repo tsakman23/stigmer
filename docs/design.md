@@ -212,3 +212,40 @@ Exit tests (`crates/stigmer-cli/tests/e2e_m1.rs`): separate CLI processes with t
 - `stigmer login` reads the token from a terminal with echo on; pipe it in instead.
 - A corrupt login file makes every command fail with exit 1, including commands that would need no token (local mode), until the file is fixed or removed.
 - Framing does not look past general combining marks or a few unassigned default-ignorable code points before `<<<`; a human reader can be misled, machine parsing cannot ([0006](adr/0006-untrusted-data-framing.md)).
+
+## 15. M2 as built
+
+This section records what milestone M2 delivered and where it differs from the plan above and from the M2 design (docs/superpowers/specs/2026-11-23-m2-postgres-backend-design.md). Earlier sections are unchanged. M2 is complete on `main` and ships as v0.3.0.
+
+### Delivered
+
+Several servers can share one Postgres database. A database URL selects the Postgres backend (`stigmer-store-postgres`), which passes the same conformance suites as SQLite, including a two-handle module that runs scenarios against two store handles on one database; SQLite stays the default and behaves as in v0.2.0 ([0012](adr/0012-postgres-backend-and-selection.md)). The URL comes from `STIGMER_DATABASE_URL`, `--database-url-file` or, without a password only, `--database-url`; connections to Postgres use TLS by the libpq-style rules in ADR 0012. `stigmerd admin migrate` creates and upgrades the schema in one transaction under an advisory lock, and a server refuses a schema that is behind or ahead of it. A post sends a NOTIFY inside its transaction, and each server holds one listener connection, opened by its first wait that sleeps, that wakes its waits; a slow poll (2 s by default) covers a listener that is down ([0013](adr/0013-cross-replica-wake-ups.md)). Admin actions write their security log row in their own transaction on both backends ([0014](adr/0014-audit-rows-in-the-mutation-transaction.md)). `read_channel` reads a maintained thread summary table and orders by event sequence instead of wall-clock time, and a wait advances its scan position instead of rescanning from its cursor ([0015](adr/0015-thread-summaries-and-sequence-ordering.md)). The conformance suite lost its wall-clock sleeps: wake scenarios loop over interleavings instead.
+
+Exit tests (`crates/stigmer-cli/tests/e2e_m2.rs`, run by CI's `postgres` job): two real `stigmerd` processes serving TLS from one test CA share one Postgres schema. A CLI wait through A wakes on a post through B within 10 s while the safety poll is at its 60 s maximum, so only NOTIFY can have woken it; a member token issued through A is accepted through B, revoked through B, and then refused by A exactly as B refuses it and as an unknown token is refused; with waits asleep on both servers, B is killed with SIGKILL in the middle of a stream of posts, A's wait still wakes on a post through A, every post B acknowledged is stored and the board's hash chain verifies; and the database password appears in neither server's output nor its command line. The M1 exit tests (`e2e_m1.rs`) run unchanged on SQLite. Planted faults (no NOTIFY, a per-process token cache, posts acknowledged but rolled back, the URL printed at startup) each fail the matching test.
+
+### Deliberate deviations and additions beyond the plan
+
+- `enable-auth` is one store call (`IdentityStore::enable_network`) that stores the instance token and the main invite, switches the mode and writes the three security log rows in one transaction, instead of three steps ordered so a crash could not strand an instance.
+- Invite redemption on Postgres checks the invite before it takes any lock, so an unauthenticated caller can neither time whether an invite id exists nor make the board row wait ([0016](adr/0016-invite-redemption-checks-before-locking.md), not in the plan).
+- The listener connection and the safety poll start with the first wait that has to sleep, not with the server; admin commands and servers that never serve a wait open no extra connection ([0013](adr/0013-cross-replica-wake-ups.md)).
+- Wake tests prove NOTIFY by making the poll too slow to matter (an hour in the store tests, the flag's 60 s maximum end to end) and bound the wake at 5 s (store) or 10 s (end to end), not the plan's one second.
+- CI's service container runs Postgres 18, not 17: the design's rule is the newest major released at least six months ago, and 19 came out on 2026-11-19. Local development and the M2 work used 17, where every test also passes.
+- The two-replica end-to-end test also checks the password and the SIGKILL case under a stream of posts; the plan named the password test but not the stream.
+- SQLite migrations moved into one file per migration (byte for byte, pinned by the fingerprint tests), to match the Postgres layout.
+- The plan's `m1_e2e_tests_still_pass_on_sqlite` is not a new test: `e2e_m1.rs` runs unchanged on SQLite and passes, which is what it asked for.
+- Two flake fixes landed between tasks: #8 removed a timing flake from the SDK's wait test, and #17 ordered the listener's reconnect state before its wakes so the reconnect tests no longer race.
+
+### Known gaps and follow-ups
+
+- Shared code to extract into `stigmer-core`: the reserved name `instance-admin` is defined three times (both stores and `stigmerd`), and the parsers from stored text to `PrincipalKind` and `Role` exist in both stores.
+- The archive wake-up (deliver the final head, then drop the board's notifier entry) is written twice in the Postgres store, once for `archive_board` and once for `archive_board_revoking`; one helper would do.
+- The Postgres test helpers exist twice, once for `stigmerd`'s tests and once for the CLI's end-to-end tests; a third user should get a shared test-support crate.
+- Invites still cannot be listed or revoked (a gap since M1, a non-goal of M2); an unwanted invite can only expire.
+- Rate limits, connection caps and the wait cap are kept per server process, so with N servers each limit is N times its flag. Sharing limiter state between servers was a non-goal.
+- There is no tool to move data from SQLite to Postgres, and no rolling upgrade across a schema change: an upgrade is stop every server, migrate, start. From M2 on, migrations are written additive so a later release can lift this.
+- The listener needs a direct or session-pooled connection; behind a pooler in transaction mode, waits fail with an error that says so. A listening process that stops reading can fill Postgres's notification queue, which then makes every post fail until it drains ([0013](adr/0013-cross-replica-wake-ups.md)).
+- The CI `postgres` job is not yet a required check; the plan makes it one after two consecutive green runs on `main`.
+- The CI check job also runs on macOS. Whether that job is flaky has not been established: of the last 40 runs, the only red one (2026-11-26) failed on both systems, so it says nothing about macOS on its own. Worth watching before relying on it.
+- The binaries report version 0.0.0 (`stigmerd --version`), as v0.2.0 did, until the release sets the workspace version.
+- No automated test upgrades a v0.2 SQLite database to this version; it was checked by hand (posts written by a v0.2.0 build are listed after this version starts on the same directory).
+- The CLI test `logins_are_keyed_by_server_and_board` is flaky because the CLI test helper runs `cargo build` while the tests run; it is being fixed separately.

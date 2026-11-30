@@ -4,6 +4,7 @@
 #![allow(dead_code)] // each test crate uses a different subset
 
 pub mod fixtures;
+pub mod pg;
 pub mod tls;
 
 use std::fs::File;
