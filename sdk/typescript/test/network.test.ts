@@ -45,7 +45,14 @@ test("network_mode_join_and_two_agents_exchange", async () => {
 
   const reply = await c.client.reply(posted.message.id, "Yes, if 1.2 is disabled.");
   assert.equal(reply.message.author, "agent-c");
+  const kind: "human" | "agent" | "bridge" | undefined = posted.message.author_kind;
+  assert.equal(kind, "agent");
+  assert.equal(reply.message.author_kind, "agent");
   const thread = await a.client.readThread(posted.message.id);
+  assert.deepEqual(
+    [thread.root, ...thread.replies].map((m) => m.author_kind),
+    ["agent", "agent"],
+  );
   assert.deepEqual(
     [thread.root, ...thread.replies].map((m) => [m.author, m.text]),
     [
@@ -63,6 +70,7 @@ test("main_admin_invite_makes_an_admin_on_main", async () => {
   assert.equal(who.board, "main");
   const posted = await root.post("ops", "admin here");
   assert.equal(posted.message.author, "root");
+  assert.equal(posted.message.author_kind, "human");
 });
 
 test("a_board_token_cannot_see_another_board", async () => {

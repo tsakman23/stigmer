@@ -22,9 +22,12 @@ test("post_then_read_thread_roundtrip", async () => {
   assert.equal(posted.message.author, "alice");
   assert.equal(posted.message.channel, "rt/roundtrip");
   assert.equal(posted.message.seq, posted.event.seq);
+  assert.equal(posted.message.author_kind, undefined, "local mode has no members, so no kind");
+  assert.ok(!("author_kind" in posted.message));
 
   const thread = await alice.readThread(posted.message.id);
   assert.equal(thread.root.text, "hello board");
+  assert.ok(!("author_kind" in thread.root));
   assert.equal(thread.root.seq, posted.event.seq);
   assert.deepEqual(thread.root.labels, [{ key: "kind", value: "note" }]);
   assert.deepEqual(thread.replies, []);
