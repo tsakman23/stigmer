@@ -5,7 +5,6 @@
 //! authorizer refuses, and only then anything about the request itself.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
@@ -13,17 +12,14 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use serde::Deserialize;
 use stigmer_core::{
-    parse_labels, BoardId, BoardInfo, ChannelListResponse, ChannelPath, ChannelsResponse, Cursor,
-    ErrorCode, EventFilter, EventsResponse, MessageId, NewMessage, Page, PostRequest, Posted,
-    Principal, Target, Thread, CHANNEL_LIST_DEFAULT_LIMIT, MAX_WAIT_SECS,
+    BoardId, BoardInfo, ErrorCode, NewMessage, PostRequest, Posted, Principal, Target,
 };
 use stigmer_store::{CredentialScope, IdentityStore, Mode, SecurityEvent, Store, StoreError};
 use tokio::sync::{watch, Semaphore};
 
 use crate::admin_routes;
-use crate::auth::{authenticate, require_peer, still_authenticated, PeerGuard};
+use crate::auth::{authenticate, require_peer, PeerGuard};
 use crate::authz::{Action, Authenticated, Authorize, Scope};
 use crate::body_deadline::limit_body_idle;
 use crate::config::ApiConfig;
@@ -31,12 +27,10 @@ use crate::error::ApiError;
 use crate::host_guard::{require_allowed_host, AllowedHosts};
 use crate::join_routes;
 use crate::ratelimit::FailureLimiter;
-use crate::wait::{read_events, Read, WaitRequest};
+use crate::read_routes;
 
 /// Largest accepted request body.
 const MAX_BODY_BYTES: usize = 256 * 1024;
-const DEFAULT_CHANNEL_LIMIT: u32 = 50;
-const DEFAULT_EVENTS_LIMIT: u32 = 100;
 const ANONYMOUS: &str = "anonymous";
 
 pub(crate) struct AppState<S, A> {
@@ -97,14 +91,8 @@ pub fn router<S: Store + IdentityStore, A: Authorize>(
     let board_routes = Router::new()
         .merge(admin_routes::authenticated::<S, A>())
         .merge(join_routes::authenticated::<S, A>())
+        .merge(read_routes::authenticated::<S, A>())
         .route("/v1/boards/{board}/messages", post(post_message::<S, A>))
-        .route("/v1/boards/{board}/channels", get(read_channels::<S, A>))
-        .route(
-            "/v1/boards/{board}/channel-list",
-            get(list_channels::<S, A>),
-        )
-        .route("/v1/boards/{board}/events", get(read_events_route::<S, A>))
-        .route("/v1/boards/{board}/threads/{id}", get(read_thread::<S, A>))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             authenticate::<S, A>,
@@ -328,173 +316,4 @@ async fn post_message<S: Store, A: Authorize>(
         StatusCode::CREATED
     };
     Ok((status, Json(posted)))
-}
-
-// Unknown parameters are rejected: a misspelled `after` or `from_now` must fail loudly, not
-// silently replay history.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChannelsQuery {
-    prefix: Option<String>,
-    limit: Option<String>,
-    before: Option<String>,
-}
-
-async fn read_channels<S: Store, A: Authorize>(
-    State(state): State<AppState<S, A>>,
-    Extension(who): Extension<Authenticated>,
-    path: Result<Path<String>, PathRejection>,
-    query: Result<Query<ChannelsQuery>, QueryRejection>,
-) -> Result<Json<ChannelsResponse>, ApiError> {
-    let board = authorize_board(&state, &who, Action::Read, &path_or_400(path)?).await?;
-    let q = query_or_400(query)?;
-    let prefix = q
-        .prefix
-        .as_deref()
-        .ok_or_else(|| ApiError::invalid_input("prefix is required"))?;
-    let prefix = ChannelPath::new(prefix)?;
-    let before = q.before.as_deref().map(MessageId::new).transpose()?;
-    let limit = parse_limit(q.limit.as_deref(), DEFAULT_CHANNEL_LIMIT)?;
-    let threads = state
-        .store
-        .read_channel(&board, &prefix, Page { limit, before })
-        .await?;
-    Ok(Json(ChannelsResponse { threads }))
-}
-
-// Strict like `ChannelsQuery`: a misspelled `prefix` must fail, not list every channel.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChannelListQuery {
-    prefix: Option<String>,
-    limit: Option<String>,
-}
-
-async fn list_channels<S: Store, A: Authorize>(
-    State(state): State<AppState<S, A>>,
-    Extension(who): Extension<Authenticated>,
-    path: Result<Path<String>, PathRejection>,
-    query: Result<Query<ChannelListQuery>, QueryRejection>,
-) -> Result<Json<ChannelListResponse>, ApiError> {
-    let board = authorize_board(&state, &who, Action::Read, &path_or_400(path)?).await?;
-    let q = query_or_400(query)?;
-    let prefix = q.prefix.as_deref().map(ChannelPath::new).transpose()?;
-    let limit = parse_limit(q.limit.as_deref(), CHANNEL_LIST_DEFAULT_LIMIT)?;
-    let channels = state
-        .store
-        .list_channels(&board, prefix.as_ref(), limit)
-        .await?;
-    Ok(Json(ChannelListResponse { channels }))
-}
-
-async fn read_thread<S: Store, A: Authorize>(
-    State(state): State<AppState<S, A>>,
-    Extension(who): Extension<Authenticated>,
-    path: Result<Path<(String, String)>, PathRejection>,
-) -> Result<Json<Thread>, ApiError> {
-    let (board, id) = path_or_400(path)?;
-    let board = authorize_board(&state, &who, Action::Read, &board).await?;
-    let id = MessageId::new(&id)?;
-    let thread = state.store.read_thread(&board, &id).await?;
-    Ok(Json(thread))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EventsQuery {
-    after: Option<String>,
-    from_now: Option<String>,
-    channel: Option<String>,
-    thread: Option<String>,
-    label: Option<String>,
-    timeout_s: Option<String>,
-    limit: Option<String>,
-}
-
-/// Parses the `from_now` flag: absent or `false` is off, `true` is on.
-fn parse_from_now(raw: Option<&str>) -> Result<bool, ApiError> {
-    match raw {
-        None | Some("false") => Ok(false),
-        Some("true") => Ok(true),
-        Some(other) => Err(ApiError::invalid_input(format!(
-            "from_now must be true or false, got {other:?}"
-        ))),
-    }
-}
-
-async fn read_events_route<S: Store + IdentityStore, A: Authorize>(
-    State(state): State<AppState<S, A>>,
-    Extension(who): Extension<Authenticated>,
-    path: Result<Path<String>, PathRejection>,
-    query: Result<Query<EventsQuery>, QueryRejection>,
-) -> Result<Json<EventsResponse>, ApiError> {
-    let board = authorize_board(&state, &who, Action::Read, &path_or_400(path)?).await?;
-    let q = query_or_400(query)?;
-    let from_now = parse_from_now(q.from_now.as_deref())?;
-    if from_now && q.after.is_some() {
-        return Err(ApiError::invalid_input(
-            "from_now and after are mutually exclusive; pass one or the other",
-        ));
-    }
-    let after = q
-        .after
-        .map(|raw| {
-            serde_json::from_value::<Cursor>(serde_json::Value::String(raw))
-                .map_err(|e| ApiError::new(ErrorCode::InvalidCursor, e.to_string()))
-        })
-        .transpose()?;
-    let filter = EventFilter {
-        channel_prefix: q.channel.as_deref().map(ChannelPath::new).transpose()?,
-        thread: q.thread.as_deref().map(MessageId::new).transpose()?,
-        label: match q.label {
-            Some(raw) => parse_labels(&[raw])?.into_iter().next(),
-            None => None,
-        },
-    };
-    let limit = parse_limit(q.limit.as_deref(), DEFAULT_EVENTS_LIMIT)?;
-    let timeout_s = match q.timeout_s.as_deref() {
-        None => 0,
-        Some(s) => s.parse::<u64>().map_err(|_| {
-            ApiError::invalid_input(format!("timeout_s must be a number, got {s:?}"))
-        })?,
-    };
-    let timeout = Duration::from_secs(timeout_s.min(MAX_WAIT_SECS));
-    // Only a request that may wait holds a slot; it goes back when the response is sent or the
-    // request is dropped.
-    let _slot = if timeout.is_zero() {
-        None
-    } else {
-        Some(
-            state
-                .waits
-                .try_acquire()
-                .map_err(|_| ApiError::rate_limited(1))?,
-        )
-    };
-    // `from_now` is `after=<head>`, with the head read once here; on an empty board it is no
-    // cursor at all, since nothing existed to skip.
-    let after = if from_now {
-        state.store.head(&board).await?
-    } else {
-        after
-    };
-    let (store, clock, caller) = (&*state.store, &state.config.clock, &who);
-    let read = read_events(
-        store,
-        state.shutdown.clone(),
-        WaitRequest {
-            board: &board,
-            after,
-            filter: &filter,
-            limit,
-            timeout,
-        },
-        move || still_authenticated(store, caller, clock()),
-    )
-    .await?;
-    match read {
-        Read::Events(response) => Ok(Json(response)),
-        // The same 401 as any refused credential.
-        Read::NoLongerAllowed => Err(ApiError::unauthorized()),
-    }
 }
