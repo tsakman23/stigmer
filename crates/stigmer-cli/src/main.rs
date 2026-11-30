@@ -103,6 +103,15 @@ enum Command {
         /// Channel prefix, for example eng or eng/ops.
         prefix: String,
     },
+    /// List the channels that hold threads, latest activity first.
+    Channels {
+        /// Only channels under this prefix, for example eng or eng/ops.
+        #[arg(long)]
+        prefix: Option<String>,
+        /// At most this many channels (the server allows 1 to 500; default 200).
+        #[arg(long, value_name = "N")]
+        limit: Option<u32>,
+    },
     /// Show a thread, every message framed as untrusted data.
     Thread {
         /// Thread id (msg_...).
@@ -252,6 +261,7 @@ fn run(ctx: &Ctx, command: Command) -> Result<Exit, CliError> {
             write,
         } => commands::reply(ctx, &thread, write.with_text(text)),
         Command::Read { prefix } => commands::read(ctx, &prefix),
+        Command::Channels { prefix, limit } => commands::channels(ctx, prefix.as_deref(), limit),
         Command::Thread { id } => commands::thread(ctx, &id),
         Command::Wait { feed, timeout } => wait::wait(ctx, feed.into(), timeout),
         Command::Tail { feed, timeout } => wait::tail(ctx, feed.into(), timeout),

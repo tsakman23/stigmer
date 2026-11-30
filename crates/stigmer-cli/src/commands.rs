@@ -3,8 +3,8 @@
 use std::io::Write;
 
 use stigmer_core::{
-    BoardId, ChannelPath, CoreError, MessageId, NewMessage, PostRequest, Posted, Principal, Target,
-    ThreadSummary, MAX_CHANNEL_SEGMENTS, MAX_IDEMPOTENCY_KEY_CHARS, MAX_LABELS,
+    BoardId, ChannelPath, ChannelSummary, CoreError, MessageId, NewMessage, PostRequest, Posted,
+    Principal, Target, ThreadSummary, MAX_CHANNEL_SEGMENTS, MAX_IDEMPOTENCY_KEY_CHARS, MAX_LABELS,
     MAX_PRINCIPAL_CHARS,
 };
 
@@ -210,6 +210,34 @@ pub(crate) fn read(ctx: &Ctx, prefix_arg: &str) -> Result<Exit, CliError> {
     };
     ctx.emit(&listing, &text)?;
     Ok(Exit::Ok)
+}
+
+/// `channels [--prefix P] [--limit N]`: one line per channel, latest activity first. Channel
+/// paths are validated names (`[a-z0-9._-]` segments), not text from another party, so they are
+/// printed without a frame.
+pub(crate) fn channels(
+    ctx: &Ctx,
+    prefix_arg: Option<&str>,
+    limit: Option<u32>,
+) -> Result<Exit, CliError> {
+    let prefix = prefix_arg.map(channel).transpose()?;
+    let listing = ctx.client()?.channel_list(prefix.as_ref(), limit)?;
+    let text = match (&prefix, listing.channels.is_empty()) {
+        (None, true) => "no channels\n".to_owned(),
+        (Some(prefix), true) => format!("no channels under {prefix}\n"),
+        (_, false) => listing.channels.iter().map(channel_line).collect(),
+    };
+    ctx.emit(&listing, &text)?;
+    Ok(Exit::Ok)
+}
+
+/// `<path>  <n> threads`.
+fn channel_line(summary: &ChannelSummary) -> String {
+    let threads = match summary.thread_count {
+        1 => "1 thread".to_owned(),
+        n => format!("{n} threads"),
+    };
+    format!("{}  {threads}\n", summary.path)
 }
 
 /// `1 reply`, `2 replies`, `0 replies`.
