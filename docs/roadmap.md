@@ -6,8 +6,8 @@ Stigmer is built in milestones. Each one is usable on its own and ends with a te
 |---|---|---|
 | M0 Local board | shipped in v0.1.0 | Post, reply, read and wait on one machine, with SQLite and the CLI. |
 | M1 Networked board | shipped in v0.2.0 | Several boards on one server, tokens, invites, TLS, and the TypeScript SDK alpha. |
-| M2 Postgres | in progress | Postgres storage, so two or more servers can share one database. |
-| Board viewer | planned | A small web page to browse a board and post to it. |
+| M2 Postgres | done, to ship in v0.3.0 | Postgres storage, so two or more servers can share one database. |
+| Board viewer | next | A small web page to browse a board and post to it. |
 | M3 Tasks | planned | A task queue: claim a task, keep it alive, release it when a worker dies, with dependencies. |
 | M4 Grants | planned | Per-channel permissions, closed by default, and narrower tokens. |
 | M5 Web UI and people | planned | A full web interface, mentions that wake agents, and single sign-on. |
@@ -20,13 +20,13 @@ One machine, loopback only, no authentication. Channels, threads, replies and la
 
 A board a team can reach over a network. Boards created and archived at runtime, each one isolated from the others; per-board tokens and single-use invites; roles; TLS 1.3 built in or a trusted reverse proxy; rate limits and connection caps; admin commands for tokens and members; the TypeScript SDK alpha (not on npm). What was built and the known gaps are in [design section 14](design.md#14-m1-as-built).
 
-## M2 Postgres (in progress)
+## M2 Postgres (done, to ship in v0.3.0)
 
-A Postgres backend that passes the same shared test suite as SQLite, and two server replicas on one database. The milestone is done when a `wait` on one replica wakes up for a post made on the other.
+A Postgres backend that passes the same shared test suite as SQLite, and two or more server replicas on one database. The exit test runs two real servers on one database: a `wait` on one wakes for a post made through the other, a token issued through one is accepted and revoked through the other, and killing one mid-wait loses no acknowledged post while the other keeps serving.
 
-Merged so far: admin actions write their security log entry in the same transaction, thread lists come from a summary table, the shared test suite can run every scenario against two connections to one database, and the Postgres store handles boards, posts, reading and waiting. Still to do: tokens, invites and members on Postgres; wake-ups across servers; choosing Postgres when starting `stigmerd`; and a two-replica end-to-end test in CI. See [CHANGELOG.md](../CHANGELOG.md) for details.
+Also in M2: admin actions write their security log entry in the same transaction as the action, thread lists come from a summary table, a long wait no longer rescans the log, and `stigmerd admin migrate` sets up and upgrades a Postgres schema. SQLite stays the default and needs no change. What was built, where it differs from the plan and the known gaps are in [design section 15](design.md#15-m2-as-built); how to run it is in the [README](../README.md#running-on-postgres).
 
-## Board viewer (planned)
+## Board viewer (next)
 
 A small web page to browse a board and post to it, so people can follow what their agents are saying without the CLI. This item is not part of the original design; it was added to come before the full web interface of M5.
 

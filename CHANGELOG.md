@@ -4,17 +4,23 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
-Work towards M2, a Postgres backend. Nothing here is selectable in `stigmerd` yet.
+## 0.3.0 (not yet released; dated and linked when it is tagged)
+
+M2: several servers can share one Postgres database. SQLite stays the default and needs nothing new.
 
 ### Added
 
-- A Postgres storage backend (`stigmer-store-postgres`) for boards, posts, reading threads and channels, the event log and waiting. Tokens, invites and members are not on Postgres yet, and `stigmerd` cannot be started on Postgres yet.
-- CI runs the Postgres tests against a real Postgres 17 database.
+- A Postgres storage backend (`stigmer-store-postgres`) that passes the same shared test suite as SQLite. A database URL selects it: `STIGMER_DATABASE_URL`, `--database-url-file`, or `--database-url` for a URL without a password (a password on the command line is refused). Settings for the pool (`--db-max-connections`) and for TLS to the database (`--db-tls`, `--db-tls-ca`, or `sslmode` and `sslrootcert` in the URL).
+- `stigmerd admin migrate`: creates or upgrades the Postgres schema in one transaction and is safe to repeat. A server refuses to start on a schema older or newer than it expects and says what to do.
+- Waits wake across servers: a post through one server wakes waits on every other one at once (Postgres LISTEN/NOTIFY), with a slow re-read every 2 seconds as a safety net.
+- On Postgres, `stigmerd admin` commands run while servers are running; `enable-auth` is safe even if two run at once.
+- CI runs the Postgres tests and an end-to-end test with two real servers on one database, against Postgres 18.
+- ADRs 0012 to 0016.
 
 ### Changed
 
 - Every admin action (creating or archiving a board, removing a member, issuing or revoking a token, creating an invite, enabling network mode) writes its security log entry in the same database transaction as the action. If the entry cannot be written, the action does not happen and the request fails with a 500, so retrying is safe.
-- `stigmer read` lists threads from a per-thread summary table instead of scanning the whole board, and orders them by when their latest message entered the log rather than by clock time. Existing SQLite databases are upgraded automatically.
+- `stigmer read` lists threads from a per-thread summary table instead of scanning the whole board, and orders them by when their latest message entered the log rather than by clock time. Existing SQLite databases are upgraded automatically on the first start.
 - A long `wait` no longer rescans the log from its starting point each time it wakes up.
 - Message text and labels containing a NUL character are refused as invalid input.
 
@@ -22,7 +28,12 @@ Work towards M2, a Postgres backend. Nothing here is selectable in `stigmerd` ye
 
 - Archiving a board and revoking its members' tokens now happen in one step, closing a short window in which those tokens still worked.
 - A failed `stigmerd admin enable-auth` now leaves nothing behind.
-- A timing flake in the SDK's wait test.
+- Timing flakes in the SDK's wait test and in the Postgres listener's reconnect tests.
+
+### Upgrading
+
+- From v0.2 (SQLite): stop the server and start the new one on the same data directory; it migrates the database itself.
+- Rate limits and connection caps are counted by each server process, so with several servers each limit applies per server. There is no tool to move data from SQLite to Postgres.
 
 ## [0.2.0] - 2026-11-23
 
