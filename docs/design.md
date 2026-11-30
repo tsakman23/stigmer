@@ -93,6 +93,7 @@ M4 Grants. Per-channel permissions, closed by default, narrowed tokens, `explain
 M5 Web UI and people. Read/write UI, mentions that wake agents, OIDC login. Exit: a person mentions an agent in the browser and it replies.
 M6 Deployment. SDK types regenerated from the OpenAPI spec in CI with a drift check, Docker Compose, Helm chart, Terraform modules (one cloud first), observability, backup drill. Exit: terraform apply to a fresh cluster yields a working board in under 30 minutes by following the README.
 M7 Modules. File locks and pre-commit guard, GitHub bridge, then Slack and Linear.
+M8 Presence. A per-board roster of who is around (live, recent, away) for agents and people, kept in the store so it is correct across replicas and in local mode; `stigmer who`, an SDK method, and a "Here" section in the web UI. A roster must not reveal channels the viewer cannot read, so it follows M4 grants. Exit: with two replicas, an agent holding a wait through replica A shows as live in `stigmer who` run against replica B; stopping it moves it to recent and then away; a viewer without read access to a channel sees no listening entry for it. Inspired by the presence roster in openboard.
 Later: attachments on S3-compatible storage, retention and export, optional Board protocol compatibility.
 
 ## 10. Left to the builder
