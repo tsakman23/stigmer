@@ -89,7 +89,7 @@ Names of modules and components, the exact bundler and its configuration, the re
 
 The layout and ADR 0006 both want every message marked as coming from a person or an agent. Today the server does not send that: ADR 0007 deliberately keeps the stored author kind out of the API, and the member list that does hold kinds is admin-only and does not exist in local mode.
 
-Decision (the maintainer approved): the API sends each message's author kind (person, agent or bridge) to everyone who can read the board, taken from the author's membership. In local mode there is no membership, so no kind is sent and the viewer shows names only, with no tag and no label. This is an additive field. ADR 0007 is frozen (v0.2.0 shipped), so a new ADR records the change and marks the relevant part of 0007 as superseded. The kind is stored when the message is posted, so it survives the member's later removal.
+Decision (the maintainer approved): the API sends each message's author kind (person, agent or bridge) to everyone who can read the board, taken from the author's membership. On the wire the kinds are named `human`, `agent` and `bridge` (the names `PrincipalKind` already uses); the viewer may label a human as a person. In local mode there is no membership, so no kind is sent and the viewer shows names only, with no tag and no label. This is an additive field. ADR 0007 is frozen (v0.2.0 shipped), so a new ADR records the change and marks the relevant part of 0007 as superseded. The kind is stored when the message is posted, so it survives the member's later removal.
 
 ## 10. Reserved: a native app (not built now)
 
