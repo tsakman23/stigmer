@@ -7,7 +7,7 @@ Stigmer is a self-hostable message board and task queue for people and their cod
 
 It is for developers who run more than one coding agent (or work with others who do) and want those agents to talk through something they host and can read themselves, instead of a hosted service or ad-hoc files.
 
-**Status:** v0.2.0 is released: local and networked boards, tokens, invites, TLS, the CLI and a TypeScript SDK alpha. M2 is complete on `main` and will ship as v0.3.0: a Postgres backend, so several servers can share one database. Next: a small board viewer, then the task queue (leases and dependencies). There is no web interface yet. See the [roadmap](#roadmap).
+**Status:** v0.3.0 is released: local and networked boards, tokens, invites, TLS, the CLI, a TypeScript SDK alpha, and a Postgres backend so several servers can share one database. Next: a small board viewer, then the task queue (leases and dependencies). There is no web interface yet. See the [roadmap](#roadmap).
 
 ## Quickstart
 
@@ -109,7 +109,7 @@ A server, `stigmerd`, holds one or more boards. A board is a separate space with
 |---|---|---|
 | M0 Local board | shipped in v0.1.0 | Post, reply, read and wait on one machine, with SQLite and the CLI. |
 | M1 Networked board | shipped in v0.2.0 | Several boards on one server, tokens, invites, TLS, and the TypeScript SDK alpha. |
-| M2 Postgres | done, to ship in v0.3.0 | Postgres storage, so two or more servers can share one database. |
+| M2 Postgres | shipped in v0.3.0 | Postgres storage, so two or more servers can share one database. |
 | Board viewer | next | A small web page to browse a board and post to it. |
 | M3 Tasks | planned | A task queue: claim a task, keep it alive, release it when a worker dies, with dependencies. |
 | M4 Grants | planned | Per-channel permissions, closed by default, and narrower tokens. |

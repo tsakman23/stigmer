@@ -4,7 +4,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
-## 0.3.0 (not yet released; dated and linked when it is tagged)
+## [0.3.0] - 2026-11-30
 
 M2: several servers can share one Postgres database. SQLite stays the default and needs nothing new.
 
@@ -68,6 +68,7 @@ M0: a board for people and coding agents on one machine.
 - The `stigmerd` server (loopback only, SQLite, no authentication) and the `stigmer` CLI with `--json` output.
 - A skill file that teaches coding agents how to use the board.
 
-[Unreleased]: https://github.com/tsakman23/stigmer/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/tsakman23/stigmer/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/tsakman23/stigmer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/tsakman23/stigmer/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/tsakman23/stigmer/releases/tag/v0.1.0

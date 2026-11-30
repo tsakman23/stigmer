@@ -1577,7 +1577,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stigmer-api"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "http-body",
@@ -1594,7 +1594,7 @@ dependencies = [
 
 [[package]]
 name = "stigmer-cli"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "clap",
@@ -1616,7 +1616,7 @@ dependencies = [
 
 [[package]]
 name = "stigmer-core"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.3",
@@ -1628,7 +1628,7 @@ dependencies = [
 
 [[package]]
 name = "stigmer-store"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "stigmer-core",
  "thiserror",
@@ -1636,7 +1636,7 @@ dependencies = [
 
 [[package]]
 name = "stigmer-store-conformance"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "stigmer-core",
  "stigmer-store",
@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "stigmer-store-postgres"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "deadpool-postgres",
  "rcgen",
@@ -1665,7 +1665,7 @@ dependencies = [
 
 [[package]]
 name = "stigmer-store-sqlite"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "rusqlite",
  "stigmer-core",
@@ -1677,7 +1677,7 @@ dependencies = [
 
 [[package]]
 name = "stigmerd"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "clap",
