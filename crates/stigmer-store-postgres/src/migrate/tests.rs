@@ -1,8 +1,12 @@
-//! Migration 9 on a real schema at version 8: the author's kind is backfilled from the members
-//! that still exist (ADR 0017).
+//! Migrations on real schemas at an older version: migration 9 backfills the author's kind from
+//! the members that still exist (ADR 0017); migration 10 adds browser sessions and leaves every
+//! existing row as it was.
 
-use stigmer_core::{BoardId, ChannelPath, MessageId, NewMessage, Principal, PrincipalKind, Target};
-use stigmer_store::Store;
+use stigmer_core::{
+    BoardId, ChannelPath, MessageId, NewMessage, Principal, PrincipalKind, SessionId, Target,
+    TokenId,
+};
+use stigmer_store::{IdentityStore, SecurityEvent, SecurityEventKind, Session, Store};
 
 use crate::schema::{MIGRATIONS, VERSION_TABLE};
 use crate::testing::{database_url, TestSchema};
@@ -112,7 +116,7 @@ async fn v8_schema_migrates_to_v9_and_backfills_the_kind_of_existing_members() {
         .unwrap();
 
     let report = store.migrate().await.unwrap();
-    assert_eq!(report, MigrationReport { from: 8, to: 9 });
+    assert_eq!(report, MigrationReport { from: 8, to: 10 });
 
     let mut read = Vec::new();
     for (id, (board, author, _)) in ids.iter().zip(V8_MESSAGES) {
@@ -179,7 +183,171 @@ async fn v8_schema_migrates_to_v9_and_backfills_the_kind_of_existing_members() {
     assert!(bad.is_err(), "only a principal kind's wire name is stored");
     assert_eq!(
         store.migrate().await.unwrap(),
-        MigrationReport { from: 9, to: 9 },
+        MigrationReport { from: 10, to: 10 },
+        "a second migrate applies nothing"
+    );
+}
+
+/// Every row of every table in the schema, as text, sorted: what an upgrade must keep.
+async fn dump_tables(client: &tokio_postgres::Client) -> Vec<(String, Vec<String>)> {
+    let tables: Vec<String> = client
+        .query(
+            "SELECT table_name::text FROM information_schema.tables
+              WHERE table_schema = current_schema() AND table_name <> 'schema_version'
+              ORDER BY table_name",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let mut dump = Vec::new();
+    for table in tables {
+        let rows: Vec<String> = client
+            .query(
+                &format!("SELECT t::text FROM {table} t ORDER BY t::text COLLATE \"C\""),
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        dump.push((table, rows));
+    }
+    dump
+}
+
+#[tokio::test]
+async fn v9_schema_migrates_to_v10_with_an_empty_sessions_table_and_old_rows_untouched() {
+    let Some(url) = database_url(
+        "v9_schema_migrates_to_v10_with_an_empty_sessions_table_and_old_rows_untouched",
+    )
+    .unwrap() else {
+        return;
+    };
+    let schema = TestSchema::create(&url).await.unwrap();
+    let client = schema.client().await.unwrap();
+    write_v8_schema(&client).await;
+    client.batch_execute(MIGRATIONS[8]).await.unwrap();
+    client
+        .batch_execute(
+            "INSERT INTO schema_version (version) VALUES (9);
+             UPDATE instance SET mode = 'network';
+             INSERT INTO credentials (id, secret_hash, board_id, principal, created_at_ms,
+                                      expires_at_ms, revoked_at_ms, last_seen_ms)
+             VALUES ('0000000000000001', decode(repeat('00', 32), 'hex'), 'main', 'alice', 1,
+                     99, NULL, 5),
+                    ('0000000000000002', decode(repeat('00', 32), 'hex'), NULL,
+                     'instance-admin', 1, 99, 7, NULL);
+             INSERT INTO invites (id, secret_hash, board_id, role, kind, created_by,
+                                  created_at_ms, expires_at_ms)
+             VALUES ('0000000000000003', decode(repeat('00', 32), 'hex'), 'main', 'member',
+                     'agent', 'root', 1, 99);
+             INSERT INTO security_log (at_ms, kind, board_id, principal, detail)
+             VALUES (1, 'join', 'main', 'alice', 'joined');",
+        )
+        .await
+        .unwrap();
+    let before = dump_tables(&client).await;
+    let store = PgStore::connect(schema.url(), schema.options())
+        .await
+        .unwrap();
+
+    let report = store.migrate().await.unwrap();
+    assert_eq!(report, MigrationReport { from: 9, to: 10 });
+
+    let mut expected = before;
+    expected.push(("sessions".to_owned(), Vec::new()));
+    expected.sort();
+    assert_eq!(
+        dump_tables(&client).await,
+        expected,
+        "every old row kept, one new empty table"
+    );
+    for index in ["sessions_credential", "sessions_expires"] {
+        let found: i64 = client
+            .query_one(
+                "SELECT count(*) FROM pg_indexes
+                  WHERE schemaname = current_schema() AND indexname = $1",
+                &[&index],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(found, 1, "index {index}");
+    }
+
+    let insert = |id: &'static str, hash: Vec<u8>, credential: &'static str| {
+        let client = &client;
+        async move {
+            client
+                .execute(
+                    "INSERT INTO sessions (id, secret_hash, credential_id, created_at_ms,
+                                           expires_at_ms, last_seen_ms)
+                     VALUES ($1, $2, $3, 1, 2, 1)",
+                    &[&id, &hash, &credential],
+                )
+                .await
+        }
+    };
+    for short_or_long in [vec![7u8; 31], vec![7; 33], Vec::new()] {
+        let len = short_or_long.len();
+        assert!(
+            insert("00000000000000aa", short_or_long, "0000000000000001")
+                .await
+                .is_err(),
+            "a {len}-byte session hash is refused"
+        );
+    }
+    assert!(
+        insert("00000000000000ab", vec![7; 32], "00000000000000ff")
+            .await
+            .is_err(),
+        "a session needs an existing credential"
+    );
+    assert_eq!(
+        insert("00000000000000ac", vec![7; 32], "0000000000000001")
+            .await
+            .unwrap(),
+        1,
+        "32 bytes of an existing credential fit"
+    );
+    let stored: Vec<u8> = client
+        .query_one(
+            "SELECT secret_hash FROM sessions WHERE id = '00000000000000ac'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored, vec![7; 32]);
+
+    let session = Session {
+        id: SessionId::new("00000000000000ad").unwrap(),
+        secret_hash: [9; 32],
+        credential: TokenId::new("0000000000000002").unwrap(),
+        created_at_ms: 10,
+        expires_at_ms: 20,
+        last_seen_ms: 10,
+        revoked_at_ms: None,
+    };
+    let started = SecurityEvent {
+        at_ms: 10,
+        kind: SecurityEventKind::SessionStarted,
+        board: None,
+        principal: Some("instance-admin".to_owned()),
+        detail: "session started".to_owned(),
+    };
+    store
+        .create_session(session.clone(), started)
+        .await
+        .unwrap();
+    assert_eq!(store.find_session(&session.id).await, Ok(Some(session)));
+    assert_eq!(
+        store.migrate().await.unwrap(),
+        MigrationReport { from: 10, to: 10 },
         "a second migrate applies nothing"
     );
 }

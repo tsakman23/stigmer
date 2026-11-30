@@ -1,10 +1,13 @@
 //! SQLite-only identity checks: what the database file actually holds.
 
 use rusqlite::Connection;
-use stigmer_core::{generate_secret, parse_secret, BoardId, PrincipalKind, Role, SecretKind};
+use stigmer_core::{
+    generate_secret, generate_session_secret, parse_secret, parse_session_secret, BoardId,
+    PrincipalKind, Role, SecretKind,
+};
 use stigmer_store::{
     CredentialScope, Entity, IdentityStore, NewCredential, NewInvite, NewJoinCredential,
-    SecurityEvent, SecurityEventKind, StoreError,
+    SecurityEvent, SecurityEventKind, Session, StoreError,
 };
 use stigmer_store_sqlite::SqliteStore;
 
@@ -89,6 +92,22 @@ async fn secret_hashes_not_stored_in_plain_text() {
         )
         .await
         .unwrap();
+    let session = generate_session_secret().unwrap();
+    store
+        .create_session(
+            Session {
+                id: session.id.clone(),
+                secret_hash: session.hash,
+                credential: token.id.clone(),
+                created_at_ms: NOW,
+                expires_at_ms: NOW + 1,
+                last_seen_ms: NOW,
+                revoked_at_ms: None,
+            },
+            audit(SecurityEventKind::SessionStarted, NOW),
+        )
+        .await
+        .unwrap();
     store
         .log_security(SecurityEvent {
             at_ms: NOW,
@@ -101,7 +120,7 @@ async fn secret_hashes_not_stored_in_plain_text() {
         .unwrap();
 
     let conn = Connection::open(&path).unwrap();
-    for table in ["credentials", "invites"] {
+    for table in ["credentials", "invites", "sessions"] {
         let (kind, length): (String, i64) = conn
             .query_row(
                 &format!("SELECT typeof(secret_hash), length(secret_hash) FROM {table}"),
@@ -111,7 +130,7 @@ async fn secret_hashes_not_stored_in_plain_text() {
             .unwrap();
         assert_eq!((kind.as_str(), length), ("blob", 32), "{table}");
     }
-    let stored_hashes: Vec<Vec<u8>> = ["credentials", "invites"]
+    let stored_hashes: Vec<Vec<u8>> = ["credentials", "invites", "sessions"]
         .iter()
         .map(|table| {
             conn.query_row(&format!("SELECT secret_hash FROM {table}"), [], |row| {
@@ -122,21 +141,41 @@ async fn secret_hashes_not_stored_in_plain_text() {
         .collect();
     assert_eq!(
         stored_hashes,
-        vec![token.hash.to_vec(), invite.hash.to_vec()]
+        vec![
+            token.hash.to_vec(),
+            invite.hash.to_vec(),
+            session.hash.to_vec()
+        ]
     );
 
+    // The whole 43-character secret, never `rsplit('_')`: a base64url secret can contain or end
+    // in '_', which would leave an empty or one-character needle that always matches.
+    let mut secrets = Vec::new();
     for (kind, secret) in [(SecretKind::Token, &token), (SecretKind::Invite, &invite)] {
-        // The whole 43-character secret, never `rsplit('_')`: a base64url secret can contain or
-        // end in '_', which would leave an empty or one-character needle that always matches.
         let (_, secret_part) = parse_secret(kind, &secret.full).unwrap();
-        for table in ["credentials", "invites", "security_log", "principals"] {
+        secrets.push((secret.full.clone(), secret_part, secret.hash));
+    }
+    let (_, session_part) = parse_session_secret(&session.full).unwrap();
+    secrets.push((session.full.clone(), session_part, session.hash));
+    for (full, secret_part, hash) in &secrets {
+        let tables = [
+            "credentials",
+            "invites",
+            "sessions",
+            "security_log",
+            "principals",
+        ];
+        for table in tables {
             for cell in cells(&conn, table) {
-                assert!(!cell.contains(&secret.full), "full secret in {table}");
-                assert!(!cell.contains(&secret_part), "secret part in {table}");
+                assert!(!cell.contains(full.as_str()), "full secret in {table}");
+                assert!(
+                    !cell.contains(secret_part.as_str()),
+                    "secret part in {table}"
+                );
             }
         }
         for cell in cells(&conn, "security_log") {
-            assert!(!cell.contains(&hex(&secret.hash)), "a hash in security_log");
+            assert!(!cell.contains(&hex(hash)), "a hash in security_log");
         }
     }
 }

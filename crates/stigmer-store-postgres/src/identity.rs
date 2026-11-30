@@ -4,15 +4,16 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use stigmer_core::{BoardId, BoardInfo, Principal, PrincipalKind, Role, TokenId};
+use stigmer_core::{BoardId, BoardInfo, Principal, PrincipalKind, Role, SessionId, TokenId};
 use stigmer_store::{
     Adoption, Consumed, Credential, EnableAudits, IdentityStore, Member, Mode, NewCredential,
-    NewInvite, NewJoinCredential, SecurityEvent, StoreError,
+    NewInvite, NewJoinCredential, SecurityEvent, Session, StoreError,
 };
 
 use crate::{
     boards, identity_credentials as credentials, identity_invites as invites,
-    identity_members as members, identity_security as security, PgStore,
+    identity_members as members, identity_security as security, identity_sessions as sessions,
+    PgStore,
 };
 
 impl IdentityStore for PgStore {
@@ -207,6 +208,50 @@ impl IdentityStore for PgStore {
         let (pool, id, secret_hash, name) =
             (self.pool.clone(), id.clone(), *secret_hash, name.clone());
         async move { invites::consume_invite(&pool, &id, &secret_hash, &name, now_ms, credential).await }
+    }
+
+    fn create_session(
+        &self,
+        session: Session,
+        audit: SecurityEvent,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        async move { sessions::create(&pool, &session, &audit).await }
+    }
+
+    fn find_session(
+        &self,
+        id: &SessionId,
+    ) -> impl Future<Output = Result<Option<Session>, StoreError>> + Send {
+        let (pool, id) = (self.pool.clone(), id.clone());
+        async move { sessions::find(&pool, &id).await }
+    }
+
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (pool, id) = (self.pool.clone(), id.clone());
+        async move { sessions::touch(&pool, &id, now_ms).await }
+    }
+
+    fn revoke_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+        audit: SecurityEvent,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let (pool, id) = (self.pool.clone(), id.clone());
+        async move { sessions::revoke(&pool, &id, now_ms, &audit).await }
+    }
+
+    fn delete_expired_sessions(
+        &self,
+        before_ms: i64,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send {
+        let pool = self.pool.clone();
+        async move { sessions::delete_expired(&pool, before_ms).await }
     }
 
     fn log_security(

@@ -309,7 +309,7 @@ mod with_postgres {
         let first = run_with_url(&["admin", "migrate"], &db.url());
         assert_eq!(first.code, Some(0), "{}", first.stderr);
         assert!(
-            first.stdout.contains("from version 0 to 9"),
+            first.stdout.contains("from version 0 to 10"),
             "{}",
             first.stdout
         );
@@ -340,7 +340,7 @@ mod with_postgres {
         // The advisory lock serialises them: one applies everything, the other finds it done.
         let applied = outs
             .iter()
-            .filter(|o| o.stdout.contains("from version 0 to 9"))
+            .filter(|o| o.stdout.contains("from version 0 to 10"))
             .count();
         assert_eq!(
             applied,
@@ -350,12 +350,12 @@ mod with_postgres {
         );
         assert_eq!(
             db.query_i64("SELECT count(*) FROM schema_version"),
-            9,
+            10,
             "each migration recorded once"
         );
         assert_eq!(
             db.query_i64("SELECT max(version)::bigint FROM schema_version"),
-            9
+            10
         );
         assert_eq!(
             db.query_i64("SELECT count(*) FROM boards WHERE id = 'main'"),

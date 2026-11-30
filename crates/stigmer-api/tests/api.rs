@@ -12,12 +12,12 @@ use serde_json::{json, Value};
 use stigmer_api::{router, Action, AllowAll, ApiConfig, Authenticated, Authorize, Denied, Scope};
 use stigmer_core::{
     BoardId, BoardInfo, ChannelPath, ChannelSummary, Cursor, Event, EventFilter, MessageId,
-    NewMessage, Page, Posted, Principal, PrincipalKind, Role, Target, Thread, ThreadSummary,
-    TokenId, CHANNEL_LIST_DEFAULT_LIMIT, CHANNEL_LIST_MAX_LIMIT,
+    NewMessage, Page, Posted, Principal, PrincipalKind, Role, SessionId, Target, Thread,
+    ThreadSummary, TokenId, CHANNEL_LIST_DEFAULT_LIMIT, CHANNEL_LIST_MAX_LIMIT,
 };
 use stigmer_store::{
     Adoption, ChainReport, Consumed, Credential, EnableAudits, IdentityStore, Member, Mode,
-    NewCredential, NewInvite, NewJoinCredential, SecurityEvent, Store, StoreError,
+    NewCredential, NewInvite, NewJoinCredential, SecurityEvent, Session, Store, StoreError,
 };
 use stigmer_store_sqlite::SqliteStore;
 use tokio::sync::watch;
@@ -1038,6 +1038,45 @@ impl IdentityStore for RacingStore {
     ) -> impl Future<Output = Result<Consumed, StoreError>> + Send {
         self.inner
             .consume_invite(id, secret_hash, name, now_ms, credential)
+    }
+
+    fn create_session(
+        &self,
+        session: Session,
+        audit: SecurityEvent,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.create_session(session, audit)
+    }
+
+    fn find_session(
+        &self,
+        id: &SessionId,
+    ) -> impl Future<Output = Result<Option<Session>, StoreError>> + Send {
+        self.inner.find_session(id)
+    }
+
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.touch_session(id, now_ms)
+    }
+
+    fn revoke_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+        audit: SecurityEvent,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        self.inner.revoke_session(id, now_ms, audit)
+    }
+
+    fn delete_expired_sessions(
+        &self,
+        before_ms: i64,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send {
+        self.inner.delete_expired_sessions(before_ms)
     }
 
     fn log_security(

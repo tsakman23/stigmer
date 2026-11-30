@@ -27,6 +27,7 @@ mod identity_invites;
 mod identity_join;
 mod identity_log;
 mod identity_members;
+mod identity_sessions;
 mod message_author_kind;
 mod message_seq;
 mod posts;

@@ -17,7 +17,7 @@ use crate::support::{invite_created, member_removed, mode_enabled, token_issued}
 use crate::{
     identity_adoption, identity_archive, identity_audit, identity_audit_failures,
     identity_credentials, identity_enable, identity_invites, identity_join, identity_log,
-    identity_members, message_author_kind,
+    identity_members, identity_sessions, message_author_kind,
 };
 
 pub(crate) use crate::support::NOW;
@@ -50,6 +50,18 @@ where
     )
     .await;
     identity_credentials::replace_instance_credential_stores_the_new_one_and_revokes_the_rest_atomically(
+        factory().await,
+    )
+    .await;
+    identity_sessions::session_roundtrip_writes_one_row_and_find_unknown_is_none(factory().await)
+        .await;
+    identity_sessions::create_session_for_an_unknown_credential_is_not_found_and_stores_nothing(
+        factory().await,
+    )
+    .await;
+    identity_sessions::touch_session_moves_last_seen_forward_and_never_back(factory().await).await;
+    identity_sessions::revoke_session_is_true_once_and_writes_one_row(factory().await).await;
+    identity_sessions::delete_expired_sessions_removes_only_expired_and_long_revoked_ones(
         factory().await,
     )
     .await;

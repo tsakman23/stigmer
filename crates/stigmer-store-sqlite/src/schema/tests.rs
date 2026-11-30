@@ -3,7 +3,7 @@ use stigmer_core::{
     event_hash, BoardId, ChannelPath, EventKind, HashInput, MessageId, NewMessage, Principal,
     PrincipalKind, Target, GENESIS_HASH,
 };
-use stigmer_store::Store;
+use stigmer_store::{IdentityStore, Store};
 
 use super::MIGRATIONS;
 use crate::SqliteStore;
@@ -384,7 +384,7 @@ async fn v8_database_upgrades_to_v9_and_backfills_the_kind_of_existing_members()
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, MIGRATIONS.len() as i64);
     let mut read = Vec::new();
     for (id, (board, author, _)) in ids.iter().zip(V8_MESSAGES) {
         let thread = store
@@ -430,4 +430,140 @@ async fn v8_database_upgrades_to_v9_and_backfills_the_kind_of_existing_members()
         [new.message.id.as_str()],
     );
     assert!(bad.is_err(), "only a principal kind's wire name is stored");
+}
+
+/// Every row of every table, as debug text, ordered by rowid: what an upgrade must keep.
+fn dump_tables(conn: &Connection) -> Vec<(String, Vec<String>)> {
+    let tables: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+             ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    tables
+        .into_iter()
+        .map(|table| {
+            let mut stmt = conn
+                .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+                .unwrap();
+            let columns = stmt.column_count();
+            let rows = stmt
+                .query_map([], |row| {
+                    let mut values = Vec::with_capacity(columns);
+                    for i in 0..columns {
+                        values.push(format!("{:?}", row.get::<_, rusqlite::types::Value>(i)?));
+                    }
+                    Ok(values.join("|"))
+                })
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            (table, rows)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn v9_database_upgrades_to_v10_with_an_empty_sessions_table_and_old_rows_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    write_v8_database(&path);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(MIGRATIONS[8]).unwrap();
+    conn.pragma_update(None, "user_version", 9).unwrap();
+    conn.execute_batch(
+        "UPDATE instance SET mode = 'network';
+         INSERT INTO credentials (id, secret_hash, board_id, principal, created_at_ms,
+                                  expires_at_ms, revoked_at_ms, last_seen_ms)
+         VALUES ('0000000000000001', zeroblob(32), 'main', 'alice', 1, 99, NULL, 5),
+                ('0000000000000002', zeroblob(32), NULL, 'instance-admin', 1, 99, 7, NULL);
+         INSERT INTO invites (id, secret_hash, board_id, role, kind, created_by, created_at_ms,
+                              expires_at_ms)
+         VALUES ('0000000000000003', zeroblob(32), 'main', 'member', 'agent', 'root', 1, 99);
+         INSERT INTO security_log (at_ms, kind, board_id, principal, detail)
+         VALUES (1, 'join', 'main', 'alice', 'joined');",
+    )
+    .unwrap();
+    let before = dump_tables(&conn);
+    drop(conn);
+
+    let store = SqliteStore::open(&path).await.unwrap();
+
+    let conn = Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 10);
+    let after = dump_tables(&conn);
+    let sessions = ("sessions".to_owned(), Vec::new());
+    let mut expected = before.clone();
+    expected.push(sessions);
+    expected.sort();
+    assert_eq!(after, expected, "every old row kept, one new empty table");
+    for index in ["sessions_credential", "sessions_expires"] {
+        let found: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                [index],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, 1, "index {index}");
+    }
+
+    let insert = |id: &str, hash: Vec<u8>, credential: &str| {
+        conn.execute(
+            "INSERT INTO sessions (id, secret_hash, credential_id, created_at_ms, expires_at_ms,
+                                   last_seen_ms)
+             VALUES (?1, ?2, ?3, 1, 2, 1)",
+            (id, hash, credential),
+        )
+    };
+    for short_or_long in [vec![7; 31], vec![7; 33], Vec::new()] {
+        let len = short_or_long.len();
+        assert!(
+            insert("00000000000000aa", short_or_long, "0000000000000001").is_err(),
+            "a {len}-byte session hash is refused"
+        );
+    }
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    assert!(
+        insert("00000000000000ab", vec![7; 32], "00000000000000ff").is_err(),
+        "a session needs an existing credential"
+    );
+    assert_eq!(
+        insert("00000000000000ac", vec![7; 32], "0000000000000001").unwrap(),
+        1,
+        "32 bytes of an existing credential fit"
+    );
+    let stored: Vec<u8> = conn
+        .query_row(
+            "SELECT secret_hash FROM sessions WHERE id = '00000000000000ac'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, vec![7; 32]);
+
+    let session = stigmer_store::Session {
+        id: stigmer_core::SessionId::new("00000000000000ad").unwrap(),
+        secret_hash: [9; 32],
+        credential: stigmer_core::TokenId::new("0000000000000002").unwrap(),
+        created_at_ms: 10,
+        expires_at_ms: 20,
+        last_seen_ms: 10,
+        revoked_at_ms: None,
+    };
+    store
+        .create_session(
+            session.clone(),
+            crate::tests::audit(stigmer_store::SecurityEventKind::SessionStarted, 10),
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.find_session(&session.id).await, Ok(Some(session)));
 }

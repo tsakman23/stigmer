@@ -32,6 +32,7 @@ mod identity_credentials;
 mod identity_invites;
 mod identity_members;
 mod identity_security;
+mod identity_sessions;
 mod listener;
 mod migrate;
 mod notify;

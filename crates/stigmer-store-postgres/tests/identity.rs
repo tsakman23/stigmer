@@ -2,11 +2,12 @@
 //! unknown invite id is refused.
 
 use stigmer_core::{
-    generate_secret, parse_secret, BoardId, Principal, PrincipalKind, Role, SecretKind, TokenId,
+    generate_secret, generate_session_secret, parse_secret, parse_session_secret, BoardId,
+    Principal, PrincipalKind, Role, SecretKind, TokenId,
 };
 use stigmer_store::{
     CredentialScope, EnableAudits, Entity, IdentityStore, NewCredential, NewInvite,
-    NewJoinCredential, SecurityEvent, SecurityEventKind, StoreError,
+    NewJoinCredential, SecurityEvent, SecurityEventKind, Session, StoreError,
 };
 use stigmer_store_postgres::testing::{database_url, TestSchema};
 use stigmer_store_postgres::PgStore;
@@ -82,7 +83,8 @@ async fn secret_hashes_stored_as_32_byte_bytea_only() {
     let client = schema.client().await.unwrap();
 
     // Every way a secret hash reaches the store: an instance credential and an invite through
-    // enable_network, a board credential, another invite, and the credential a join creates.
+    // enable_network, a board credential, another invite, the credential a join creates and a
+    // browser session.
     let instance = instance_credential();
     let first_invite = generate_secret(SecretKind::Invite).unwrap();
     let audits = EnableAudits {
@@ -131,8 +133,24 @@ async fn secret_hashes_stored_as_32_byte_bytea_only() {
         )
         .await
         .unwrap();
+    let session = generate_session_secret().unwrap();
+    store
+        .create_session(
+            Session {
+                id: session.id.clone(),
+                secret_hash: session.hash,
+                credential: token.id.clone(),
+                created_at_ms: NOW,
+                expires_at_ms: NOW + 1_000,
+                last_seen_ms: NOW,
+                revoked_at_ms: None,
+            },
+            audit(SecurityEventKind::SessionStarted, NOW),
+        )
+        .await
+        .unwrap();
 
-    // The only secret columns are the two hashes, both bytea, both checked to 32 bytes.
+    // The only secret columns are the three hashes, all bytea, all checked to 32 bytes.
     let columns = client
         .query(
             "SELECT table_name::text, column_name::text, data_type::text
@@ -155,11 +173,14 @@ async fn secret_hashes_stored_as_32_byte_bytea_only() {
             "bytea".to_owned(),
         )
     };
-    assert_eq!(columns, vec![bytea("credentials"), bytea("invites")]);
+    assert_eq!(
+        columns,
+        vec![bytea("credentials"), bytea("invites"), bytea("sessions")]
+    );
 
     // Each stored hash is the 32 bytes the caller gave, and nothing else.
     let mut stored = Vec::new();
-    for table in ["credentials", "invites"] {
+    for table in ["credentials", "invites", "sessions"] {
         let rows = client
             .query(
                 &format!(
@@ -180,6 +201,7 @@ async fn secret_hashes_stored_as_32_byte_bytea_only() {
         (token.id.to_string(), token.hash.to_vec()),
         (first_invite.id.to_string(), first_invite.hash.to_vec()),
         (second_invite.id.to_string(), second_invite.hash.to_vec()),
+        (session.id.to_string(), session.hash.to_vec()),
     ];
     let joined = store.list_credentials(&BoardId::main()).await.unwrap();
     let dave = joined.iter().find(|c| c.principal == name("dave")).unwrap();
@@ -190,7 +212,7 @@ async fn secret_hashes_stored_as_32_byte_bytea_only() {
     assert_eq!(stored, expected);
 
     // The database refuses a hash of any other length.
-    for table in ["credentials", "invites"] {
+    for table in ["credentials", "invites", "sessions"] {
         let refused = client
             .execute(
                 &format!("UPDATE {table} SET secret_hash = $1"),
@@ -206,21 +228,37 @@ async fn secret_hashes_stored_as_32_byte_bytea_only() {
     }
 
     // No secret, whole or in part, in any table; no hash in the security log.
+    let mut secrets = Vec::new();
     for (kind, secret) in [
         (SecretKind::Invite, &first_invite),
         (SecretKind::Token, &token),
         (SecretKind::Invite, &second_invite),
     ] {
         let (_, secret_part) = parse_secret(kind, &secret.full).unwrap();
-        for table in ["credentials", "invites", "security_log", "principals"] {
+        secrets.push((secret.full.clone(), secret_part));
+    }
+    let (_, session_part) = parse_session_secret(&session.full).unwrap();
+    secrets.push((session.full.clone(), session_part));
+    for (full, secret_part) in &secrets {
+        let tables = [
+            "credentials",
+            "invites",
+            "sessions",
+            "security_log",
+            "principals",
+        ];
+        for table in tables {
             let rows = client
                 .query(&format!("SELECT row_to_json(t)::text FROM {table} t"), &[])
                 .await
                 .unwrap();
             for row in rows {
                 let text: String = row.get(0);
-                assert!(!text.contains(&secret.full), "full secret in {table}");
-                assert!(!text.contains(&secret_part), "secret part in {table}");
+                assert!(!text.contains(full.as_str()), "full secret in {table}");
+                assert!(
+                    !text.contains(secret_part.as_str()),
+                    "secret part in {table}"
+                );
             }
         }
     }

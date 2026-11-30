@@ -5,10 +5,10 @@
 //! repeat, stamped with the audit instant) are checked by the shared identity conformance
 //! scenarios, which run on Postgres; only the injected failure needs the database itself.
 
-use stigmer_core::{BoardId, Principal, PrincipalKind, Role, TokenId};
+use stigmer_core::{BoardId, Principal, PrincipalKind, Role, SessionId, TokenId};
 use stigmer_store::{
     CredentialScope, EnableAudits, IdentityStore, Mode, NewCredential, NewInvite, SecurityEvent,
-    SecurityEventKind, Store, StoreError,
+    SecurityEventKind, Session, Store, StoreError,
 };
 use stigmer_store_postgres::testing::{database_url, TestSchema};
 use stigmer_store_postgres::PgStore;
@@ -351,4 +351,84 @@ async fn a_failing_count_row_rolls_back_the_replacement_and_its_first_row() {
         rows,
         "neither row written"
     );
+}
+
+fn session(n: u8, from: u8) -> Session {
+    Session {
+        id: SessionId::new(&format!("{n:016x}")).unwrap(),
+        secret_hash: [n; 32],
+        credential: id(from),
+        created_at_ms: NOW,
+        expires_at_ms: NOW + 1_000_000,
+        last_seen_ms: NOW,
+        revoked_at_ms: None,
+    }
+}
+
+/// Starting and ending a session write their rows in the session's transaction (ADR 0014): a
+/// refused row leaves no session behind and a session still live.
+#[tokio::test]
+async fn a_failing_audit_write_rolls_back_starting_and_ending_a_session() {
+    const TEST: &str = "a_failing_audit_write_rolls_back_starting_and_ending_a_session";
+    let Some(url) = database_url(TEST).unwrap() else {
+        return;
+    };
+    let (_schema, store, client) = setup(&url).await;
+    let scope = CredentialScope::Board(BoardId::main());
+    store
+        .create_credential(
+            credential(1, scope, "ann"),
+            audit(SecurityEventKind::MemberTokenIssued),
+        )
+        .await
+        .unwrap();
+    let live = session(1, 1);
+    store
+        .create_session(live.clone(), audit(SecurityEventKind::SessionStarted))
+        .await
+        .unwrap();
+    let rows = count(&client, "security_log").await;
+    client.batch_execute(REFUSE_EVERY_ROW).await.unwrap();
+
+    is_backend(
+        store
+            .create_session(session(2, 1), audit(SecurityEventKind::SessionStarted))
+            .await,
+        "create_session",
+    );
+    assert_eq!(
+        store.find_session(&session(2, 1).id).await,
+        Ok(None),
+        "not stored"
+    );
+    is_backend(
+        store
+            .revoke_session(&live.id, NOW + 1, audit(SecurityEventKind::SessionEnded))
+            .await,
+        "revoke_session",
+    );
+    assert_eq!(
+        store.find_session(&live.id).await,
+        Ok(Some(live.clone())),
+        "still live"
+    );
+    assert_eq!(count(&client, "security_log").await, rows, "no row written");
+    assert_eq!(
+        count(&client, "sessions").await,
+        1,
+        "only the first session"
+    );
+
+    client
+        .batch_execute("DROP TRIGGER refuse_audit ON security_log")
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .revoke_session(&live.id, NOW + 2, audit(SecurityEventKind::SessionEnded))
+            .await,
+        Ok(true),
+        "the retry revokes it: nothing was half-done"
+    );
+    assert_eq!(count(&client, "security_log").await, rows + 1);
 }

@@ -12,7 +12,7 @@ mod identity;
 
 pub use identity::{
     Adoption, Consumed, Credential, CredentialScope, EnableAudits, IdentityStore, Member, Mode,
-    NewCredential, NewInvite, NewJoinCredential, SecurityEvent, SecurityEventKind,
+    NewCredential, NewInvite, NewJoinCredential, SecurityEvent, SecurityEventKind, Session,
 };
 
 pub use stigmer_core::{
