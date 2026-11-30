@@ -15,6 +15,7 @@ use crate::cross_instance_identity::{
     invite_redeemed_once_across_handles,
 };
 use crate::fixture::Fixture;
+use crate::message_seq::message_sequence_is_the_same_across_handles;
 use crate::support::{
     create_board_race, fail, new_thread, ok, post_ok, spawn_across, valid_chain, verify_main,
     yield_times, LONG, YIELDS,
@@ -31,6 +32,8 @@ pub(crate) async fn run_cross_instance_suite<X: Fixture>(fixture: &X) {
     concurrent_create_board_across_handles_has_one_winner_and_one_board_exists(a, b).await;
     let (a, b) = pair(fixture).await;
     sequence_is_gapless_with_concurrent_posts_from_both_handles(a, b).await;
+    let (a, b) = pair(fixture).await;
+    message_sequence_is_the_same_across_handles(a, b).await;
 }
 
 /// Runs the cross-instance scenarios that need `IdentityStore`, likewise.

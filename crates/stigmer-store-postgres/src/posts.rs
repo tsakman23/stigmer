@@ -157,6 +157,7 @@ pub(crate) async fn post(pool: &Pool, msg: NewMessage) -> Result<Posted, StoreEr
         text: msg.text,
         labels: msg.labels,
         at_ms,
+        seq,
     };
     Ok(Posted {
         message,
@@ -188,7 +189,8 @@ async fn author_kind(
     })
 }
 
-/// The message `author` already posted on `board` under `key`, if any.
+/// The message `author` already posted on `board` under `key`, if any, with the sequence of the
+/// event that recorded it.
 async fn find_keyed(
     tx: &Transaction<'_>,
     board: &BoardId,
@@ -197,8 +199,9 @@ async fn find_keyed(
 ) -> Result<Option<Message>, StoreError> {
     let row = tx
         .query_opt(
-            "SELECT id, channel, thread_id, text, at_ms FROM messages
-              WHERE board_id = $1 AND author = $2 AND idempotency_key = $3",
+            "SELECT m.id, m.channel, m.thread_id, m.text, m.at_ms, e.seq FROM messages m
+               JOIN events e ON e.board_id = m.board_id AND e.message_id = m.id
+              WHERE m.board_id = $1 AND m.author = $2 AND m.idempotency_key = $3",
             &[&board.as_str(), &author.as_str(), &key],
         )
         .await
@@ -209,6 +212,7 @@ async fn find_keyed(
     let id: &str = row.try_get(0).map_err(db)?;
     let channel: &str = row.try_get(1).map_err(db)?;
     let thread_id: &str = row.try_get(2).map_err(db)?;
+    let seq: i64 = row.try_get(5).map_err(db)?;
     Ok(Some(Message {
         id: MessageId::new(id).map_err(backend)?,
         board: board.clone(),
@@ -218,6 +222,7 @@ async fn find_keyed(
         text: row.try_get(3).map_err(db)?,
         labels: labels_of(tx, id).await?,
         at_ms: row.try_get(4).map_err(db)?,
+        seq: u64::try_from(seq).map_err(backend)?,
     }))
 }
 

@@ -575,6 +575,25 @@ fn assert_untrusted(message: &Value, context: &str) {
 }
 
 #[test]
+fn json_output_carries_the_sequence_of_each_message() {
+    let url = server();
+    let posted = post_json(&url, "alice", "eng", "root");
+    let root = id_of(&posted);
+    post_json(&url, "alice", "ops", "elsewhere");
+    let reply = stigmer(&url, &["--as", "bob", "--json", "reply", &root, "answer"]);
+    assert_eq!(reply.code, 0, "stderr: {}", reply.stderr);
+    let reply: Value = serde_json::from_str(&reply.stdout).unwrap();
+    assert_eq!(posted["message"]["seq"], posted["event"]["seq"], "post");
+    assert_eq!(reply["message"]["seq"], reply["event"]["seq"], "reply");
+
+    let thread = stigmer(&url, &["--json", "thread", &root]);
+    assert_eq!(thread.code, 0, "stderr: {}", thread.stderr);
+    let thread: Value = serde_json::from_str(&thread.stdout).unwrap();
+    assert_eq!(thread["root"]["seq"], 1, "thread root");
+    assert_eq!(thread["replies"][0]["seq"], 3, "thread reply");
+}
+
+#[test]
 fn json_output_marks_every_message_untrusted() {
     let url = server();
     let posted = post_json(&url, "alice", "eng", "hello");

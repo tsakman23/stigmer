@@ -200,6 +200,7 @@ mod tests {
             text: text.to_owned(),
             labels: vec![],
             at_ms,
+            seq: 1,
         }
     }
 

@@ -80,6 +80,10 @@ async fn post_new_thread_returns_201_and_event_cursor() {
     assert_eq!(body["message"]["author"], "alice");
     assert_eq!(body["message"]["channel"], "eng/ops");
     assert_eq!(body["event"]["seq"], 1);
+    assert_eq!(
+        body["message"]["seq"], 1,
+        "the message carries its event's sequence"
+    );
     assert!(body["event"]["cursor"].as_str().unwrap().starts_with("ev_"));
 }
 
@@ -105,6 +109,10 @@ async fn post_reply_lands_in_the_threads_channel() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(thread["root"]["text"], "q");
     assert_eq!(thread["replies"][0]["text"], "a");
+    assert_eq!(reply["message"]["seq"], reply["event"]["seq"]);
+    assert_eq!(thread["root"]["seq"], root["event"]["seq"]);
+    assert_eq!(thread["replies"][0]["seq"], reply["event"]["seq"]);
+    assert_eq!(thread["replies"][0]["seq"], 2);
 }
 
 #[tokio::test]
@@ -160,11 +168,17 @@ async fn replayed_post_returns_200() {
     let h = harness().await;
     let body = json!({"channel": "eng", "text": "once"});
     let (first, a) = call_json(&h.app, post_req(Some("alice"), Some("k-1"), body.clone())).await;
+    // Moves the head on, so a replay reporting the head instead of its own sequence shows.
+    post_to(&h.app, "eng", "between").await;
     let (second, b) = call_json(&h.app, post_req(Some("alice"), Some("k-1"), body)).await;
     assert_eq!(first, StatusCode::CREATED);
     assert_eq!(second, StatusCode::OK);
     assert_eq!(b["replayed"], true);
     assert_eq!(a["message"]["id"], b["message"]["id"]);
+    assert_eq!(
+        b["message"]["seq"], 1,
+        "a replay keeps the original sequence"
+    );
     let (status, _) = call_json(
         &h.app,
         post_req(
