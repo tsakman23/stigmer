@@ -23,6 +23,11 @@ export interface Message {
   text: string;
   labels: Label[];
   at_ms: number;
+  /**
+   * Sequence number of the event that recorded this message (a thread root's `thread.created`
+   * event, a reply's `message.replied` event): its position in the board's log.
+   */
+  seq: number;
 }
 
 /** One entry of the event log. It names a message but carries no text. */
