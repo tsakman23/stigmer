@@ -78,6 +78,10 @@
 - [ ] **Step 1: Write failing tests:** conformance: a member agent posts, `read_thread`/`post` result shows `author_kind == Some(Agent)`; a person shows `Person`; after `remove_member` the old messages keep their kind; a local-mode author shows `None`; migration 0009 fingerprint pinned; migration from a v8 database backfills existing member posts and leaves unknown authors `NULL`. API: JSON includes the field for network mode and omits it in local mode. SDK type test.
 - [ ] **Step 2:** Run; expected FAIL. **Step 3:** Implement migrations in both backends (semantically equal), `post` and the reads, ADR 0017 and the 0007 status change. **Step 4:** Full verification including a real upgrade of a v0.3.0 SQLite database (open the file with the new binary; messages keep their data). **Step 5:** Commit `feat(store): record the author kind of each message`, `feat(api): send the author kind`, `docs(adr): record the message author kind`.
 
+### Task S3b: Split routes.rs (refactor, before S4b)
+
+**Files:** `crates/stigmer-api/src/routes.rs` (501 lines after Task S1, over the guideline of about 400) into `routes.rs` plus a `read_routes.rs` holding the board read handlers (channels, channel-list, thread, events, their query types); no behaviour, path or error change; existing tests pass unmodified. Commit `refactor(api): move the read handlers into their own module`. This keeps S4b's session routes from growing the file further.
+
 ### Task S4a: Browser sessions in the store (migration 0010)
 
 **Files:** `crates/stigmer-core/src/{ids,secret}.rs` (a `SessionId`, `SecretKind::Session` with prefix `stgs`), `crates/stigmer-store/src/identity.rs`, both stores (`sessions` module, migration 0010 and its fingerprint test), `crates/stigmer-store-conformance/src/identity_sessions.rs`, wiring in `lib.rs`.
@@ -142,6 +146,7 @@
 **Interfaces:**
 - Consumes: S1 `channel-list`, S2 `seq`, S3 `author_kind`, `read_channels` (threads), `threads/{id}`, `events` and `wait`.
 - `live.ts`: `class Live { constructor(api: Api, board: string, onEvents: (e: Event[]) => void, onStatus: (s: 'live' | 'reconnecting' | 'limited') => void); start(): void; stop(): void }`: one long wait per open board using cursors per ADR 0005 (start with `from_now`, then `after` the last cursor), `AbortController` on stop, exponential backoff 1 s to 30 s on error, `'limited'` when the server refuses a wait because of the cap (the page keeps working and says live updates are paused).
+- The channel list is fetched once when a board is opened and again only when an event names a channel not in the list or the person asks to refresh; it is never re-fetched on every event (the listing scans every thread of the board, a few milliseconds at 50,000 threads).
 - Unread counts per channel: messages whose `seq` is greater than the last `seq` the person saw in that channel this session.
 
 - [ ] **Step 1: Write failing tests:** message text containing `<script>`, `<img src=x onerror=...>`, bidirectional overrides, zero-width characters and a 10,000-character unbroken line renders as text with control and format characters shown as escapes (same rules as ADR 0006) and no element other than the message container is created; an event arriving through the fake wait appends to the open thread and bumps unread elsewhere; a refused wait shows 'limited'; backoff doubles and caps; stop aborts the pending wait.

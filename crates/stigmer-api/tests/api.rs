@@ -803,11 +803,8 @@ impl Store for RacingStore {
 
     fn list_channels(
         &self,
-
         board: &BoardId,
-
         prefix: Option<&ChannelPath>,
-
         limit: u32,
     ) -> impl Future<Output = Result<Vec<ChannelSummary>, StoreError>> + Send {
         self.inner.list_channels(board, prefix, limit)
