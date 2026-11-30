@@ -60,7 +60,7 @@
 **Files:** `crates/stigmer-core/src/model.rs`, both store crates (post, read_thread, events), `stigmer-store-conformance/src/{posts,reads}.rs`, `crates/stigmer-api/tests/api.rs`, `sdk/typescript/src/types.ts`, CHANGELOG.
 
 **Interfaces:**
-- Produces: `Message` gains `pub seq: u64`, the sequence number of the event that recorded the message (a thread root's `thread.created` event, a reply's `reply` event). It is serialised as `seq`. SDK: `Message.seq: number`. The event format and hashes do not change; `seq` is read from data the stores already hold.
+- Produces: `Message` gains `pub seq: u64`, the sequence number of the event that recorded the message (a thread root's `thread.created` event, a reply's `message.replied` event). It is serialised as `seq`. SDK: `Message.seq: number`. The event format and hashes do not change; `seq` is read from data the stores already hold.
 - Consumes: S1 not required.
 
 - [ ] **Step 1: Write failing tests:** conformance: after `post`, `posted.message.seq == posted.event.seq`; `read_thread` returns the same `seq` for the root and strictly increasing `seq` for replies; `events_after` events carry messages whose `seq` equals the event's; `seq` of an idempotent replay equals the original. API: JSON contains `seq`. SDK type test.
