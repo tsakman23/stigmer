@@ -200,6 +200,11 @@ pub fn board_routes(on: &str, thread: &str) -> Vec<(Method, String, Option<Value
             format!("/v1/boards/{on}/channels?prefix=eng"),
             None,
         ),
+        (
+            Method::GET,
+            format!("/v1/boards/{on}/channel-list?prefix=eng&limit=10"),
+            None,
+        ),
         (Method::GET, format!("/v1/boards/{on}/events"), None),
         (
             Method::GET,

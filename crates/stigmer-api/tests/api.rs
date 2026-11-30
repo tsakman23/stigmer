@@ -227,6 +227,7 @@ async fn any_board_other_than_main_is_404_not_found() {
     let h = harness().await;
     for uri in [
         "/v1/boards/other/channels?prefix=eng",
+        "/v1/boards/other/channel-list",
         "/v1/boards/other/events",
     ] {
         let (status, body) = call_json(&h.app, get_req(uri)).await;
@@ -274,6 +275,91 @@ async fn channels_lists_threads_under_a_prefix() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn channel_list_lists_channels_with_activity_latest_first() {
+    let h = harness().await;
+    let (status, body) = call_json(&h.app, get_req("/v1/boards/main/channel-list")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"channels": []}), "an empty board");
+    for (ch, text) in [("eng/ops", "one"), ("sales", "two"), ("eng/ops", "three")] {
+        let (status, _) = call(
+            &h.app,
+            post_req(Some("alice"), None, json!({"channel": ch, "text": text})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let (status, body) = call_json(&h.app, get_req("/v1/boards/main/channel-list")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({"channels": [
+            {"path": "eng/ops", "thread_count": 2, "last_seq": 3},
+            {"path": "sales", "thread_count": 1, "last_seq": 2},
+        ]})
+    );
+    let (status, body) = call_json(
+        &h.app,
+        get_req("/v1/boards/main/channel-list?prefix=sales&limit=5"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({"channels": [{"path": "sales", "thread_count": 1, "last_seq": 2}]})
+    );
+    let (status, body) = call_json(&h.app, get_req("/v1/boards/main/channel-list?limit=1")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["channels"].as_array().unwrap().len(), 1);
+    assert_eq!(body["channels"][0]["path"], "eng/ops");
+}
+
+#[tokio::test]
+async fn channel_list_defaults_to_200_channels_and_clamps_to_500() {
+    let h = harness().await;
+    for i in 0..501 {
+        let (status, _) = call(
+            &h.app,
+            post_req(
+                Some("alice"),
+                None,
+                json!({"channel": format!("c{i:03}"), "text": "x"}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let count = |body: &Value| body["channels"].as_array().unwrap().len();
+    let (_, body) = call_json(&h.app, get_req("/v1/boards/main/channel-list")).await;
+    assert_eq!(count(&body), 200, "the default");
+    let (_, body) = call_json(&h.app, get_req("/v1/boards/main/channel-list?limit=100000")).await;
+    assert_eq!(count(&body), 500, "clamped");
+    let (_, body) = call_json(&h.app, get_req("/v1/boards/main/channel-list?limit=0")).await;
+    assert_eq!(count(&body), 1, "clamped");
+}
+
+#[tokio::test]
+async fn channel_list_with_bad_query_parameters_is_400() {
+    let h = harness().await;
+    for (query, field) in [
+        ("prefix=Bad//", "Bad//"),
+        ("prefix=", "channel"),
+        ("prefix=caf%C3%A9", "caf"),
+        ("prefix=eng%0Aops", "eng"),
+        ("limit=abc", "limit"),
+        ("limit=-1", "limit"),
+        ("before=msg_0123456789abcdef01234567", "before"),
+        ("prefix=eng&bogus=1", "bogus"),
+    ] {
+        let uri = format!("/v1/boards/main/channel-list?{query}");
+        let (status, body) = call_json(&h.app, get_req(&uri)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(body["error"]["code"], "invalid_input", "{query}");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains(field), "{query}: {message}");
+    }
 }
 
 #[tokio::test]
@@ -337,6 +423,7 @@ async fn denied_authorizer_returns_403() {
     assert_eq!(body["error"]["code"], "forbidden");
     for uri in [
         "/v1/boards/main/channels?prefix=eng",
+        "/v1/boards/main/channel-list",
         "/v1/boards/main/events",
     ] {
         let (status, body) = call_json(&app, get_req(uri)).await;
