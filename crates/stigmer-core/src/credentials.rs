@@ -1,7 +1,7 @@
 //! Credential secrets: generation, parsing, hashing and constant-time comparison.
 //!
 //! A token is `stg1_<id>_<secret>`, an invite is `stgi1_<id>_<secret>` and a browser session
-//! is `stgs_<id>_<secret>`: `id` is 8 random bytes as 16 lowercase hex chars (a lookup key, not
+//! is `stgs1_<id>_<secret>`: `id` is 8 random bytes as 16 lowercase hex chars (a lookup key, not
 //! a secret) and `secret` is 32 random bytes as 43 base64url chars. Only `sha256(secret)` is ever stored. Nothing here logs, displays or
 //! echoes a secret.
 
@@ -18,7 +18,7 @@ pub const TOKEN_PREFIX: &str = "stg1_";
 /// What every invite starts with.
 pub const INVITE_PREFIX: &str = "stgi1_";
 /// What every browser session secret starts with.
-pub const SESSION_PREFIX: &str = "stgs_";
+pub const SESSION_PREFIX: &str = "stgs1_";
 
 const ID_BYTES: usize = 8;
 const SECRET_BYTES: usize = 32;
@@ -188,7 +188,7 @@ impl fmt::Debug for NewSessionSecret {
     }
 }
 
-/// Generates a browser session secret, `stgs_<id>_<secret>`, from the OS RNG.
+/// Generates a browser session secret, `stgs1_<id>_<secret>`, from the OS RNG.
 pub fn generate_session_secret() -> Result<NewSessionSecret, CoreError> {
     let NewSecret { id, full, hash } = generate_secret(SecretKind::Session)?;
     Ok(NewSessionSecret {
@@ -304,9 +304,9 @@ mod tests {
     }
 
     #[test]
-    fn session_secret_has_the_stgs_shape_and_round_trips() {
+    fn session_secret_has_the_stgs1_shape_and_round_trips() {
         let s = generate_session_secret().unwrap();
-        let rest = s.full.strip_prefix("stgs_").unwrap();
+        let rest = s.full.strip_prefix("stgs1_").unwrap();
         assert_eq!(&rest[..16], s.id.as_str());
         assert_eq!(rest.as_bytes()[16], b'_');
         assert_eq!(rest.len(), 16 + 1 + 43);
@@ -352,8 +352,8 @@ mod tests {
             );
         }
         // The same id and secret behind another prefix is still not a session.
-        let rest = session.full.strip_prefix("stgs_").unwrap();
-        for prefix in ["stg1_", "stgi1_", "stgs", "stgs1_", "STGS_", ""] {
+        let rest = session.full.strip_prefix("stgs1_").unwrap();
+        for prefix in ["stg1_", "stgi1_", "stgs_", "stgs1", "stgs2_", "STGS1_", ""] {
             let shown = format!("{prefix}{rest}");
             assert!(refused(parse_session_secret(&shown)), "prefix {prefix:?}");
         }
@@ -369,7 +369,7 @@ mod tests {
             "0123456789ABCDEF",
             "0123456789abcde",
             "0123456789abcdeg",
-            "stgs_x",
+            "stgs1_x",
         ] {
             let err = SessionId::new(bad).unwrap_err();
             assert_eq!(err, CoreError::BadToken);
