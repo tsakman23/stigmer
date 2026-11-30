@@ -169,6 +169,11 @@ pub(crate) fn post(conn: &mut Connection, msg: NewMessage) -> Result<Posted, Sto
 
 /// The message `author` already posted on `board` under `key`, if any, with the sequence of the
 /// event that recorded it.
+///
+/// The join to `events` relies on every message having exactly one event (its `thread.created`
+/// or `message.replied` event); the `events_message` index on `(board_id, message_id)` is not
+/// unique, so nothing in the schema enforces that. A future event kind that points at an
+/// existing message must revisit this join: `query_row` would silently take the first matching row.
 fn find_keyed(
     tx: &Transaction<'_>,
     board: &BoardId,

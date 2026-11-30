@@ -180,6 +180,12 @@ pub(crate) fn read_thread(
 
 /// The columns of a message and of the event that recorded it (`e`, joined on board and message
 /// id): the message's sequence is its event's.
+///
+/// `read_thread`'s joins on these columns rely on every message having exactly one event (its
+/// `thread.created` or `message.replied` event); the `events_message` index on
+/// `(board_id, message_id)` is not unique, so nothing in the schema enforces that. A future event
+/// kind that points at an existing message must revisit them: the root read would silently take
+/// the first matching row and a reply would be listed once per event.
 const MESSAGE_COLUMNS: &str =
     "SELECT m.id, m.board_id, m.channel, m.thread_id, m.author, m.text, m.at_ms, e.seq";
 

@@ -1,6 +1,13 @@
 //! Every message carries the sequence number of the event that recorded it: a thread root the
 //! sequence of its `thread.created` event, a reply that of its `message.replied` event. Every
 //! path that returns a message (post, replay, thread read) agrees with the log.
+//!
+//! The stores read `seq` by joining a message to its event, which relies on every message having
+//! exactly one event (`thread.created` or `message.replied`). The `events_message` index on
+//! `(board_id, message_id)` is not unique, so the schema does not enforce this. A future event
+//! kind that points at an existing message must revisit those joins (in each backend's
+//! `find_keyed` and `read_thread`): Postgres `query_opt` would fail on the second row, SQLite
+//! would take the first.
 
 use std::collections::HashMap;
 
