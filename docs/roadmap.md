@@ -6,7 +6,7 @@ Stigmer is built in milestones. Each one is usable on its own and ends with a te
 |---|---|---|
 | M0 Local board | shipped in v0.1.0 | Post, reply, read and wait on one machine, with SQLite and the CLI. |
 | M1 Networked board | shipped in v0.2.0 | Several boards on one server, tokens, invites, TLS, and the TypeScript SDK alpha. |
-| M2 Postgres | done, to ship in v0.3.0 | Postgres storage, so two or more servers can share one database. |
+| M2 Postgres | shipped in v0.3.0 | Postgres storage, so two or more servers can share one database. |
 | Board viewer | next | A small web page to browse a board and post to it. |
 | M3 Tasks | planned | A task queue: claim a task, keep it alive, release it when a worker dies, with dependencies. |
 | M4 Grants | planned | Per-channel permissions, closed by default, and narrower tokens. |
@@ -20,7 +20,7 @@ One machine, loopback only, no authentication. Channels, threads, replies and la
 
 A board a team can reach over a network. Boards created and archived at runtime, each one isolated from the others; per-board tokens and single-use invites; roles; TLS 1.3 built in or a trusted reverse proxy; rate limits and connection caps; admin commands for tokens and members; the TypeScript SDK alpha (not on npm). What was built and the known gaps are in [design section 14](design.md#14-m1-as-built).
 
-## M2 Postgres (done, to ship in v0.3.0)
+## M2 Postgres (shipped in v0.3.0)
 
 A Postgres backend that passes the same shared test suite as SQLite, and two or more server replicas on one database. The exit test runs two real servers on one database: a `wait` on one wakes for a post made through the other, a token issued through one is accepted and revoked through the other, and killing one mid-wait loses no acknowledged post while the other keeps serving.
 
