@@ -202,6 +202,10 @@ pub(crate) async fn unknown_board_is_not_found_from_every_method<S: Store>(store
             .map(drop),
         "read_channel",
     );
+    not_found(
+        store.list_channels(&nowhere, None, 50).await.map(drop),
+        "list_channels",
+    );
     not_found(store.verify_chain(&nowhere).await.map(drop), "verify_chain");
     // A long timeout: an unknown board must fail at once, not wait.
     let wait = store

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 use crate::{
-    BoardId, ChannelPath, Cursor, Event, Label, MessageId, Principal, PrincipalKind, Role,
-    ThreadSummary, TokenId,
+    BoardId, ChannelPath, ChannelSummary, Cursor, Event, Label, MessageId, Principal,
+    PrincipalKind, Role, ThreadSummary, TokenId,
 };
 use serde::de::IntoDeserializer;
 
@@ -30,6 +30,12 @@ pub struct PostRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelsResponse {
     pub threads: Vec<ThreadSummary>,
+}
+
+/// Response of a board's channel list: the channels that hold threads, latest activity first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelListResponse {
+    pub channels: Vec<ChannelSummary>,
 }
 
 /// Response of an event feed read. `cursor` is where to resume; `timed_out` is true when a

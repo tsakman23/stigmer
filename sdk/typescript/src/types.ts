@@ -56,6 +56,15 @@ export interface ThreadSummary {
   last_at_ms: number;
 }
 
+/** A channel that holds at least one thread. Paths are `[a-z0-9._-]` segments joined by `/`. */
+export interface ChannelSummary {
+  path: string;
+  /** Threads started in exactly this channel; replies are not counted. */
+  thread_count: number;
+  /** Sequence number of the latest event in any thread of this channel. */
+  last_seq: number;
+}
+
 export interface Thread {
   root: Message;
   replies: Message[];

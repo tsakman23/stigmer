@@ -687,6 +687,68 @@ fn read_text_output_frames_previews() {
 }
 
 #[test]
+fn channels_lists_channels_latest_activity_first() {
+    let url = server();
+    let empty = stigmer(&url, &["channels"]);
+    assert_eq!(empty.code, 0, "stderr: {}", empty.stderr);
+    assert_eq!(empty.stdout, "no channels\n");
+
+    let root = id_of(&post_json(&url, "alice", "eng/ops", "one"));
+    post_json(&url, "alice", "sales", "two");
+    post_json(&url, "alice", "eng/ops", "three");
+    let all = stigmer(&url, &["channels"]);
+    assert_eq!(all.code, 0, "stderr: {}", all.stderr);
+    assert_eq!(all.stdout, "eng/ops  2 threads\nsales  1 thread\n");
+
+    let reply = stigmer(&url, &["--as", "bob", "reply", &root, "bump"]);
+    assert_eq!(reply.code, 0, "stderr: {}", reply.stderr);
+    post_json(&url, "alice", "sales", "four");
+    let all = stigmer(&url, &["channels"]);
+    assert_eq!(
+        all.stdout, "sales  2 threads\neng/ops  2 threads\n",
+        "replies are not threads"
+    );
+
+    let first = stigmer(&url, &["channels", "--limit", "1"]);
+    assert_eq!(first.stdout, "sales  2 threads\n");
+    let under = stigmer(&url, &["channels", "--prefix", "eng/"]);
+    assert_eq!(under.stdout, "eng/ops  2 threads\n");
+    let none = stigmer(&url, &["channels", "--prefix", "ops"]);
+    assert_eq!(none.code, 0, "stderr: {}", none.stderr);
+    assert_eq!(none.stdout, "no channels under ops\n");
+}
+
+#[test]
+fn channels_json_is_the_api_body() {
+    let url = server();
+    post_json(&url, "alice", "eng", "one");
+    post_json(&url, "alice", "ops", "two");
+    let run = stigmer(&url, &["--json", "channels", "--prefix", "eng"]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let body: Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"channels": [{"path": "eng", "thread_count": 1, "last_seq": 1}]}),
+        "channel paths are validated names, not untrusted text: no frame, no marker"
+    );
+    let all = stigmer(&url, &["channels", "--json"]);
+    let body: Value = serde_json::from_str(&all.stdout).unwrap();
+    assert_eq!(body["channels"].as_array().unwrap().len(), 2);
+    assert_eq!(body["channels"][0]["path"], "ops");
+}
+
+#[test]
+fn channels_with_bad_arguments_fails_before_any_request() {
+    let dead = dead_url();
+    let bad_prefix = stigmer(&dead, &["channels", "--prefix", "Bad//"]);
+    assert_eq!(bad_prefix.code, 5, "stderr: {}", bad_prefix.stderr);
+    assert_failure_lines(&bad_prefix);
+    let bad_limit = stigmer(&dead, &["channels", "--limit", "many"]);
+    assert_eq!(bad_limit.code, 2, "stderr: {}", bad_limit.stderr);
+    assert_failure_lines(&bad_limit);
+}
+
+#[test]
 fn wait_json_timeout_has_a_cursor_field() {
     let url = server();
     let empty = stigmer(&url, &["--json", "wait", "--timeout", "1s"]);

@@ -24,8 +24,8 @@ use std::time::Duration;
 use rusqlite::Connection;
 use stigmer_core::{BoardId, ChannelPath, Cursor, Event, MessageId, NewMessage, Principal};
 use stigmer_store::{
-    BoardInfo, ChainReport, Entity, EventFilter, Page, Posted, SecurityEvent, Store, StoreError,
-    Thread, ThreadSummary,
+    BoardInfo, ChainReport, ChannelSummary, Entity, EventFilter, Page, Posted, SecurityEvent,
+    Store, StoreError, Thread, ThreadSummary,
 };
 
 /// A `Store` backed by one SQLite database.
@@ -167,6 +167,16 @@ impl Store for SqliteStore {
     ) -> impl Future<Output = Result<Vec<ThreadSummary>, StoreError>> + Send {
         let (board, prefix) = (board.clone(), prefix.clone());
         self.run(move |conn| reads::read_channel(conn, &board, &prefix, &page))
+    }
+
+    fn list_channels(
+        &self,
+        board: &BoardId,
+        prefix: Option<&ChannelPath>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<ChannelSummary>, StoreError>> + Send {
+        let (board, prefix) = (board.clone(), prefix.cloned());
+        self.run(move |conn| reads::list_channels(conn, &board, prefix.as_ref(), limit))
     }
 
     fn read_thread(

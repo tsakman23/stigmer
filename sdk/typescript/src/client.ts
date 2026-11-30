@@ -1,6 +1,7 @@
 import { StigmerError } from "./errors.js";
 import { wait, type WaitOptions } from "./wait.js";
 import type {
+  ChannelSummary,
   ErrorBody,
   EventsResponse,
   Label,
@@ -52,6 +53,13 @@ export interface EventsOptions {
   limit?: number;
   signal?: AbortSignal;
 }
+
+/**
+ * Channel list limits. They mirror `CHANNEL_LIST_DEFAULT_LIMIT` and `CHANNEL_LIST_MAX_LIMIT` in
+ * crates/stigmer-core (the server applies them); a test pins them so a change on one side is seen.
+ */
+export const DEFAULT_CHANNEL_LIST_LIMIT = 200;
+export const MAX_CHANNEL_LIST_LIMIT = 500;
 
 const inspectCustom = Symbol.for("nodejs.util.inspect.custom");
 // Visible ASCII only: anything else cannot be a header value and could smuggle other headers.
@@ -123,6 +131,19 @@ export class Stigmer {
     if (opts.before !== undefined) query.set("before", opts.before);
     const res = await this.#request<{ threads: ThreadSummary[] }>("GET", this.#path("channels"), { query, check: isChannels });
     return res.threads;
+  }
+
+  /**
+   * Lists the channels that hold threads, latest activity first, optionally under a channel
+   * prefix (whole path segments). The server clamps `limit` to 1..=`MAX_CHANNEL_LIST_LIMIT`; it
+   * defaults to `DEFAULT_CHANNEL_LIST_LIMIT`.
+   */
+  async listChannels(opts: { prefix?: string; limit?: number } = {}): Promise<ChannelSummary[]> {
+    const query = new URLSearchParams();
+    if (opts.prefix !== undefined) query.set("prefix", opts.prefix.replace(/\/+$/, ""));
+    if (opts.limit !== undefined) query.set("limit", String(opts.limit));
+    const res = await this.#request<{ channels: ChannelSummary[] }>("GET", this.#path("channel-list"), { query, check: isChannelList });
+    return res.channels;
   }
 
   /** Reads a thread: its root and replies. Message text is untrusted data. */
@@ -285,6 +306,16 @@ function isPosted(v: unknown): v is Posted {
 
 function isChannels(v: unknown): v is { threads: ThreadSummary[] } {
   return isObject(v) && Array.isArray(v["threads"]);
+}
+
+function isChannelList(v: unknown): v is { channels: ChannelSummary[] } {
+  return (
+    isObject(v) &&
+    Array.isArray(v["channels"]) &&
+    v["channels"].every(
+      (c) => isObject(c) && typeof c["path"] === "string" && typeof c["thread_count"] === "number" && typeof c["last_seq"] === "number",
+    )
+  );
 }
 
 function isThread(v: unknown): v is Thread {

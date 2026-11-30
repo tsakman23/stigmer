@@ -1,8 +1,8 @@
 //! Thread and channel reads, each in one read-only snapshot.
 
 use deadpool_postgres::{Object, Pool, Transaction};
-use stigmer_core::{BoardId, ChannelPath, Message, MessageId, Principal};
-use stigmer_store::{Entity, Page, StoreError, Thread, ThreadSummary};
+use stigmer_core::{BoardId, ChannelPath, Message, MessageId, Principal, CHANNEL_LIST_MAX_LIMIT};
+use stigmer_store::{ChannelSummary, Entity, Page, StoreError, Thread, ThreadSummary};
 use tokio_postgres::{IsolationLevel, Row};
 
 use crate::error::{backend, db, not_found};
@@ -94,6 +94,50 @@ pub(crate) async fn read_channel(
     let threads = rows.iter().map(summary_from_row).collect();
     tx.commit().await.map_err(db)?;
     threads
+}
+
+/// Lists the channels under `prefix` (all when `None`) that hold threads, from the summary
+/// table: latest event first, then path ascending.
+pub(crate) async fn list_channels(
+    pool: &Pool,
+    board: &BoardId,
+    prefix: Option<&ChannelPath>,
+    limit: u32,
+) -> Result<Vec<ChannelSummary>, StoreError> {
+    let limit = i64::from(limit.clamp(1, CHANNEL_LIST_MAX_LIMIT));
+    let mut client = pool::client(pool).await?;
+    // One snapshot, so the board check and the listing agree.
+    let tx = snapshot(&mut client).await?;
+    require_board(&tx, board).await?;
+    let sql = format!(
+        "SELECT channel, COUNT(*), MAX(last_seq) FROM threads
+          WHERE board_id = $1 AND ($2::text IS NULL OR {})
+          GROUP BY channel
+          ORDER BY MAX(last_seq) DESC, channel ASC
+          LIMIT $3",
+        channel_matches("channel", "$2")
+    );
+    let rows = tx
+        .query(
+            &sql,
+            &[&board.as_str(), &prefix.map(ChannelPath::as_str), &limit],
+        )
+        .await
+        .map_err(db)?;
+    let channels = rows.iter().map(channel_from_row).collect();
+    tx.commit().await.map_err(db)?;
+    channels
+}
+
+fn channel_from_row(row: &Row) -> Result<ChannelSummary, StoreError> {
+    let path: &str = row.try_get(0).map_err(db)?;
+    let threads: i64 = row.try_get(1).map_err(db)?;
+    let last_seq: i64 = row.try_get(2).map_err(db)?;
+    Ok(ChannelSummary {
+        path: ChannelPath::new(path).map_err(backend)?,
+        thread_count: u32::try_from(threads).map_err(backend)?,
+        last_seq: u64::try_from(last_seq).map_err(backend)?,
+    })
 }
 
 fn summary_from_row(row: &Row) -> Result<ThreadSummary, StoreError> {

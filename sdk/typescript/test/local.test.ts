@@ -31,6 +31,20 @@ test("post_then_read_thread_roundtrip", async () => {
   assert.ok(listing.some((t) => t.thread_id === posted.message.id && t.root_text_preview === "hello board"));
 });
 
+test("list_channels_lists_channels_latest_activity_first", async () => {
+  const alice = as("alice");
+  await alice.post("lc/one", "first");
+  const two = await alice.post("lc/two", "second");
+  const again = await alice.post("lc/one", "third");
+  const listed = await alice.listChannels({ prefix: "lc" });
+  assert.deepEqual(listed, [
+    { path: "lc/one", thread_count: 2, last_seq: again.event.seq },
+    { path: "lc/two", thread_count: 1, last_seq: two.event.seq },
+  ]);
+  assert.deepEqual(await alice.listChannels({ prefix: "lc", limit: 1 }), [listed[0]]);
+  await assert.rejects(alice.listChannels({ prefix: "Bad//" }), (e: unknown) => e instanceof StigmerError && e.code === "invalid_input");
+});
+
 test("reply_in_thread", async () => {
   const root = await as("alice").post("rt/reply", "question?");
   const reply = await as("bob").reply(root.message.id, "answer");

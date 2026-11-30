@@ -18,7 +18,9 @@ use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
-use stigmer_core::{INVITE_PREFIX, TOKEN_PREFIX};
+use stigmer_core::{
+    CHANNEL_LIST_DEFAULT_LIMIT, CHANNEL_LIST_MAX_LIMIT, INVITE_PREFIX, TOKEN_PREFIX,
+};
 
 use crate::commands::WriteArgs;
 use crate::ctx::Ctx;
@@ -103,6 +105,14 @@ enum Command {
         /// Channel prefix, for example eng or eng/ops.
         prefix: String,
     },
+    /// List the channels that hold threads, latest activity first.
+    Channels {
+        /// Only channels under this prefix, for example eng or eng/ops.
+        #[arg(long)]
+        prefix: Option<String>,
+        #[arg(long, value_name = "N", help = channel_limit_help())]
+        limit: Option<u32>,
+    },
     /// Show a thread, every message framed as untrusted data.
     Thread {
         /// Thread id (msg_...).
@@ -157,6 +167,14 @@ enum Command {
         #[arg(long, value_parser = wait::parse_timeout)]
         timeout: Option<Duration>,
     },
+}
+
+/// Help for `channels --limit`, built from the core limits so the numbers cannot drift.
+fn channel_limit_help() -> String {
+    format!(
+        "At most this many channels (the server allows 1 to {CHANNEL_LIST_MAX_LIMIT}; \
+         default {CHANNEL_LIST_DEFAULT_LIMIT})"
+    )
 }
 
 #[derive(clap::Args)]
@@ -252,6 +270,7 @@ fn run(ctx: &Ctx, command: Command) -> Result<Exit, CliError> {
             write,
         } => commands::reply(ctx, &thread, write.with_text(text)),
         Command::Read { prefix } => commands::read(ctx, &prefix),
+        Command::Channels { prefix, limit } => commands::channels(ctx, prefix.as_deref(), limit),
         Command::Thread { id } => commands::thread(ctx, &id),
         Command::Wait { feed, timeout } => wait::wait(ctx, feed.into(), timeout),
         Command::Tail { feed, timeout } => wait::tail(ctx, feed.into(), timeout),
@@ -320,4 +339,30 @@ fn usage_failure(err: &clap::Error) -> ExitCode {
     let json = std::env::args_os().any(|arg| arg == "--json");
     CliError::usage(redact_credentials(message), "run: stigmer --help").print(json);
     Exit::Usage.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn channels_limit_help_quotes_the_core_limits() {
+        let command = Cli::command();
+        let channels = command.find_subcommand("channels").unwrap();
+        let limit = channels
+            .get_arguments()
+            .find(|arg| arg.get_id() == "limit")
+            .unwrap();
+        let help = limit.get_help().unwrap().to_string();
+        assert_eq!(
+            help,
+            format!(
+                "At most this many channels (the server allows 1 to {CHANNEL_LIST_MAX_LIMIT}; \
+                 default {CHANNEL_LIST_DEFAULT_LIMIT})"
+            )
+        );
+        assert!(help.contains("1 to 500; default 200"), "{help}");
+    }
 }

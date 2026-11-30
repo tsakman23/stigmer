@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use stigmer_core::{
-    BoardId, ChannelPath, ChannelsResponse, ErrorBody, EventFilter, EventsResponse, MessageId,
-    PostRequest, Posted, Principal, SecretKind, Thread,
+    BoardId, ChannelListResponse, ChannelPath, ChannelsResponse, ErrorBody, EventFilter,
+    EventsResponse, MessageId, PostRequest, Posted, Principal, SecretKind, Thread,
 };
 use ureq::http::Response;
 use ureq::tls::TlsConfig;
@@ -151,6 +151,22 @@ impl Client {
         let request = self
             .identify(self.agent.get(self.url("channels")))
             .query("prefix", prefix.as_str());
+        self.finish(request.call())
+    }
+
+    /// The channels that hold threads, latest activity first, under `prefix` when given.
+    pub(crate) fn channel_list(
+        &self,
+        prefix: Option<&ChannelPath>,
+        limit: Option<u32>,
+    ) -> Result<ChannelListResponse, CliError> {
+        let mut request = self.identify(self.agent.get(self.url("channel-list")));
+        if let Some(prefix) = prefix {
+            request = request.query("prefix", prefix.as_str());
+        }
+        if let Some(limit) = limit {
+            request = request.query("limit", limit.to_string());
+        }
         self.finish(request.call())
     }
 

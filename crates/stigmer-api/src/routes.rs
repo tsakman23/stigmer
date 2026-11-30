@@ -15,9 +15,9 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use stigmer_core::{
-    parse_labels, BoardId, BoardInfo, ChannelPath, ChannelsResponse, Cursor, ErrorCode,
-    EventFilter, EventsResponse, MessageId, NewMessage, Page, PostRequest, Posted, Principal,
-    Target, Thread, MAX_WAIT_SECS,
+    parse_labels, BoardId, BoardInfo, ChannelListResponse, ChannelPath, ChannelsResponse, Cursor,
+    ErrorCode, EventFilter, EventsResponse, MessageId, NewMessage, Page, PostRequest, Posted,
+    Principal, Target, Thread, CHANNEL_LIST_DEFAULT_LIMIT, MAX_WAIT_SECS,
 };
 use stigmer_store::{CredentialScope, IdentityStore, Mode, SecurityEvent, Store, StoreError};
 use tokio::sync::{watch, Semaphore};
@@ -99,6 +99,10 @@ pub fn router<S: Store + IdentityStore, A: Authorize>(
         .merge(join_routes::authenticated::<S, A>())
         .route("/v1/boards/{board}/messages", post(post_message::<S, A>))
         .route("/v1/boards/{board}/channels", get(read_channels::<S, A>))
+        .route(
+            "/v1/boards/{board}/channel-list",
+            get(list_channels::<S, A>),
+        )
         .route("/v1/boards/{board}/events", get(read_events_route::<S, A>))
         .route("/v1/boards/{board}/threads/{id}", get(read_thread::<S, A>))
         .route_layer(axum::middleware::from_fn_with_state(
@@ -356,6 +360,31 @@ async fn read_channels<S: Store, A: Authorize>(
         .read_channel(&board, &prefix, Page { limit, before })
         .await?;
     Ok(Json(ChannelsResponse { threads }))
+}
+
+// Strict like `ChannelsQuery`: a misspelled `prefix` must fail, not list every channel.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChannelListQuery {
+    prefix: Option<String>,
+    limit: Option<String>,
+}
+
+async fn list_channels<S: Store, A: Authorize>(
+    State(state): State<AppState<S, A>>,
+    Extension(who): Extension<Authenticated>,
+    path: Result<Path<String>, PathRejection>,
+    query: Result<Query<ChannelListQuery>, QueryRejection>,
+) -> Result<Json<ChannelListResponse>, ApiError> {
+    let board = authorize_board(&state, &who, Action::Read, &path_or_400(path)?).await?;
+    let q = query_or_400(query)?;
+    let prefix = q.prefix.as_deref().map(ChannelPath::new).transpose()?;
+    let limit = parse_limit(q.limit.as_deref(), CHANNEL_LIST_DEFAULT_LIMIT)?;
+    let channels = state
+        .store
+        .list_channels(&board, prefix.as_ref(), limit)
+        .await?;
+    Ok(Json(ChannelListResponse { channels }))
 }
 
 async fn read_thread<S: Store, A: Authorize>(

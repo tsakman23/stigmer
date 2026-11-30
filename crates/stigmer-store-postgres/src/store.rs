@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use stigmer_core::{BoardId, ChannelPath, Cursor, Event, MessageId, NewMessage, Principal};
 use stigmer_store::{
-    BoardInfo, ChainReport, EventFilter, Page, Posted, SecurityEvent, Store, StoreError, Thread,
-    ThreadSummary,
+    BoardInfo, ChainReport, ChannelSummary, EventFilter, Page, Posted, SecurityEvent, Store,
+    StoreError, Thread, ThreadSummary,
 };
 
 use crate::{boards, chain, events, posts, reads, wait, PgStore};
@@ -78,6 +78,16 @@ impl Store for PgStore {
     ) -> impl Future<Output = Result<Vec<ThreadSummary>, StoreError>> + Send {
         let (pool, board, prefix) = (self.pool.clone(), board.clone(), prefix.clone());
         async move { reads::read_channel(&pool, &board, &prefix, &page).await }
+    }
+
+    fn list_channels(
+        &self,
+        board: &BoardId,
+        prefix: Option<&ChannelPath>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<ChannelSummary>, StoreError>> + Send {
+        let (pool, board, prefix) = (self.pool.clone(), board.clone(), prefix.cloned());
+        async move { reads::list_channels(&pool, &board, prefix.as_ref(), limit).await }
     }
 
     fn read_thread(
