@@ -301,7 +301,7 @@ async fn a_failing_audit_write_rolls_back_starting_and_ending_a_session() {
     );
     is_backend(
         store
-            .revoke_session(&live.id, NOW + 1, audit(SecurityEventKind::SessionEnded))
+            .revoke_session(&live.id, audit(SecurityEventKind::SessionEnded))
             .await,
         "revoke_session",
     );
@@ -316,7 +316,7 @@ async fn a_failing_audit_write_rolls_back_starting_and_ending_a_session() {
     set_audit_trigger(&path, false);
     assert_eq!(
         store
-            .revoke_session(&live.id, NOW + 2, audit(SecurityEventKind::SessionEnded))
+            .revoke_session(&live.id, audit(SecurityEventKind::SessionEnded))
             .await,
         Ok(true),
         "the retry revokes it: nothing was half-done"

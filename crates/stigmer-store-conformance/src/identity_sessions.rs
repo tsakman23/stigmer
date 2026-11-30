@@ -19,13 +19,19 @@ pub(crate) fn session_id(n: u8) -> SessionId {
 
 /// A live session with id `n` from credential `from`, started at [`NOW`] and valid for 8 hours.
 pub(crate) fn session(n: u8, from: u8) -> Session {
+    session_at(n, from, NOW)
+}
+
+/// A live session with id `n` from credential `from`, started at `at_ms` (the instant of its
+/// `session_started` row) and valid for 8 hours.
+pub(crate) fn session_at(n: u8, from: u8, at_ms: i64) -> Session {
     Session {
         id: session_id(n),
         secret_hash: hash_of(&format!("session-{n}")),
         credential: token_id(from),
-        created_at_ms: NOW,
-        expires_at_ms: NOW + 8 * HOUR,
-        last_seen_ms: NOW,
+        created_at_ms: at_ms,
+        expires_at_ms: at_ms + 8 * HOUR,
+        last_seen_ms: at_ms,
         revoked_at_ms: None,
     }
 }
@@ -64,7 +70,7 @@ pub(crate) async fn session_roundtrip_writes_one_row_and_find_unknown_is_none<S:
     with_credential(&store, 1, SCENARIO).await;
     with_credential(&store, 2, SCENARIO).await;
     let first = session(1, 1);
-    // Stored as given, times and all, even one already revoked.
+    // Created at its audit instant, its other times stored as given, even one already revoked.
     let second = Session {
         created_at_ms: NOW + 1,
         expires_at_ms: NOW + 2 * HOUR,
@@ -73,8 +79,8 @@ pub(crate) async fn session_roundtrip_writes_one_row_and_find_unknown_is_none<S:
         ..session(2, 2)
     };
     let mut started = Vec::new();
-    for (s, at_ms) in [(&first, NOW + 10), (&second, NOW + 11)] {
-        let row = session_started(at_ms);
+    for s in [&first, &second] {
+        let row = session_started(s.created_at_ms);
         ok(
             store.create_session(s.clone(), row.clone()).await,
             format_args!("{SCENARIO}: create {}", s.id),
@@ -192,20 +198,18 @@ pub(crate) async fn revoke_session_is_true_once_and_writes_one_row<S: IdentitySt
     }
     let ended = session_ended(NOW + 1);
     assert_eq!(
-        store.revoke_session(&s.id, NOW + 1, ended.clone()).await,
+        store.revoke_session(&s.id, ended.clone()).await,
         Ok(true),
         "{SCENARIO}: the first revocation"
     );
     assert_eq!(
-        store
-            .revoke_session(&s.id, NOW + 2, session_ended(NOW + 2))
-            .await,
+        store.revoke_session(&s.id, session_ended(NOW + 2)).await,
         Ok(false),
         "{SCENARIO}: a repeat"
     );
     assert_eq!(
         store
-            .revoke_session(&session_id(9), NOW + 3, session_ended(NOW + 3))
+            .revoke_session(&session_id(9), session_ended(NOW + 3))
             .await,
         Ok(false),
         "{SCENARIO}: an unknown session"
@@ -216,7 +220,7 @@ pub(crate) async fn revoke_session_is_true_once_and_writes_one_row<S: IdentitySt
             revoked_at_ms: Some(NOW + 1),
             ..s.clone()
         })),
-        "{SCENARIO}: the first revocation time is kept"
+        "{SCENARIO}: revoked at the first revocation's audit instant, which is kept"
     );
     assert_eq!(
         store.find_session(&other.id).await,
@@ -372,7 +376,7 @@ pub(crate) async fn session_started_on_one_handle_is_found_and_revoked_once_from
             let id = id.clone();
             async move {
                 let at_ms = NOW + 10 + ok(i64::try_from(i), "task number");
-                store.revoke_session(&id, at_ms, session_ended(at_ms)).await
+                store.revoke_session(&id, session_ended(at_ms)).await
             }
         })
         .await;

@@ -26,6 +26,10 @@ pub(crate) async fn create(
     session: &Session,
     audit: &SecurityEvent,
 ) -> Result<(), StoreError> {
+    debug_assert_eq!(
+        session.created_at_ms, audit.at_ms,
+        "a session is created at its audit instant"
+    );
     let mut client = pool::client(pool).await?;
     let tx = client.transaction().await.map_err(db)?;
     let credential = tx
@@ -82,12 +86,11 @@ pub(crate) async fn touch(pool: &Pool, id: &SessionId, now_ms: i64) -> Result<()
     Ok(())
 }
 
-/// Revokes a live session at `now_ms` and writes its audit row. True when this call revoked
+/// Revokes a live session at `audit.at_ms` and writes its audit row. True when this call revoked
 /// it; a revoked or unknown session is `false` and gets no row.
 pub(crate) async fn revoke(
     pool: &Pool,
     id: &SessionId,
-    now_ms: i64,
     audit: &SecurityEvent,
 ) -> Result<bool, StoreError> {
     let mut client = pool::client(pool).await?;
@@ -95,7 +98,7 @@ pub(crate) async fn revoke(
     let changed = tx
         .execute(
             "UPDATE sessions SET revoked_at_ms = $2 WHERE id = $1 AND revoked_at_ms IS NULL",
-            &[&id.as_str(), &now_ms],
+            &[&id.as_str(), &audit.at_ms],
         )
         .await
         .map_err(db)?;

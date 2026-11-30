@@ -1066,10 +1066,9 @@ impl IdentityStore for RacingStore {
     fn revoke_session(
         &self,
         id: &SessionId,
-        now_ms: i64,
         audit: SecurityEvent,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send {
-        self.inner.revoke_session(id, now_ms, audit)
+        self.inner.revoke_session(id, audit)
     }
 
     fn delete_expired_sessions(

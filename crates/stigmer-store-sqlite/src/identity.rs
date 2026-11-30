@@ -225,11 +225,10 @@ impl IdentityStore for SqliteStore {
     fn revoke_session(
         &self,
         id: &SessionId,
-        now_ms: i64,
         audit: SecurityEvent,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send {
         let id = id.clone();
-        self.run(move |conn| sessions::revoke(conn, &id, now_ms, &audit))
+        self.run(move |conn| sessions::revoke(conn, &id, &audit))
     }
 
     fn delete_expired_sessions(

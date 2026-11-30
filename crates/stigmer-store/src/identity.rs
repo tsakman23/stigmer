@@ -306,8 +306,7 @@ const REDACTED: &str = "<redacted>";
 /// writes no row; a row that cannot be written fails the mutation and changes nothing. The row
 /// is stored as given. Audited methods take no separate `now_ms`: the instant is `audit.at_ms`,
 /// for the row and for every time the mutation stamps (created, archived and revoked times), so
-/// the two cannot disagree. Two exceptions keep the times they are given: `create_session` stores
-/// the session's own times and `revoke_session` takes its instant as `now_ms`. `log_security` is only for events that are not part of a mutation
+/// the two cannot disagree. `log_security` is only for events that are not part of a mutation
 /// (failed authentication, rate limiting).
 pub trait IdentityStore: Send + Sync + 'static {
     /// The instance mode. A fresh store is `Mode::Local`.
@@ -499,7 +498,9 @@ pub trait IdentityStore: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Consumed, StoreError>> + Send;
 
     /// Stores `session` and writes `audit` (a `SecurityEventKind::SessionStarted` row) in one
-    /// transaction. The session is stored as given, its times included. A credential
+    /// transaction. The session is created at `audit.at_ms`: `session.created_at_ms` must equal
+    /// it (checked in debug builds), so the two cannot disagree; its other times are stored as
+    /// given. A credential
     /// `session.credential` that does not exist is `NotFound` with `Entity::Credential` and
     /// stores nothing; whether the credential is still usable is the caller's check.
     fn create_session(
@@ -523,15 +524,12 @@ pub trait IdentityStore: Send + Sync + 'static {
         now_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
-    /// Revokes session `id` at `now_ms` and writes `audit` (a `SecurityEventKind::SessionEnded`
-    /// row) in one transaction. True when this call revoked it; revoking a revoked or unknown
-    /// session is `false`, keeps the first time and writes no row. Unlike the other audited
-    /// methods it takes the instant as `now_ms` (the plan's signature); callers pass
-    /// `audit.at_ms`.
+    /// Revokes session `id` at `audit.at_ms` and writes `audit` (a
+    /// `SecurityEventKind::SessionEnded` row) in one transaction. True when this call revoked it;
+    /// revoking a revoked or unknown session is `false`, keeps the first time and writes no row.
     fn revoke_session(
         &self,
         id: &SessionId,
-        now_ms: i64,
         audit: SecurityEvent,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send;
 

@@ -21,6 +21,10 @@ pub(crate) fn create(
     session: &Session,
     audit: &SecurityEvent,
 ) -> Result<(), StoreError> {
+    debug_assert_eq!(
+        session.created_at_ms, audit.at_ms,
+        "a session is created at its audit instant"
+    );
     let tx = immediate(conn)?;
     let credential: Option<i64> = tx
         .query_row(
@@ -75,19 +79,18 @@ pub(crate) fn touch(conn: &Connection, id: &SessionId, now_ms: i64) -> Result<()
     Ok(())
 }
 
-/// Revokes a live session at `now_ms` and writes its audit row. True when this call revoked
+/// Revokes a live session at `audit.at_ms` and writes its audit row. True when this call revoked
 /// it; a revoked or unknown session is `false` and gets no row.
 pub(crate) fn revoke(
     conn: &mut Connection,
     id: &SessionId,
-    now_ms: i64,
     audit: &SecurityEvent,
 ) -> Result<bool, StoreError> {
     let tx = immediate(conn)?;
     let changed = tx
         .execute(
             "UPDATE sessions SET revoked_at_ms = ?2 WHERE id = ?1 AND revoked_at_ms IS NULL",
-            (id.as_str(), now_ms),
+            (id.as_str(), audit.at_ms),
         )
         .map_err(backend)?;
     if changed == 0 {

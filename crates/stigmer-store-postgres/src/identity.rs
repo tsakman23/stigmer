@@ -239,11 +239,10 @@ impl IdentityStore for PgStore {
     fn revoke_session(
         &self,
         id: &SessionId,
-        now_ms: i64,
         audit: SecurityEvent,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send {
         let (pool, id) = (self.pool.clone(), id.clone());
-        async move { sessions::revoke(&pool, &id, now_ms, &audit).await }
+        async move { sessions::revoke(&pool, &id, &audit).await }
     }
 
     fn delete_expired_sessions(

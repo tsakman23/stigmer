@@ -363,11 +363,9 @@ impl IdentityStore for LogFailingStore {
     async fn revoke_session(
         &self,
         id: &SessionId,
-        now_ms: i64,
         audit: SecurityEvent,
     ) -> Result<bool, StoreError> {
-        self.mutate(self.inner.revoke_session(id, now_ms, audit))
-            .await
+        self.mutate(self.inner.revoke_session(id, audit)).await
     }
 
     fn delete_expired_sessions(

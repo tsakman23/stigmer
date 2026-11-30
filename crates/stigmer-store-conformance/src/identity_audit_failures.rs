@@ -4,7 +4,7 @@ use stigmer_core::{BoardId, PrincipalKind, Role};
 use stigmer_store::{CredentialScope, IdentityStore, Store};
 
 use crate::identity::{credential, invite, join_credential, token_id, NOW};
-use crate::identity_sessions::{session, session_id, session_started};
+use crate::identity_sessions::{session, session_at, session_id, session_started};
 use crate::support::{
     board, board_archived, board_created, instance_token_issued, invite_created, log_of,
     member_removed, ok, principal, token_issued, token_revoked,
@@ -176,14 +176,14 @@ pub(crate) async fn failed_mutations_write_no_rows<S: Store + IdentityStore>(sto
     failures.push((
         "create_session unknown credential",
         store
-            .create_session(session(1, 77), session_started(at))
+            .create_session(session_at(1, 77, at), session_started(at))
             .await
             .is_err(),
     ));
     failures.push((
         "create_session taken id",
         store
-            .create_session(session(9, 9), session_started(at))
+            .create_session(session_at(9, 9, at), session_started(at))
             .await
             .is_err(),
     ));
