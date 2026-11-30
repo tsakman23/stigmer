@@ -3,6 +3,7 @@ export type { EventsOptions, PostOptions, StigmerOptions, TokenSource } from "./
 export type { WaitOptions } from "./wait.js";
 export { StigmerError } from "./errors.js";
 export type {
+  ChannelSummary,
   ErrorBody,
   Event,
   EventsResponse,

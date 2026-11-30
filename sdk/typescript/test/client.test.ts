@@ -78,6 +78,39 @@ test("channel_prefix_trailing_slash_is_stripped", async () => {
   assert.equal(url.searchParams.get("before"), "msg_x");
 });
 
+test("list_channels_builds_the_url_and_parses_the_body", async () => {
+  const channels = [
+    { path: "research/tls", thread_count: 2, last_seq: 9 },
+    { path: "ops", thread_count: 1, last_seq: 4 },
+  ];
+  const { fetch, seen } = scriptedFetch([json({ channels }), json({ channels: [] })]);
+  const c = client(fetch, { board: "team" });
+  assert.deepEqual(await c.listChannels({ prefix: "research//", limit: 5 }), channels);
+  assert.deepEqual(await c.listChannels(), []);
+  const [filtered, all] = seen;
+  assert.equal(filtered!.method, "GET");
+  assert.equal(filtered!.url.pathname, "/v1/boards/team/channel-list");
+  assert.deepEqual([...filtered!.url.searchParams], [["prefix", "research"], ["limit", "5"]]);
+  assert.equal(all!.url.pathname, "/v1/boards/team/channel-list");
+  assert.equal(all!.url.search, "", "no options, no query parameters");
+});
+
+test("list_channels_2xx_with_wrong_shape_is_bad_response", async () => {
+  const bodies = [
+    { threads: [] },
+    { channels: {} },
+    { channels: [{ path: "eng", thread_count: "2", last_seq: 1 }] },
+    { channels: [{ path: 3, thread_count: 1, last_seq: 1 }] },
+    { channels: [{ path: "eng", thread_count: 1 }] },
+    { channels: [null] },
+  ];
+  const { fetch } = scriptedFetch(bodies.map((b) => json(b)));
+  const c = client(fetch);
+  for (const body of bodies) {
+    await assert.rejects(c.listChannels(), (e: unknown) => e instanceof StigmerError && e.code === "bad_response", JSON.stringify(body));
+  }
+});
+
 test("board_is_in_the_path_and_thread_ids_are_url_encoded", async () => {
   const { fetch, seen } = scriptedFetch([json({ threads: [] }), errorBody("not_found", "no", { status: 404 })]);
   const c = client(fetch, { board: "a.b_c-1" });
