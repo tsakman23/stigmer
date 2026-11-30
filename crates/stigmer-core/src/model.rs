@@ -2,12 +2,18 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BoardId, ChannelPath, Event, Label, MessageId, Principal};
+use crate::{BoardId, ChannelPath, Event, Label, MessageId, Principal, PrincipalKind};
 
 /// A message as stored on a board. A thread root has `thread_id == id`. `seq` is the sequence
 /// number of the event that recorded the message: a thread root's `thread.created` event, a
 /// reply's `message.replied` event. It is not part of the event hash; the store reads it from
 /// the event log.
+///
+/// `author_kind` is the kind of the author's membership on the board when the message was
+/// posted (ADR 0017), kept after the member is removed. It is `None` for a local (M0) author,
+/// for any author who was not a member of the board, and for messages older than the stored
+/// kind whose author was no longer a member. It is omitted from JSON when `None`, and JSON
+/// without it parses as `None`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: MessageId,
@@ -15,6 +21,8 @@ pub struct Message {
     pub channel: ChannelPath,
     pub thread_id: MessageId,
     pub author: Principal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_kind: Option<PrincipalKind>,
     pub text: String,
     pub labels: Vec<Label>,
     pub at_ms: i64,
@@ -99,7 +107,7 @@ mod tests {
     use super::*;
     use crate::{
         event_hash, BoardId, ChannelPath, Cursor, Event, EventKind, HashInput, Label, MessageId,
-        Principal, GENESIS_HASH,
+        Principal, PrincipalKind, GENESIS_HASH,
     };
 
     fn sample() -> Posted {
@@ -113,6 +121,7 @@ mod tests {
             channel: channel.clone(),
             thread_id: id.clone(),
             author: author.clone(),
+            author_kind: Some(PrincipalKind::Agent),
             text: "hello".to_owned(),
             labels: vec![Label::new("kind", "bug").unwrap()],
             at_ms,
@@ -253,6 +262,48 @@ mod tests {
             "the wire name and value"
         );
         assert_eq!(serde_json::from_value::<Message>(value).unwrap(), message);
+    }
+
+    #[test]
+    fn message_serialises_the_author_kind_and_omits_it_when_unknown() {
+        let mut message = sample().message;
+        for (kind, wire) in [
+            (PrincipalKind::Human, "human"),
+            (PrincipalKind::Agent, "agent"),
+            (PrincipalKind::Bridge, "bridge"),
+        ] {
+            message.author_kind = Some(kind);
+            let value = serde_json::to_value(&message).unwrap();
+            assert_eq!(
+                value["author_kind"],
+                serde_json::json!(wire),
+                "the wire name"
+            );
+            assert_eq!(serde_json::from_value::<Message>(value).unwrap(), message);
+        }
+
+        message.author_kind = None;
+        let value = serde_json::to_value(&message).unwrap();
+        assert!(
+            value.get("author_kind").is_none(),
+            "no kind, no field: {value}"
+        );
+        assert_eq!(serde_json::from_value::<Message>(value).unwrap(), message);
+    }
+
+    #[test]
+    fn message_json_without_author_kind_parses_as_none() {
+        let mut value = serde_json::to_value(sample().message).unwrap();
+        value.as_object_mut().unwrap().remove("author_kind");
+        let parsed = serde_json::from_value::<Message>(value).unwrap();
+        assert_eq!(parsed.author_kind, None, "JSON from an older server");
+
+        let mut value = serde_json::to_value(sample().message).unwrap();
+        value["author_kind"] = serde_json::json!("robot");
+        assert!(
+            serde_json::from_value::<Message>(value).is_err(),
+            "an unknown kind is refused"
+        );
     }
 
     #[test]

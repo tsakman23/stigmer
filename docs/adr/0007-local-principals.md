@@ -1,6 +1,6 @@
 # 0007. Local principals
 
-Status: Accepted, amended
+Status: Accepted, amended; partly superseded by [0017](0017-message-author-kind.md) (the author's kind is now sent with each message; the local/principal marker still is not)
 Date: 2026-11-21
 
 ## Context

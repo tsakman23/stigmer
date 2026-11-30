@@ -6,7 +6,7 @@ use stigmer_core::{
 };
 use stigmer_store::{ChannelSummary, Entity, Page, StoreError, Thread, ThreadSummary};
 
-use crate::posts::board_head;
+use crate::posts::{board_head, stored_author_kind};
 use crate::{backend, not_found};
 
 const MAX_PAGE: u32 = 200;
@@ -179,7 +179,8 @@ pub(crate) fn read_thread(
 }
 
 /// The columns of a message and of the event that recorded it (`e`, joined on board and message
-/// id): the message's sequence is its event's.
+/// id): the message's sequence is its event's. The author's kind is the one stored with the
+/// message (ADR 0017), never the current membership.
 ///
 /// `read_thread`'s joins on these columns rely on every message having exactly one event (its
 /// `thread.created` or `message.replied` event); the `events_message` index on
@@ -187,7 +188,8 @@ pub(crate) fn read_thread(
 /// kind that points at an existing message must revisit them: the root read would silently take
 /// the first matching row and a reply would be listed once per event.
 const MESSAGE_COLUMNS: &str =
-    "SELECT m.id, m.board_id, m.channel, m.thread_id, m.author, m.text, m.at_ms, e.seq";
+    "SELECT m.id, m.board_id, m.channel, m.thread_id, m.author, m.text, m.at_ms, e.seq,
+            m.author_principal_kind";
 
 /// Rebuilds a message from a `MESSAGE_COLUMNS` row plus its labels, re-validating every field.
 fn message_from_row(tx: &Transaction<'_>, row: &rusqlite::Row<'_>) -> Result<Message, StoreError> {
@@ -199,6 +201,7 @@ fn message_from_row(tx: &Transaction<'_>, row: &rusqlite::Row<'_>) -> Result<Mes
     let text: String = row.get(5).map_err(backend)?;
     let at_ms: i64 = row.get(6).map_err(backend)?;
     let seq: i64 = row.get(7).map_err(backend)?;
+    let principal_kind: Option<String> = row.get(8).map_err(backend)?;
 
     let mut stmt = tx
         .prepare("SELECT key, value FROM labels WHERE message_id = ?1 ORDER BY rowid")
@@ -219,6 +222,7 @@ fn message_from_row(tx: &Transaction<'_>, row: &rusqlite::Row<'_>) -> Result<Mes
         channel: ChannelPath::new(&channel).map_err(backend)?,
         thread_id: MessageId::new(&thread_id).map_err(backend)?,
         author: Principal::new(&author).map_err(backend)?,
+        author_kind: stored_author_kind(principal_kind)?,
         text,
         labels,
         at_ms,

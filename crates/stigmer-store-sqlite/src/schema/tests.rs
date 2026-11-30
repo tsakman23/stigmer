@@ -1,7 +1,7 @@
 use rusqlite::Connection;
 use stigmer_core::{
     event_hash, BoardId, ChannelPath, EventKind, HashInput, MessageId, NewMessage, Principal,
-    Target, GENESIS_HASH,
+    PrincipalKind, Target, GENESIS_HASH,
 };
 use stigmer_store::Store;
 
@@ -281,4 +281,153 @@ async fn v5_database_upgrades_to_v7_in_local_mode_with_identity_tables() {
     let report = store.verify_chain(&BoardId::main()).await.unwrap();
     assert!(report.valid);
     assert_eq!(report.checked, 1);
+}
+
+/// One message of a v8 history: its author, the stored `author_kind` and the board.
+const V8_MESSAGES: &[(&str, &str, &str)] = &[
+    ("main", "alice", "principal"),
+    ("main", "bot", "principal"),
+    // Was a member when it posted, removed since: no member row is left to read a kind from.
+    ("main", "gone", "principal"),
+    ("main", "zed", "local"),
+    // A local author whose name a member took later without adoption: still local.
+    ("main", "carol", "local"),
+    ("research", "bot", "principal"),
+];
+
+/// The members of the v8 history: `(board, name, kind)`.
+const V8_MEMBERS: &[(&str, &str, &str)] = &[
+    ("main", "alice", "human"),
+    ("main", "bot", "agent"),
+    ("main", "carol", "agent"),
+    ("research", "bot", "bridge"),
+];
+
+/// The kind migration 9 gives each message of `V8_MESSAGES`, in order.
+fn v8_backfilled() -> Vec<Option<PrincipalKind>> {
+    vec![
+        Some(PrincipalKind::Human),
+        Some(PrincipalKind::Agent),
+        None,
+        None,
+        None,
+        Some(PrincipalKind::Bridge),
+    ]
+}
+
+/// Builds a real database at schema 8 holding `V8_MEMBERS` and one thread root per
+/// `V8_MESSAGES` entry, each with its event; returns the message ids in order.
+fn write_v8_database(path: &std::path::Path) -> Vec<MessageId> {
+    let conn = Connection::open(path).unwrap();
+    for sql in &MIGRATIONS[..8] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 8).unwrap();
+    for board in ["main", "research"] {
+        conn.execute(
+            "INSERT INTO boards (id, head_seq, head_hash) VALUES (?1, 0, ?2)",
+            (board, GENESIS_HASH),
+        )
+        .unwrap();
+    }
+    for (board, name, kind) in V8_MEMBERS {
+        conn.execute(
+            "INSERT INTO principals (board_id, name, kind, role, created_at_ms)
+             VALUES (?1, ?2, ?3, 'member', 1)",
+            (board, name, kind),
+        )
+        .unwrap();
+    }
+    let mut ids = Vec::new();
+    for (board, author, author_kind) in V8_MESSAGES {
+        let id = MessageId::generate().unwrap();
+        let seq: i64 = conn
+            .query_row(
+                "UPDATE boards SET head_seq = head_seq + 1 WHERE id = ?1 RETURNING head_seq",
+                [board],
+                |row| row.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO messages (id, board_id, channel, thread_id, author, author_kind, text, at_ms)
+             VALUES (?1, ?2, 'eng', ?1, ?3, ?4, 'old message', 1000)",
+            (id.as_str(), board, author, author_kind),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO events (board_id, seq, kind, actor, message_id, thread_id, channel, at_ms, hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, 'eng', 1000, ?6)",
+            (
+                board,
+                seq,
+                EventKind::ThreadCreated.as_str(),
+                author,
+                id.as_str(),
+                GENESIS_HASH,
+            ),
+        )
+        .unwrap();
+        ids.push(id);
+    }
+    ids
+}
+
+#[tokio::test]
+async fn v8_database_upgrades_to_v9_and_backfills_the_kind_of_existing_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let ids = write_v8_database(&path);
+
+    let store = SqliteStore::open(&path).await.unwrap();
+
+    let conn = Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 9);
+    let mut read = Vec::new();
+    for (id, (board, author, _)) in ids.iter().zip(V8_MESSAGES) {
+        let thread = store
+            .read_thread(&BoardId::new(board).unwrap(), id)
+            .await
+            .unwrap();
+        assert_eq!(thread.root.author.as_str(), *author);
+        read.push(thread.root.author_kind);
+    }
+    assert_eq!(read, v8_backfilled(), "the backfilled kinds, as read");
+    let local: Vec<String> = conn
+        .prepare("SELECT author_kind FROM messages ORDER BY rowid")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        local,
+        V8_MESSAGES.iter().map(|m| m.2).collect::<Vec<_>>(),
+        "the local/principal marker is untouched"
+    );
+
+    let new = store
+        .post(
+            NewMessage::new(
+                BoardId::main(),
+                Target::NewThread {
+                    channel: ChannelPath::new("eng").unwrap(),
+                },
+                Principal::new("alice").unwrap(),
+                "new message".to_owned(),
+                vec![],
+                None,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(new.message.author_kind, Some(PrincipalKind::Human));
+    let bad = conn.execute(
+        "UPDATE messages SET author_principal_kind = 'robot' WHERE id = ?1",
+        [new.message.id.as_str()],
+    );
+    assert!(bad.is_err(), "only a principal kind's wire name is stored");
 }

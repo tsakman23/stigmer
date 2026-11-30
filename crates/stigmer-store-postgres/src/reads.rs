@@ -7,7 +7,7 @@ use tokio_postgres::{IsolationLevel, Row};
 
 use crate::error::{backend, db, not_found};
 use crate::pool;
-use crate::posts::labels_of;
+use crate::posts::{labels_of, stored_author_kind};
 
 const MAX_PAGE: u32 = 200;
 
@@ -154,7 +154,8 @@ fn summary_from_row(row: &Row) -> Result<ThreadSummary, StoreError> {
 }
 
 /// The columns of a message and of the event that recorded it (`e`, joined on board and message
-/// id): the message's sequence is its event's.
+/// id): the message's sequence is its event's. The author's kind is the one stored with the
+/// message (ADR 0017), never the current membership.
 ///
 /// `read_thread`'s joins on these columns rely on every message having exactly one event (its
 /// `thread.created` or `message.replied` event); the `events_message` index on
@@ -162,7 +163,8 @@ fn summary_from_row(row: &Row) -> Result<ThreadSummary, StoreError> {
 /// kind that points at an existing message must revisit them: the root read (`query_opt`) would
 /// fail on a second matching row and a reply would be listed once per event.
 const MESSAGE_COLUMNS: &str =
-    "SELECT m.id, m.board_id, m.channel, m.thread_id, m.author, m.text, m.at_ms, e.seq";
+    "SELECT m.id, m.board_id, m.channel, m.thread_id, m.author, m.text, m.at_ms, e.seq,
+            m.author_principal_kind";
 
 /// Reads a thread root and its replies in event order. Anything but a thread root on `board`
 /// (an unknown id, a reply, an unknown board) is `NotFound` with `Entity::Thread`.
@@ -217,12 +219,14 @@ async fn message_from_row(
     let thread_id: &str = row.try_get(3).map_err(db)?;
     let author: &str = row.try_get(4).map_err(db)?;
     let seq: i64 = row.try_get(7).map_err(db)?;
+    let principal_kind: Option<&str> = row.try_get(8).map_err(db)?;
     Ok(Message {
         id: MessageId::new(id).map_err(backend)?,
         board: BoardId::new(board).map_err(backend)?,
         channel: ChannelPath::new(channel).map_err(backend)?,
         thread_id: MessageId::new(thread_id).map_err(backend)?,
         author: Principal::new(author).map_err(backend)?,
+        author_kind: stored_author_kind(principal_kind)?,
         text: row.try_get(5).map_err(db)?,
         labels: labels_of(tx, id).await?,
         at_ms: row.try_get(6).map_err(db)?,

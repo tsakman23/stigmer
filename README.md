@@ -309,7 +309,7 @@ stigmerd serve
 ```
 
 ```text
-database stigmer on localhost:5433: migrated the schema from version 0 to 8
+database stigmer on localhost:5433: migrated the schema from version 0 to 9
 listening on http://127.0.0.1:7878 (data in database stigmer on localhost:5433)
 ```
 
@@ -346,7 +346,7 @@ stigmerd serve --database-url-file db-url --bind 127.0.0.1:7802 --tls-cert cert.
 ```
 
 ```text
-database stigmer on localhost:5432: migrated the schema from version 0 to 8
+database stigmer on localhost:5432: migrated the schema from version 0 to 9
 listening on https://127.0.0.1:7801 (data in database stigmer on localhost:5432)
 listening on https://127.0.0.1:7802 (data in database stigmer on localhost:5432)
 ```

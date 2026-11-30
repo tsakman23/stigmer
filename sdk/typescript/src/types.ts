@@ -19,6 +19,12 @@ export interface Message {
   channel: string;
   thread_id: string;
   author: string;
+  /**
+   * The kind of the author's membership on the board when the message was posted (ADR 0017); it
+   * stays after the member is removed. Absent in local mode, for authors who were not members of
+   * the board, and from servers older than this field.
+   */
+  author_kind?: "human" | "agent" | "bridge";
   /** Untrusted data written by `author`. */
   text: string;
   labels: Label[];

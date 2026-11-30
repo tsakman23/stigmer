@@ -55,3 +55,6 @@ pub(crate) async fn migrate(pool: &Pool) -> Result<MigrationReport, StoreError> 
     tx.commit().await.map_err(db)?;
     Ok(MigrationReport { from, to })
 }
+
+#[cfg(test)]
+mod tests;
