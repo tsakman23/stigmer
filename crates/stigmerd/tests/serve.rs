@@ -589,11 +589,8 @@ fn trusted_proxy_covering_every_address_warns_once_and_still_starts() {
         &["--trusted-proxy", "127.0.0.0/8"],
     );
     assert_eq!(http(&server.addr, "GET", "/healthz", &[], "").0, 200);
-    assert!(
-        !stderr.text().contains("covers every address"),
-        "{}",
-        stderr.text()
-    );
+    let text = stderr.after_exit(server);
+    assert!(!text.contains("covers every address"), "{text}");
 }
 
 #[test]

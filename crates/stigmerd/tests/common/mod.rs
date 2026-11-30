@@ -43,13 +43,32 @@ pub fn start_with(data_dir: &Path, extra: &[&str]) -> Server {
     spawn_guarded(serve_cmd(data_dir, extra), STARTUP_TIMEOUT)
 }
 
-/// Everything the server wrote to stderr so far, collected by a background thread.
+/// The server's stderr, collected by a background thread that ends when the pipe closes.
+///
+/// `text` and `wait_for` see what the thread has read so far, which can lag behind what the
+/// server has written: use them only while the server runs. To check everything it wrote, call
+/// `after_exit`, which stops the server and reads the pipe to its end first.
 #[derive(Clone, Default)]
-pub struct Stderr(Arc<Mutex<String>>);
+pub struct Stderr {
+    text: Arc<Mutex<String>>,
+    reader: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+}
 
 impl Stderr {
+    /// What the reader has collected so far.
     pub fn text(&self) -> String {
-        self.0.lock().expect("stderr lock").clone()
+        self.text.lock().expect("stderr lock").clone()
+    }
+
+    /// Stops `server` (killed and reaped, so its end of the pipe is closed), waits for the
+    /// reader to reach the end of the pipe and returns everything the server wrote to stderr.
+    pub fn after_exit(&self, server: Server) -> String {
+        drop(server);
+        let reader = self.reader.lock().expect("reader lock").take();
+        if let Some(reader) = reader {
+            reader.join().expect("stderr reader");
+        }
+        self.text()
     }
 
     /// Polls until stderr contains `needle`, failing the test after `within`.
@@ -80,15 +99,16 @@ pub fn spawn_capturing(mut cmd: Command) -> (Server, Stderr) {
     let mut server = spawn_guarded(cmd, STARTUP_TIMEOUT);
     let stderr = Stderr::default();
     let pipe = server.child.stderr.take().expect("piped stderr");
-    let sink = stderr.clone();
-    std::thread::spawn(move || {
+    let sink = Arc::clone(&stderr.text);
+    let reader = std::thread::spawn(move || {
         let mut lines = BufReader::new(pipe);
         let mut line = String::new();
         while lines.read_line(&mut line).is_ok_and(|n| n > 0) {
-            sink.0.lock().expect("stderr lock").push_str(&line);
+            sink.lock().expect("stderr lock").push_str(&line);
             line.clear();
         }
     });
+    *stderr.reader.lock().expect("reader lock") = Some(reader);
     (server, stderr)
 }
 
