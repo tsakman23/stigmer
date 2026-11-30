@@ -20,14 +20,21 @@ pub(crate) const LOCAL_AUTHOR_KIND: &str = "local";
 /// member's credential, or adopted from a local author (see ADR 0007).
 pub(crate) const PRINCIPAL_AUTHOR_KIND: &str = "principal";
 
-/// How a new post by `author` on `board` is stored: `messages.author_kind` (`principal` when the
-/// author is a member of the board, else `local`) and `messages.author_principal_kind` (the
-/// member's kind, ADR 0017; `None` for a non-member).
-fn author_kind(
+/// How a new post's author is stored: the two author columns of its `messages` row.
+struct AuthorStorage {
+    /// `messages.author_kind`: `principal` when the author is a member of the board, else
+    /// `local` (ADR 0007).
+    marker: &'static str,
+    /// `messages.author_principal_kind`: the member's kind (ADR 0017), `None` for a non-member.
+    principal_kind: Option<PrincipalKind>,
+}
+
+/// How a new post by `author` on `board` is stored, from the author's membership of the board.
+fn author_storage(
     tx: &Transaction<'_>,
     board: &BoardId,
     author: &Principal,
-) -> Result<(&'static str, Option<PrincipalKind>), StoreError> {
+) -> Result<AuthorStorage, StoreError> {
     let kind: Option<String> = tx
         .query_row(
             "SELECT kind FROM principals WHERE board_id = ?1 AND name = ?2",
@@ -37,8 +44,14 @@ fn author_kind(
         .optional()
         .map_err(backend)?;
     Ok(match kind {
-        Some(raw) => (PRINCIPAL_AUTHOR_KIND, Some(members::parse_kind(&raw)?)),
-        None => (LOCAL_AUTHOR_KIND, None),
+        Some(raw) => AuthorStorage {
+            marker: PRINCIPAL_AUTHOR_KIND,
+            principal_kind: Some(members::parse_kind(&raw)?),
+        },
+        None => AuthorStorage {
+            marker: LOCAL_AUTHOR_KIND,
+            principal_kind: None,
+        },
     })
 }
 
@@ -90,7 +103,7 @@ pub(crate) fn post(conn: &mut Connection, msg: NewMessage) -> Result<Posted, Sto
         at_ms,
     });
     let seq_sql = i64::try_from(seq).map_err(backend)?;
-    let (author_marker, author_kind) = author_kind(&tx, &msg.board, &msg.author)?;
+    let storage = author_storage(&tx, &msg.board, &msg.author)?;
 
     tx.execute(
         "INSERT INTO messages
@@ -103,8 +116,8 @@ pub(crate) fn post(conn: &mut Connection, msg: NewMessage) -> Result<Posted, Sto
             channel.as_str(),
             thread_id.as_str(),
             msg.author.as_str(),
-            author_marker,
-            author_kind.map(PrincipalKind::as_str),
+            storage.marker,
+            storage.principal_kind.map(PrincipalKind::as_str),
             &msg.text,
             at_ms,
             &msg.idempotency_key,
@@ -164,7 +177,7 @@ pub(crate) fn post(conn: &mut Connection, msg: NewMessage) -> Result<Posted, Sto
         channel,
         thread_id,
         author: msg.author,
-        author_kind,
+        author_kind: storage.principal_kind,
         text: msg.text,
         labels: msg.labels,
         at_ms,
@@ -210,7 +223,7 @@ fn find_keyed(
         )
         .optional()
         .map_err(backend)?;
-    let Some((id, channel, thread_id, at_ms, seq, author_kind)) = row else {
+    let Some((id, channel, thread_id, at_ms, seq, principal_kind)) = row else {
         return Ok(None);
     };
     let text: String = tx
@@ -237,7 +250,7 @@ fn find_keyed(
         channel: ChannelPath::new(&channel).map_err(backend)?,
         thread_id: MessageId::new(&thread_id).map_err(backend)?,
         author: author.clone(),
-        author_kind: stored_author_kind(author_kind)?,
+        author_kind: stored_author_kind(principal_kind)?,
         text,
         labels,
         at_ms,
@@ -356,7 +369,7 @@ pub(crate) fn event_from_row(row: &rusqlite::Row<'_>) -> Result<Option<Event>, S
         return Ok(None);
     };
     let (Some(kind), Ok(actor), Ok(message_id), Ok(thread_id), Ok(channel)) = (
-        parse_kind(&kind),
+        parse_event_kind(&kind),
         Principal::new(&actor),
         MessageId::new(&message_id),
         MessageId::new(&thread_id),
@@ -377,7 +390,7 @@ pub(crate) fn event_from_row(row: &rusqlite::Row<'_>) -> Result<Option<Event>, S
     }))
 }
 
-fn parse_kind(raw: &str) -> Option<EventKind> {
+fn parse_event_kind(raw: &str) -> Option<EventKind> {
     EventKind::from_name(raw)
 }
 

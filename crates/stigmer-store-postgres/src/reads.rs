@@ -219,13 +219,14 @@ async fn message_from_row(
     let thread_id: &str = row.try_get(3).map_err(db)?;
     let author: &str = row.try_get(4).map_err(db)?;
     let seq: i64 = row.try_get(7).map_err(db)?;
+    let principal_kind: Option<&str> = row.try_get(8).map_err(db)?;
     Ok(Message {
         id: MessageId::new(id).map_err(backend)?,
         board: BoardId::new(board).map_err(backend)?,
         channel: ChannelPath::new(channel).map_err(backend)?,
         thread_id: MessageId::new(thread_id).map_err(backend)?,
         author: Principal::new(author).map_err(backend)?,
-        author_kind: stored_author_kind(row.try_get(8).map_err(db)?)?,
+        author_kind: stored_author_kind(principal_kind)?,
         text: row.try_get(5).map_err(db)?,
         labels: labels_of(tx, id).await?,
         at_ms: row.try_get(6).map_err(db)?,

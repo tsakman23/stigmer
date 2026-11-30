@@ -74,7 +74,7 @@ pub(crate) async fn post(pool: &Pool, msg: NewMessage) -> Result<Posted, StoreEr
     });
     let hash_bytes = hash::to_bytes(&hash)?;
     let seq_sql = i64::try_from(seq).map_err(backend)?;
-    let (author_marker, author_kind) = author_kind(&tx, &msg.board, &msg.author).await?;
+    let storage = author_storage(&tx, &msg.board, &msg.author).await?;
     let (board, author) = (msg.board.as_str(), msg.author.as_str());
 
     tx.execute(
@@ -88,8 +88,8 @@ pub(crate) async fn post(pool: &Pool, msg: NewMessage) -> Result<Posted, StoreEr
             &channel.as_str(),
             &thread_id.as_str(),
             &author,
-            &author_marker,
-            &author_kind.map(PrincipalKind::as_str),
+            &storage.marker,
+            &storage.principal_kind.map(PrincipalKind::as_str),
             &msg.text,
             &at_ms,
             &msg.idempotency_key,
@@ -157,7 +157,7 @@ pub(crate) async fn post(pool: &Pool, msg: NewMessage) -> Result<Posted, StoreEr
         channel,
         thread_id,
         author: msg.author,
-        author_kind,
+        author_kind: storage.principal_kind,
         text: msg.text,
         labels: msg.labels,
         at_ms,
@@ -170,14 +170,21 @@ pub(crate) async fn post(pool: &Pool, msg: NewMessage) -> Result<Posted, StoreEr
     })
 }
 
-/// How a new post by `author` on `board` is stored: `messages.author_kind` (`principal` when
-/// the author is a member of the board, else `local`) and `messages.author_principal_kind` (the
-/// member's kind, ADR 0017; `None` for a non-member).
-async fn author_kind(
+/// How a new post's author is stored: the two author columns of its `messages` row.
+struct AuthorStorage {
+    /// `messages.author_kind`: `principal` when the author is a member of the board, else
+    /// `local` (ADR 0007).
+    marker: &'static str,
+    /// `messages.author_principal_kind`: the member's kind (ADR 0017), `None` for a non-member.
+    principal_kind: Option<PrincipalKind>,
+}
+
+/// How a new post by `author` on `board` is stored, from the author's membership of the board.
+async fn author_storage(
     tx: &Transaction<'_>,
     board: &BoardId,
     author: &Principal,
-) -> Result<(&'static str, Option<PrincipalKind>), StoreError> {
+) -> Result<AuthorStorage, StoreError> {
     let row = tx
         .query_opt(
             "SELECT kind FROM principals WHERE board_id = $1 AND name = $2",
@@ -188,10 +195,15 @@ async fn author_kind(
     Ok(match row {
         Some(row) => {
             let raw: &str = row.try_get(0).map_err(db)?;
-            let kind = identity_members::parse_kind(raw)?;
-            (PRINCIPAL_AUTHOR_KIND, Some(kind))
+            AuthorStorage {
+                marker: PRINCIPAL_AUTHOR_KIND,
+                principal_kind: Some(identity_members::parse_kind(raw)?),
+            }
         }
-        None => (LOCAL_AUTHOR_KIND, None),
+        None => AuthorStorage {
+            marker: LOCAL_AUTHOR_KIND,
+            principal_kind: None,
+        },
     })
 }
 
@@ -230,13 +242,14 @@ async fn find_keyed(
     let channel: &str = row.try_get(1).map_err(db)?;
     let thread_id: &str = row.try_get(2).map_err(db)?;
     let seq: i64 = row.try_get(5).map_err(db)?;
+    let principal_kind: Option<&str> = row.try_get(6).map_err(db)?;
     Ok(Some(Message {
         id: MessageId::new(id).map_err(backend)?,
         board: board.clone(),
         channel: ChannelPath::new(channel).map_err(backend)?,
         thread_id: MessageId::new(thread_id).map_err(backend)?,
         author: author.clone(),
-        author_kind: stored_author_kind(row.try_get(6).map_err(db)?)?,
+        author_kind: stored_author_kind(principal_kind)?,
         text: row.try_get(3).map_err(db)?,
         labels: labels_of(tx, id).await?,
         at_ms: row.try_get(4).map_err(db)?,

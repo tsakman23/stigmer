@@ -201,7 +201,7 @@ fn message_from_row(tx: &Transaction<'_>, row: &rusqlite::Row<'_>) -> Result<Mes
     let text: String = row.get(5).map_err(backend)?;
     let at_ms: i64 = row.get(6).map_err(backend)?;
     let seq: i64 = row.get(7).map_err(backend)?;
-    let author_kind: Option<String> = row.get(8).map_err(backend)?;
+    let principal_kind: Option<String> = row.get(8).map_err(backend)?;
 
     let mut stmt = tx
         .prepare("SELECT key, value FROM labels WHERE message_id = ?1 ORDER BY rowid")
@@ -222,7 +222,7 @@ fn message_from_row(tx: &Transaction<'_>, row: &rusqlite::Row<'_>) -> Result<Mes
         channel: ChannelPath::new(&channel).map_err(backend)?,
         thread_id: MessageId::new(&thread_id).map_err(backend)?,
         author: Principal::new(&author).map_err(backend)?,
-        author_kind: stored_author_kind(author_kind)?,
+        author_kind: stored_author_kind(principal_kind)?,
         text,
         labels,
         at_ms,
