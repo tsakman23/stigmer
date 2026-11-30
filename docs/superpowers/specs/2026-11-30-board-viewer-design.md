@@ -77,7 +77,7 @@ Decisions below are the maintainer's unless marked **(my call)**.
 14. **Local mode (my call):** the members, invites, tokens and join screens are shown as a short note saying they need network mode, with the `stigmerd admin enable-auth` command to turn it on. Browser tests cover both modes for the screens that exist in both.
 15. **Small additions to the server API come first (my call), each in its own pull request and for every client, not only the viewer:**
    - **List channels:** the server has no endpoint for a board's channel names, and the CLI lacks it too. Add one, then the SDK method and a `stigmer channels` command. Without it the left pane would have to replay the whole log.
-   - **Log position on messages:** messages as returned carry no event number. Add the number of the event that created the message (an extra field, nothing existing changes), and the SDK type. This feeds the gutter.
+   - **Log position on messages:** messages as returned carry no event number. Add the number of the event that created the message (an extra field; nothing existing changes for existing clients talking to a new server, but a new CLI or SDK needs a new server, since an older server's messages have no such field), and the SDK type. This feeds the gutter.
    - **Author kind on messages:** approved by the maintainer, see section 9.
    - **Browser sessions:** see decision 5. The server has none today; the full design already plans cookie sessions and request-forgery protection for M5 (docs/design.md, section 12, call 6), so this builds the part of it that the viewer needs and M5's single sign-on later reuses it.
 

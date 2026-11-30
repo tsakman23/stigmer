@@ -158,6 +158,7 @@ pub(crate) fn post(conn: &mut Connection, msg: NewMessage) -> Result<Posted, Sto
         text: msg.text,
         labels: msg.labels,
         at_ms,
+        seq,
     };
     Ok(Posted {
         message,
@@ -166,23 +167,38 @@ pub(crate) fn post(conn: &mut Connection, msg: NewMessage) -> Result<Posted, Sto
     })
 }
 
-/// The message `author` already posted on `board` under `key`, if any.
+/// The message `author` already posted on `board` under `key`, if any, with the sequence of the
+/// event that recorded it.
+///
+/// The join to `events` relies on every message having exactly one event (its `thread.created`
+/// or `message.replied` event); the `events_message` index on `(board_id, message_id)` is not
+/// unique, so nothing in the schema enforces that. A future event kind that points at an
+/// existing message must revisit this join: `query_row` would silently take the first matching row.
 fn find_keyed(
     tx: &Transaction<'_>,
     board: &BoardId,
     author: &Principal,
     key: &str,
 ) -> Result<Option<Message>, StoreError> {
-    let row: Option<(String, String, String, i64)> = tx
+    let row: Option<(String, String, String, i64, i64)> = tx
         .query_row(
-            "SELECT id, channel, thread_id, at_ms FROM messages
-             WHERE board_id = ?1 AND author = ?2 AND idempotency_key = ?3",
+            "SELECT m.id, m.channel, m.thread_id, m.at_ms, e.seq FROM messages m
+               JOIN events e ON e.board_id = m.board_id AND e.message_id = m.id
+             WHERE m.board_id = ?1 AND m.author = ?2 AND m.idempotency_key = ?3",
             (board.as_str(), author.as_str(), key),
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()
         .map_err(backend)?;
-    let Some((id, channel, thread_id, at_ms)) = row else {
+    let Some((id, channel, thread_id, at_ms, seq)) = row else {
         return Ok(None);
     };
     let text: String = tx
@@ -212,6 +228,7 @@ fn find_keyed(
         text,
         labels,
         at_ms,
+        seq: u64::try_from(seq).map_err(backend)?,
     }))
 }
 

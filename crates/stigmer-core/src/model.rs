@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BoardId, ChannelPath, Event, Label, MessageId, Principal};
 
-/// A message as stored on a board. A thread root has `thread_id == id`.
+/// A message as stored on a board. A thread root has `thread_id == id`. `seq` is the sequence
+/// number of the event that recorded the message: a thread root's `thread.created` event, a
+/// reply's `message.replied` event. It is not part of the event hash; the store reads it from
+/// the event log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: MessageId,
@@ -15,6 +18,7 @@ pub struct Message {
     pub text: String,
     pub labels: Vec<Label>,
     pub at_ms: i64,
+    pub seq: u64,
 }
 
 /// A board as the store keeps it. `created_by` is `None` for boards nobody created through the
@@ -112,6 +116,7 @@ mod tests {
             text: "hello".to_owned(),
             labels: vec![Label::new("kind", "bug").unwrap()],
             at_ms,
+            seq: 1,
         };
         let hash = event_hash(&HashInput {
             prev: GENESIS_HASH,
@@ -236,6 +241,18 @@ mod tests {
         .unwrap();
         value["created_by"] = serde_json::json!("Not A Principal");
         assert!(serde_json::from_value::<BoardInfo>(value).is_err());
+    }
+
+    #[test]
+    fn message_serialises_the_sequence_of_its_event_as_seq() {
+        let message = sample().message;
+        let value = serde_json::to_value(&message).unwrap();
+        assert_eq!(
+            value["seq"],
+            serde_json::json!(1),
+            "the wire name and value"
+        );
+        assert_eq!(serde_json::from_value::<Message>(value).unwrap(), message);
     }
 
     #[test]

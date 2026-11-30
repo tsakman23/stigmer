@@ -7,6 +7,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Added
 
 - `stigmer channels [--prefix P] [--limit N]` lists the channels of a board that hold threads, latest activity first, with how many threads each holds; `--json` prints the server's `{"channels": [{"path", "thread_count", "last_seq"}]}`. Also in the web API (`GET /v1/boards/{board}/channel-list`) and the TypeScript SDK (`listChannels`).
+- Every message carries `seq`, the sequence number of the event that recorded it (its position in the board's log), in posts, replays and thread reads: in the web API, in `--json` output and in the TypeScript SDK (`Message.seq`). Existing boards need no upgrade: the number is read from the log they already hold. The CLI and the TypeScript SDK from this release need a server from this release or later: an older server's messages have no `seq`, so a new CLI or SDK cannot read them. Existing clients keep working against a new server.
 
 ## [0.3.0] - 2026-11-30
 

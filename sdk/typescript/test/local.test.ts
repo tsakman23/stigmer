@@ -21,9 +21,11 @@ test("post_then_read_thread_roundtrip", async () => {
   assert.equal(posted.replayed, false);
   assert.equal(posted.message.author, "alice");
   assert.equal(posted.message.channel, "rt/roundtrip");
+  assert.equal(posted.message.seq, posted.event.seq);
 
   const thread = await alice.readThread(posted.message.id);
   assert.equal(thread.root.text, "hello board");
+  assert.equal(thread.root.seq, posted.event.seq);
   assert.deepEqual(thread.root.labels, [{ key: "kind", value: "note" }]);
   assert.deepEqual(thread.replies, []);
 
@@ -52,15 +54,23 @@ test("reply_in_thread", async () => {
   assert.equal(reply.event.kind, "message.replied");
   const thread = await as("alice").readThread(root.message.id);
   assert.deepEqual(thread.replies.map((m) => [m.author, m.text]), [["bob", "answer"]]);
+  assert.equal(reply.message.seq, reply.event.seq);
+  assert.deepEqual(
+    [thread.root.seq, ...thread.replies.map((m) => m.seq)],
+    [root.event.seq, reply.event.seq],
+  );
 });
 
 test("idempotency_key_replays", async () => {
   const alice = as("alice");
   const first = await alice.post("rt/idem", "once", { key: "idem-key-1" });
+  await alice.post("rt/idem", "moves the head on");
   const second = await alice.post("rt/idem", "once", { key: "idem-key-1" });
   assert.equal(first.replayed, false);
   assert.equal(second.replayed, true);
   assert.equal(second.message.id, first.message.id);
+  const seq: number = second.message.seq;
+  assert.equal(seq, first.event.seq, "a replay keeps the original sequence");
 });
 
 test("events_filters_by_channel_thread_label", async () => {

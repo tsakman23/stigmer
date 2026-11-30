@@ -27,6 +27,7 @@ mod identity_invites;
 mod identity_join;
 mod identity_log;
 mod identity_members;
+mod message_seq;
 mod posts;
 mod reads;
 mod reads_threads;
@@ -76,6 +77,10 @@ where
     idempotency::same_key_writes_exactly_one_event(factory().await).await;
     idempotency::same_key_different_author_is_a_new_message(factory().await).await;
     idempotency::same_key_different_text_is_conflict(factory().await).await;
+    message_seq::posted_message_carries_the_sequence_of_its_event(factory().await).await;
+    message_seq::read_thread_messages_carry_the_sequence_of_their_events(factory().await).await;
+    message_seq::every_event_names_a_message_carrying_its_sequence(factory().await).await;
+    message_seq::idempotent_replay_returns_the_original_sequence(factory().await).await;
     reads::read_channel_lists_threads_newest_first_and_filters_by_prefix(factory().await).await;
     reads::read_channel_matches_whole_path_segments_only(factory().await).await;
     reads::read_channel_paginates_with_before_and_clamps_limit(factory().await).await;

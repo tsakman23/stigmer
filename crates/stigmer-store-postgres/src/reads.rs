@@ -153,8 +153,16 @@ fn summary_from_row(row: &Row) -> Result<ThreadSummary, StoreError> {
     })
 }
 
+/// The columns of a message and of the event that recorded it (`e`, joined on board and message
+/// id): the message's sequence is its event's.
+///
+/// `read_thread`'s joins on these columns rely on every message having exactly one event (its
+/// `thread.created` or `message.replied` event); the `events_message` index on
+/// `(board_id, message_id)` is not unique, so nothing in the schema enforces that. A future event
+/// kind that points at an existing message must revisit them: the root read (`query_opt`) would
+/// fail on a second matching row and a reply would be listed once per event.
 const MESSAGE_COLUMNS: &str =
-    "SELECT m.id, m.board_id, m.channel, m.thread_id, m.author, m.text, m.at_ms";
+    "SELECT m.id, m.board_id, m.channel, m.thread_id, m.author, m.text, m.at_ms, e.seq";
 
 /// Reads a thread root and its replies in event order. Anything but a thread root on `board`
 /// (an unknown id, a reply, an unknown board) is `NotFound` with `Entity::Thread`.
@@ -169,6 +177,7 @@ pub(crate) async fn read_thread(
         .query_opt(
             &format!(
                 "{MESSAGE_COLUMNS} FROM messages m
+                   JOIN events e ON e.board_id = m.board_id AND e.message_id = m.id
                   WHERE m.id = $1 AND m.board_id = $2 AND m.thread_id = m.id"
             ),
             &[&thread.as_str(), &board.as_str()],
@@ -207,6 +216,7 @@ async fn message_from_row(
     let channel: &str = row.try_get(2).map_err(db)?;
     let thread_id: &str = row.try_get(3).map_err(db)?;
     let author: &str = row.try_get(4).map_err(db)?;
+    let seq: i64 = row.try_get(7).map_err(db)?;
     Ok(Message {
         id: MessageId::new(id).map_err(backend)?,
         board: BoardId::new(board).map_err(backend)?,
@@ -216,5 +226,6 @@ async fn message_from_row(
         text: row.try_get(5).map_err(db)?,
         labels: labels_of(tx, id).await?,
         at_ms: row.try_get(6).map_err(db)?,
+        seq: u64::try_from(seq).map_err(backend)?,
     })
 }
