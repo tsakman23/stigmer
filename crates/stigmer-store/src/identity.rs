@@ -93,7 +93,7 @@ impl fmt::Debug for Credential {
 pub struct Session {
     pub id: SessionId,
     pub secret_hash: [u8; 32],
-    pub credential: TokenId,
+    pub credential_id: TokenId,
     pub created_at_ms: i64,
     pub expires_at_ms: i64,
     pub last_seen_ms: i64,
@@ -105,7 +105,7 @@ impl fmt::Debug for Session {
         f.debug_struct("Session")
             .field("id", &self.id)
             .field("secret_hash", &REDACTED)
-            .field("credential", &self.credential)
+            .field("credential_id", &self.credential_id)
             .field("created_at_ms", &self.created_at_ms)
             .field("expires_at_ms", &self.expires_at_ms)
             .field("last_seen_ms", &self.last_seen_ms)
@@ -501,7 +501,7 @@ pub trait IdentityStore: Send + Sync + 'static {
     /// transaction. The session is created at `audit.at_ms`: `session.created_at_ms` must equal
     /// it (checked in debug builds), so the two cannot disagree; its other times are stored as
     /// given. A credential
-    /// `session.credential` that does not exist is `NotFound` with `Entity::Credential` and
+    /// `session.credential_id` that does not exist is `NotFound` with `Entity::Credential` and
     /// stores nothing; whether the credential is still usable is the caller's check.
     fn create_session(
         &self,
@@ -634,7 +634,7 @@ mod tests {
         let session = Session {
             id: stigmer_core::SessionId::new("0123456789abcdef").unwrap(),
             secret_hash: hash,
-            credential: id.clone(),
+            credential_id: id.clone(),
             created_at_ms: 1,
             expires_at_ms: 10,
             last_seen_ms: 2,

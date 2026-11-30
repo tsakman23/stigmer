@@ -257,7 +257,7 @@ fn session(n: u8, from: u8) -> Session {
     Session {
         id: SessionId::new(&format!("{n:016x}")).unwrap(),
         secret_hash: [n; 32],
-        credential: id(from),
+        credential_id: id(from),
         created_at_ms: NOW,
         expires_at_ms: NOW + 1_000_000,
         last_seen_ms: NOW,

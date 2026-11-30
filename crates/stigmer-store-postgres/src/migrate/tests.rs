@@ -327,7 +327,7 @@ async fn v9_schema_migrates_to_v10_with_an_empty_sessions_table_and_old_rows_unt
     let session = Session {
         id: SessionId::new("00000000000000ad").unwrap(),
         secret_hash: [9; 32],
-        credential: TokenId::new("0000000000000002").unwrap(),
+        credential_id: TokenId::new("0000000000000002").unwrap(),
         created_at_ms: 10,
         expires_at_ms: 20,
         last_seen_ms: 10,

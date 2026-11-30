@@ -139,7 +139,7 @@ async fn secret_hashes_stored_as_32_byte_bytea_only() {
             Session {
                 id: session.id.clone(),
                 secret_hash: session.hash,
-                credential: token.id.clone(),
+                credential_id: token.id.clone(),
                 created_at_ms: NOW,
                 expires_at_ms: NOW + 1_000,
                 last_seen_ms: NOW,

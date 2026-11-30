@@ -552,7 +552,7 @@ async fn v9_database_upgrades_to_v10_with_an_empty_sessions_table_and_old_rows_u
     let session = stigmer_store::Session {
         id: stigmer_core::SessionId::new("00000000000000ad").unwrap(),
         secret_hash: [9; 32],
-        credential: stigmer_core::TokenId::new("0000000000000002").unwrap(),
+        credential_id: stigmer_core::TokenId::new("0000000000000002").unwrap(),
         created_at_ms: 10,
         expires_at_ms: 20,
         last_seen_ms: 10,

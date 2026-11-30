@@ -2,8 +2,8 @@
 //!
 //! A token is `stg1_<id>_<secret>`, an invite is `stgi1_<id>_<secret>` and a browser session
 //! is `stgs1_<id>_<secret>`: `id` is 8 random bytes as 16 lowercase hex chars (a lookup key, not
-//! a secret) and `secret` is 32 random bytes as 43 base64url chars. Only `sha256(secret)` is ever stored. Nothing here logs, displays or
-//! echoes a secret.
+//! a secret) and `secret` is 32 random bytes as 43 base64url chars. Only `sha256(secret)` is
+//! ever stored. Nothing here logs, displays or echoes a secret.
 
 use std::fmt;
 
@@ -390,10 +390,14 @@ mod tests {
         let s = generate_session_secret().unwrap();
         let shown = format!("{s:?}");
         let (_, secret) = parse_session_secret(&s.full).unwrap();
-        assert!(!shown.contains(&secret), "{shown}");
-        assert!(!shown.contains(&s.full), "{shown}");
-        assert!(!shown.contains(&format!("{:?}", s.hash)), "{shown}");
-        assert!(shown.contains(s.id.as_str()), "{shown}");
+        // Fixed messages: a failure must not print the Debug text, which would hold the secret.
+        assert!(!shown.contains(&secret), "Debug shows the secret part");
+        assert!(!shown.contains(&s.full), "Debug shows the full secret");
+        assert!(
+            !shown.contains(&format!("{:?}", s.hash)),
+            "Debug shows the hash"
+        );
+        assert!(shown.contains(s.id.as_str()), "Debug omits the public id");
     }
 
     #[test]

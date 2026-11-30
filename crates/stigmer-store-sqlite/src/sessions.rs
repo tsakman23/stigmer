@@ -29,13 +29,13 @@ pub(crate) fn create(
     let credential: Option<i64> = tx
         .query_row(
             "SELECT 1 FROM credentials WHERE id = ?1",
-            [session.credential.as_str()],
+            [session.credential_id.as_str()],
             |row| row.get(0),
         )
         .optional()
         .map_err(backend)?;
     if credential.is_none() {
-        return Err(not_found(Entity::Credential, &session.credential));
+        return Err(not_found(Entity::Credential, &session.credential_id));
     }
     tx.execute(
         "INSERT INTO sessions
@@ -45,7 +45,7 @@ pub(crate) fn create(
         (
             session.id.as_str(),
             &session.secret_hash[..],
-            session.credential.as_str(),
+            session.credential_id.as_str(),
             session.created_at_ms,
             session.expires_at_ms,
             session.last_seen_ms,
@@ -119,7 +119,7 @@ fn session_from_row(row: &Row<'_>) -> Result<Session, StoreError> {
     Ok(Session {
         id: SessionId::new(&id).map_err(backend)?,
         secret_hash: to_hash(row.get(1).map_err(backend)?)?,
-        credential: TokenId::new(&credential).map_err(backend)?,
+        credential_id: TokenId::new(&credential).map_err(backend)?,
         created_at_ms: row.get(3).map_err(backend)?,
         expires_at_ms: row.get(4).map_err(backend)?,
         last_seen_ms: row.get(5).map_err(backend)?,

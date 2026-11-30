@@ -28,7 +28,7 @@ pub(crate) fn session_at(n: u8, from: u8, at_ms: i64) -> Session {
     Session {
         id: session_id(n),
         secret_hash: hash_of(&format!("session-{n}")),
-        credential: token_id(from),
+        credential_id: token_id(from),
         created_at_ms: at_ms,
         expires_at_ms: at_ms + 8 * HOUR,
         last_seen_ms: at_ms,

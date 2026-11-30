@@ -35,12 +35,12 @@ pub(crate) async fn create(
     let credential = tx
         .query_opt(
             "SELECT 1 FROM credentials WHERE id = $1 FOR KEY SHARE",
-            &[&session.credential.as_str()],
+            &[&session.credential_id.as_str()],
         )
         .await
         .map_err(db)?;
     if credential.is_none() {
-        return Err(not_found(Entity::Credential, &session.credential));
+        return Err(not_found(Entity::Credential, &session.credential_id));
     }
     tx.execute(
         "INSERT INTO sessions
@@ -50,7 +50,7 @@ pub(crate) async fn create(
         &[
             &session.id.as_str(),
             &&session.secret_hash[..],
-            &session.credential.as_str(),
+            &session.credential_id.as_str(),
             &session.created_at_ms,
             &session.expires_at_ms,
             &session.last_seen_ms,
@@ -130,7 +130,7 @@ fn session_from_row(row: &Row) -> Result<Session, StoreError> {
     Ok(Session {
         id: SessionId::new(id).map_err(backend)?,
         secret_hash: to_hash(row.try_get(1).map_err(db)?)?,
-        credential: TokenId::new(credential).map_err(backend)?,
+        credential_id: TokenId::new(credential).map_err(backend)?,
         created_at_ms: row.try_get(3).map_err(db)?,
         expires_at_ms: row.try_get(4).map_err(db)?,
         last_seen_ms: row.try_get(5).map_err(db)?,

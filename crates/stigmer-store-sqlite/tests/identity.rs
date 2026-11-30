@@ -98,7 +98,7 @@ async fn secret_hashes_not_stored_in_plain_text() {
             Session {
                 id: session.id.clone(),
                 secret_hash: session.hash,
-                credential: token.id.clone(),
+                credential_id: token.id.clone(),
                 created_at_ms: NOW,
                 expires_at_ms: NOW + 1,
                 last_seen_ms: NOW,
