@@ -36,6 +36,9 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_identity_indexes.sql"),
     // 8: thread summaries (ADR 0015), with the same backfill as SQLite's migration 8.
     include_str!("../migrations/0008_threads.sql"),
+    // 9: the author's kind on the board (ADR 0017), with the same CHECK and backfill as SQLite's
+    // migration 9.
+    include_str!("../migrations/0009_author_principal_kind.sql"),
 ];
 
 /// Creates the version table if it is missing.
@@ -112,11 +115,44 @@ mod tests {
     #[test]
     fn state_compares_with_the_latest_migration() {
         let need = latest();
-        assert_eq!(need, 8);
+        assert_eq!(need, 9);
         assert_eq!(state(need), SchemaState::Current);
         assert_eq!(state(0), SchemaState::Behind { have: 0, need });
         assert_eq!(state(99), SchemaState::Ahead { have: 99, need });
-        let report = MigrationReport { from: 3, to: 8 };
-        assert_eq!(report.applied(), 5);
+        let report = MigrationReport { from: 3, to: 9 };
+        assert_eq!(report.applied(), 6);
+    }
+
+    /// FNV-1a over the migrations, as SQLite's fingerprint test, so an edit to a shipped one
+    /// fails this test.
+    fn fingerprint(migrations: &[&str]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in migrations.join("\u{0}").bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash
+    }
+
+    /// `fingerprint(&MIGRATIONS[..8])`: migrations 1 to 8 as shipped in v0.3.0.
+    const SHIPPED_V8_FINGERPRINT: u64 = 10_862_058_521_946_157_835;
+
+    /// `fingerprint(MIGRATIONS)` with migration 9 (the author's kind, ADR 0017).
+    const V9_FINGERPRINT: u64 = 15_020_524_535_272_089_536;
+
+    #[test]
+    fn migration_files_are_byte_identical_to_the_shipped_sql() {
+        assert_eq!(MIGRATIONS.len(), 9, "a new migration needs a new pin here");
+        assert_eq!(
+            fingerprint(&MIGRATIONS[..8]),
+            SHIPPED_V8_FINGERPRINT,
+            "migrations 1 to 8 shipped in v0.3.0 and are frozen; add a numbered file instead \
+             of editing one"
+        );
+        assert_eq!(
+            fingerprint(MIGRATIONS),
+            V9_FINGERPRINT,
+            "migration 9 is pinned too; add a numbered file instead of editing one"
+        );
     }
 }

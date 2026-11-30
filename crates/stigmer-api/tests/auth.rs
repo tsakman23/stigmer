@@ -310,6 +310,119 @@ async fn author_comes_from_the_credential_not_the_header() {
     assert_eq!(reply.json()["message"]["author"], "alice");
 }
 
+/// Every message names its author's kind on the board, as stored when it was posted (ADR 0017).
+#[tokio::test]
+async fn messages_carry_the_authors_kind_in_network_mode() {
+    let net = network().await;
+    let main = BoardId::main();
+    let bot = Principal::new("bot").unwrap();
+    net.store
+        .add_member(&main, &bot, PrincipalKind::Agent, Role::Member, NOW)
+        .await
+        .unwrap();
+    let bot_token = credential(
+        &net.store,
+        CredentialScope::Board(main.clone()),
+        "bot",
+        NOW + DAY,
+    )
+    .await;
+    let alice = member_token(&net.store, &main, "alice", Role::Member).await;
+    let post = |token: &str, key: &str, body: serde_json::Value| {
+        let mut req = request(
+            Method::POST,
+            "/v1/boards/main/messages",
+            Some(token),
+            Some(&body),
+        );
+        req.headers_mut()
+            .insert("idempotency-key", key.parse().unwrap());
+        req
+    };
+    let root_body = json!({"channel": "eng", "text": "from the agent"});
+    let root = send(&net.app, post(&bot_token, "k-1", root_body.clone())).await;
+    assert_eq!(root.status, StatusCode::CREATED, "{}", root.body);
+    let root = root.json();
+    assert_eq!(root["message"]["author_kind"], "agent", "{root}");
+    let thread = root["message"]["id"].as_str().unwrap().to_owned();
+    let answer = send(
+        &net.app,
+        post(
+            &alice,
+            "k-2",
+            json!({"thread": thread, "text": "from a person"}),
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::CREATED, "{}", answer.body);
+    assert_eq!(answer.json()["message"]["author_kind"], "human");
+
+    let read = get(&net, &format!("/v1/boards/main/threads/{thread}"), &alice).await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    let read = read.json();
+    assert_eq!(read["root"]["author_kind"], "agent", "{read}");
+    assert_eq!(read["replies"][0]["author_kind"], "human", "{read}");
+
+    let replayed = send(&net.app, post(&bot_token, "k-1", root_body)).await;
+    assert_eq!(replayed.status, StatusCode::OK, "{}", replayed.body);
+    assert_eq!(
+        replayed.json()["message"],
+        root["message"],
+        "a replay as posted"
+    );
+
+    net.store
+        .remove_member(&main, &bot, audit(SecurityEventKind::MemberRemoved, NOW))
+        .await
+        .unwrap();
+    let read = get(&net, &format!("/v1/boards/main/threads/{thread}"), &alice).await;
+    assert_eq!(
+        read.json()["root"]["author_kind"],
+        "agent",
+        "a removed member's messages keep their kind"
+    );
+}
+
+/// Local mode has no members, so no message names a kind: the field is left out.
+#[tokio::test]
+async fn local_mode_messages_have_no_author_kind() {
+    let store = Arc::new(SqliteStore::open_memory().await.unwrap());
+    let (_tx, rx) = watch::channel(false);
+    let app = router(store, AllowAll, rx, ApiConfig::local());
+    let mut post = request(
+        Method::POST,
+        "/v1/boards/main/messages",
+        None,
+        Some(&json!({"channel": "eng", "text": "hi"})),
+    );
+    post.headers_mut()
+        .insert("x-stigmer-as", "alice".parse().unwrap());
+    let reply = send(&app, post).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+    let posted = reply.json();
+    assert!(
+        posted["message"].get("author_kind").is_none(),
+        "no kind in local mode: {posted}"
+    );
+    let thread = posted["message"]["id"].as_str().unwrap();
+    let read = send(
+        &app,
+        request(
+            Method::GET,
+            &format!("/v1/boards/main/threads/{thread}"),
+            None,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    assert!(
+        read.json()["root"].get("author_kind").is_none(),
+        "no kind in local mode: {}",
+        read.body
+    );
+}
+
 /// Denies everything, but only after yielding to the runtime: proves routes await the check.
 #[derive(Clone)]
 struct SlowDeny;

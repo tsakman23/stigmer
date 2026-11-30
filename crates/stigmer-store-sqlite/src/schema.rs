@@ -44,6 +44,12 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     // largest time), preview the first 200 characters of the root text. A root without an event
     // leaves a NULL and fails the migration rather than dropping the thread from listings.
     include_str!("../migrations/0008_threads.sql"),
+    // 9: the kind (human, agent or bridge) of each message's author on its board, recorded by
+    // the post transaction from the author's membership so it survives the member's removal
+    // (ADR 0017). NULL for local authors and non-members. The backfill gives 'principal' rows
+    // the kind of the member of that name on that board when the member still exists; other
+    // rows, and rows whose author is no longer a member, stay NULL.
+    include_str!("../migrations/0009_author_principal_kind.sql"),
 ];
 
 /// Brings the database up to the latest schema and makes sure board `main` exists.

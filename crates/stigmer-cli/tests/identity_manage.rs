@@ -254,3 +254,40 @@ fn creating_an_existing_board_says_to_choose_another_name() {
     );
     assert!(!run.stderr.contains("--key"), "{run:?}");
 }
+
+#[test]
+fn json_output_carries_the_author_kind_and_plain_text_is_unchanged() {
+    let server = Stigmerd::network();
+    let url = server.url.as_str();
+    let ann = CliUser::new();
+    join(&ann, &server, &main_invite(&server), "ann");
+    let code = invite(&ann, &server, &["--kind", "agent", "--role", "member"]);
+    let bot = CliUser::new();
+    join(&bot, &server, &code, "bot");
+
+    let posted = bot.run(&["--url", url, "--json", "post", "eng", "hello"]);
+    assert_eq!(posted.code, 0, "{posted:?}");
+    let posted: serde_json::Value = serde_json::from_str(&posted.stdout).unwrap();
+    assert_eq!(posted["message"]["author_kind"], "agent", "{posted}");
+    let id = posted["message"]["id"].as_str().unwrap();
+    let answer = ann.run(&["--url", url, "--json", "reply", id, "hi bot"]);
+    assert_eq!(answer.code, 0, "{answer:?}");
+    let answer: serde_json::Value = serde_json::from_str(&answer.stdout).unwrap();
+    assert_eq!(answer["message"]["author_kind"], "human", "{answer}");
+
+    let thread = ann.run(&["--url", url, "--json", "thread", id]);
+    assert_eq!(thread.code, 0, "{thread:?}");
+    let thread: serde_json::Value = serde_json::from_str(&thread.stdout).unwrap();
+    assert_eq!(thread["root"]["author_kind"], "agent", "{thread}");
+    assert_eq!(thread["replies"][0]["author_kind"], "human", "{thread}");
+
+    let plain = ann.run(&["--url", url, "thread", id]);
+    assert_eq!(plain.code, 0, "{plain:?}");
+    assert!(
+        plain
+            .stdout
+            .contains(&format!("\n<<<message {id} from bot at ")),
+        "the plain header names the author only: {plain:?}"
+    );
+    assert!(!plain.stdout.contains("author_kind"), "{plain:?}");
+}

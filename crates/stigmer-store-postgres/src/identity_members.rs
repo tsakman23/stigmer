@@ -177,7 +177,8 @@ pub(crate) async fn local_authors(
 
 /// Creates each adopted member, marks their local messages on the board and writes the
 /// `PrincipalsAdopted` log row, all or nothing, under the board's row lock. Only
-/// `messages.author_kind` changes, which the event hash does not cover.
+/// `messages.author_kind` and `messages.author_principal_kind` (the adopted member's kind,
+/// ADR 0017) change, which the event hash does not cover.
 pub(crate) async fn adopt(
     pool: &Pool,
     board: &BoardId,
@@ -193,13 +194,14 @@ pub(crate) async fn adopt(
         insert(&tx, board, name, kind, role, now_ms).await?;
         marked += tx
             .execute(
-                "UPDATE messages SET author_kind = $3
+                "UPDATE messages SET author_kind = $3, author_principal_kind = $5
                  WHERE board_id = $1 AND author = $2 AND author_kind = $4",
                 &[
                     &board.as_str(),
                     &name.as_str(),
                     &PRINCIPAL_AUTHOR_KIND,
                     &LOCAL_AUTHOR_KIND,
+                    &kind.as_str(),
                 ],
             )
             .await

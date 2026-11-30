@@ -9,7 +9,7 @@
 use deadpool_postgres::Pool;
 use stigmer_core::{
     event_hash, BoardId, ChannelPath, Cursor, Event, EventKind, HashInput, Label, Message,
-    MessageId, NewMessage, Principal, Target,
+    MessageId, NewMessage, Principal, PrincipalKind, Target,
 };
 use stigmer_store::{ConflictKind, Entity, Posted, StoreError};
 use tokio_postgres::Transaction;
@@ -17,6 +17,7 @@ use tokio_postgres::Transaction;
 use crate::boards::lock_writable_head;
 use crate::chain::{event_from_row, EVENT_COLUMNS};
 use crate::error::{backend, db, not_found};
+use crate::identity_members;
 use crate::listener::notify;
 use crate::threads::{insert_thread, record_reply};
 use crate::{hash, pool};
@@ -73,20 +74,22 @@ pub(crate) async fn post(pool: &Pool, msg: NewMessage) -> Result<Posted, StoreEr
     });
     let hash_bytes = hash::to_bytes(&hash)?;
     let seq_sql = i64::try_from(seq).map_err(backend)?;
-    let author_kind = author_kind(&tx, &msg.board, &msg.author).await?;
+    let (author_marker, author_kind) = author_kind(&tx, &msg.board, &msg.author).await?;
     let (board, author) = (msg.board.as_str(), msg.author.as_str());
 
     tx.execute(
         "INSERT INTO messages
-             (id, board_id, channel, thread_id, author, author_kind, text, at_ms, idempotency_key)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             (id, board_id, channel, thread_id, author, author_kind, author_principal_kind, text,
+              at_ms, idempotency_key)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         &[
             &id.as_str(),
             &board,
             &channel.as_str(),
             &thread_id.as_str(),
             &author,
-            &author_kind,
+            &author_marker,
+            &author_kind.map(PrincipalKind::as_str),
             &msg.text,
             &at_ms,
             &msg.idempotency_key,
@@ -154,7 +157,7 @@ pub(crate) async fn post(pool: &Pool, msg: NewMessage) -> Result<Posted, StoreEr
         channel,
         thread_id,
         author: msg.author,
-        author_kind: None,
+        author_kind,
         text: msg.text,
         labels: msg.labels,
         at_ms,
@@ -167,27 +170,34 @@ pub(crate) async fn post(pool: &Pool, msg: NewMessage) -> Result<Posted, StoreEr
     })
 }
 
-/// The author kind a new post by `author` on `board` is stored with: `principal` when the
-/// author is a member of the board, else `local`.
+/// How a new post by `author` on `board` is stored: `messages.author_kind` (`principal` when
+/// the author is a member of the board, else `local`) and `messages.author_principal_kind` (the
+/// member's kind, ADR 0017; `None` for a non-member).
 async fn author_kind(
     tx: &Transaction<'_>,
     board: &BoardId,
     author: &Principal,
-) -> Result<&'static str, StoreError> {
-    let member: bool = tx
-        .query_one(
-            "SELECT EXISTS (SELECT 1 FROM principals WHERE board_id = $1 AND name = $2)",
+) -> Result<(&'static str, Option<PrincipalKind>), StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT kind FROM principals WHERE board_id = $1 AND name = $2",
             &[&board.as_str(), &author.as_str()],
         )
         .await
-        .map_err(db)?
-        .try_get(0)
         .map_err(db)?;
-    Ok(if member {
-        PRINCIPAL_AUTHOR_KIND
-    } else {
-        LOCAL_AUTHOR_KIND
+    Ok(match row {
+        Some(row) => {
+            let raw: &str = row.try_get(0).map_err(db)?;
+            let kind = identity_members::parse_kind(raw)?;
+            (PRINCIPAL_AUTHOR_KIND, Some(kind))
+        }
+        None => (LOCAL_AUTHOR_KIND, None),
     })
+}
+
+/// The stored `messages.author_principal_kind`, re-validated.
+pub(crate) fn stored_author_kind(raw: Option<&str>) -> Result<Option<PrincipalKind>, StoreError> {
+    raw.map(identity_members::parse_kind).transpose()
 }
 
 /// The message `author` already posted on `board` under `key`, if any, with the sequence of the
@@ -205,7 +215,8 @@ async fn find_keyed(
 ) -> Result<Option<Message>, StoreError> {
     let row = tx
         .query_opt(
-            "SELECT m.id, m.channel, m.thread_id, m.text, m.at_ms, e.seq FROM messages m
+            "SELECT m.id, m.channel, m.thread_id, m.text, m.at_ms, e.seq, m.author_principal_kind
+               FROM messages m
                JOIN events e ON e.board_id = m.board_id AND e.message_id = m.id
               WHERE m.board_id = $1 AND m.author = $2 AND m.idempotency_key = $3",
             &[&board.as_str(), &author.as_str(), &key],
@@ -225,7 +236,7 @@ async fn find_keyed(
         channel: ChannelPath::new(channel).map_err(backend)?,
         thread_id: MessageId::new(thread_id).map_err(backend)?,
         author: author.clone(),
-        author_kind: None,
+        author_kind: stored_author_kind(row.try_get(6).map_err(db)?)?,
         text: row.try_get(3).map_err(db)?,
         labels: labels_of(tx, id).await?,
         at_ms: row.try_get(4).map_err(db)?,

@@ -212,8 +212,9 @@ pub(crate) fn local_authors(
 }
 
 /// Creates each adopted member, marks their local messages on the board and writes the
-/// `PrincipalsAdopted` log row, all or nothing. Only `messages.author_kind` changes, which the
-/// event hash does not cover.
+/// `PrincipalsAdopted` log row, all or nothing. Only `messages.author_kind` and
+/// `messages.author_principal_kind` (the adopted member's kind, ADR 0017) change, which the event
+/// hash does not cover.
 pub(crate) fn adopt(
     conn: &mut Connection,
     board: &BoardId,
@@ -234,13 +235,14 @@ pub(crate) fn adopt(
         )?;
         let changed = tx
             .execute(
-                "UPDATE messages SET author_kind = ?3
+                "UPDATE messages SET author_kind = ?3, author_principal_kind = ?5
                  WHERE board_id = ?1 AND author = ?2 AND author_kind = ?4",
                 (
                     board.as_str(),
                     adoption.name.as_str(),
                     PRINCIPAL_AUTHOR_KIND,
                     LOCAL_AUTHOR_KIND,
+                    adoption.kind.as_str(),
                 ),
             )
             .map_err(backend)?;

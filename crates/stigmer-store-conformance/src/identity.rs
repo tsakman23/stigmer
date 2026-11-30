@@ -17,7 +17,7 @@ use crate::support::{invite_created, member_removed, mode_enabled, token_issued}
 use crate::{
     identity_adoption, identity_archive, identity_audit, identity_audit_failures,
     identity_credentials, identity_enable, identity_invites, identity_join, identity_log,
-    identity_members,
+    identity_members, message_author_kind,
 };
 
 pub(crate) use crate::support::NOW;
@@ -37,6 +37,11 @@ where
     identity_members::member_names_are_unique_per_board_not_globally(factory().await).await;
     identity_members::remove_member_revokes_their_credentials(factory().await).await;
     identity_members::instance_admin_is_a_reserved_member_name(factory().await).await;
+    message_author_kind::posts_carry_the_kind_of_the_authors_membership(factory().await).await;
+    message_author_kind::a_removed_members_messages_keep_their_kind(factory().await).await;
+    message_author_kind::idempotent_replay_returns_the_original_author_kind(factory().await).await;
+    message_author_kind::adopting_local_authors_sets_the_kind_of_their_messages(factory().await)
+        .await;
     identity_credentials::credential_roundtrip_and_find_unknown_is_none(factory().await).await;
     identity_credentials::revoke_credential_is_idempotent(factory().await).await;
     identity_credentials::archive_style_revoke_keeps_admins_when_asked(factory().await).await;
