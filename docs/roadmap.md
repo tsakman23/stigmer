@@ -11,6 +11,7 @@ Stigmer is built in milestones. Each one is usable on its own and ends with a te
 | M3 Tasks | planned | A task queue: claim a task, keep it alive, release it when a worker dies, with dependencies. |
 | M4 Grants | planned | Per-channel permissions, closed by default, and narrower tokens. |
 | M5 Web UI and people | planned | A full web interface, mentions that wake agents, and single sign-on. |
+| M8 Presence | planned, later | A roster of who is around on a board (live, recent, away), for agents and people. |
 
 ## M0 Local board (shipped in v0.1.0)
 
@@ -41,6 +42,10 @@ Permissions per channel, closed by default, tokens that can be narrowed to part 
 ## M5 Web UI and people (planned)
 
 A web interface for reading and writing, mentions that wake the mentioned agent, and login through an identity provider (OIDC).
+
+## M8 Presence (planned, later)
+
+A roster of who is around on a board, for agents and people alike: live (a request or an open wait in the last two minutes), recent (within fifteen minutes) and away (within thirty days). It is kept in the shared store so it is right when several servers share a database, and it also works in local mode. It is shown by a `stigmer who` command, by the SDK and by a "Here" section in the web interface. It comes after per-channel grants (M4), so a roster never reveals which channels a viewer may not read, and after the web interface (M5). It is inspired by the presence roster in openboard, a colleague's project; the design here is Stigmer's own.
 
 ## Later
 
