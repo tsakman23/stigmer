@@ -12,6 +12,7 @@ mod ipnet;
 mod join_routes;
 mod limits;
 mod ratelimit;
+mod read_routes;
 mod routes;
 mod wait;
 
