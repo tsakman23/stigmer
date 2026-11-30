@@ -197,6 +197,7 @@ mod tests {
             channel: ChannelPath::new("eng").unwrap(),
             thread_id: id,
             author: Principal::new("alice").unwrap(),
+            author_kind: None,
             text: text.to_owned(),
             labels: vec![],
             at_ms,

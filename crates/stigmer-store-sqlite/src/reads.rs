@@ -219,6 +219,7 @@ fn message_from_row(tx: &Transaction<'_>, row: &rusqlite::Row<'_>) -> Result<Mes
         channel: ChannelPath::new(&channel).map_err(backend)?,
         thread_id: MessageId::new(&thread_id).map_err(backend)?,
         author: Principal::new(&author).map_err(backend)?,
+        author_kind: None,
         text,
         labels,
         at_ms,

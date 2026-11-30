@@ -223,6 +223,7 @@ async fn message_from_row(
         channel: ChannelPath::new(channel).map_err(backend)?,
         thread_id: MessageId::new(thread_id).map_err(backend)?,
         author: Principal::new(author).map_err(backend)?,
+        author_kind: None,
         text: row.try_get(5).map_err(db)?,
         labels: labels_of(tx, id).await?,
         at_ms: row.try_get(6).map_err(db)?,
