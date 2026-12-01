@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { INVITE, JOINED, NEW_TOKEN, SESSION_ALICE, harness, leaks } from "./harness";
-import { isSecret } from "./fixtures";
+import { MESSAGES } from "../src/messages";
+import { joinScreen } from "../src/ui/join";
+import { FakeElement } from "./fake-dom";
+import { WHOAMI_LOCAL, isSecret } from "./fixtures";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -88,7 +91,7 @@ describe("join", () => {
   });
 
   it("answers every refusal the same way and clears the invite", async () => {
-    for (const reply of [REFUSED, { status: 400, body: {} }, { status: 409, body: {} }, { status: 403, body: {} }]) {
+    for (const reply of [REFUSED, { status: 400, body: {} }, { status: 403, body: {} }, { status: 404, body: {} }]) {
       const h = await onJoin({ "POST /v1/join": reply });
       h.type("invite", INVITE);
       h.type("join-name", "dana");
@@ -115,13 +118,41 @@ describe("join", () => {
     }
   });
 
-  it("checks the name before sending anything", async () => {
+  it("says a taken name plainly and keeps the unused invite", async () => {
+    const h = await onJoin({ "POST /v1/join": { status: 409, body: { error: { code: "conflict", message: "x" } } } });
+    h.type("invite", INVITE);
+    h.type("join-name", "alice");
+    await h.click("Join");
+    expect(h.root.alerts()).toEqual([MESSAGES.nameTaken]);
+    expect(isSecret(h.root.byId("invite").value, INVITE)).toBe(true);
+    expect(h.root.byId("join-name").value).toBe("alice");
+    expect(h.doc.activeElement).toBe(h.root.byId("join-name"));
+    expect(leaks(h, INVITE, h.root.byId("invite"))).toEqual([]);
+    h.routes["POST /v1/join"] = { status: 201, body: JOINED };
+    h.type("join-name", "dana");
+    await h.click("Join");
+    expect(isSecret(h.calls.at(-1)?.body, JSON.stringify({ invite: INVITE, name: "dana" }))).toBe(true);
+  });
+
+  it("says a 409 from a local-mode server is not about the name", async () => {
+    const h = harness({ "GET /v1/whoami": { status: 200, body: WHOAMI_LOCAL }, "POST /v1/join": { status: 409, body: {} } });
+    await h.load();
+    h.root.replaceChildren(joinScreen(h.store, () => undefined, () => undefined).root as unknown as FakeElement);
+    h.type("invite", INVITE);
+    h.type("join-name", "dana");
+    await h.click("Join");
+    expect(h.root.alerts()).toEqual([MESSAGES.joinLocalMode]);
+  });
+
+  it("checks the name before sending anything, and keeps the invite", async () => {
     const h = await onJoin({ "POST /v1/join": { status: 201, body: JOINED } });
     h.type("invite", INVITE);
     h.type("join-name", "Dana Smith");
     await h.click("Join");
     expect(h.root.alerts()[0]).toContain("Choose a name of lowercase letters");
     expect(h.calls.filter((c) => c.method === "POST")).toEqual([]);
+    expect(isSecret(h.root.byId("invite").value, INVITE)).toBe(true);
+    h.type("invite", "");
     h.type("join-name", "dana");
     await h.click("Join");
     expect(h.root.alerts()).toEqual(["Paste your invite first."]);

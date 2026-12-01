@@ -471,7 +471,8 @@ async function busy(buttons, work) {
 }
 
 // src/ui/join.ts
-function joinError(err) {
+function joinError(err, store) {
+  if (err instanceof Conflict) return store.mode === "network" ? MESSAGES.nameTaken : MESSAGES.joinLocalMode;
   if (err instanceof RateLimited) return MESSAGES.tooManyAttempts;
   if (err instanceof Network) return MESSAGES.unreachable;
   return MESSAGES.inviteRefused;
@@ -487,22 +488,28 @@ function joinScreen(store, onBack, onJoined) {
   const submit = async () => {
     const secret = invite.value.trim();
     const chosen = name.value.trim();
-    invite.value = "";
-    if (secret === "") {
-      error.textContent = MESSAGES.inviteEmpty;
-      invite.focus();
-      return;
-    }
     if (!isValidName(chosen)) {
       error.textContent = MESSAGES.nameInvalid;
       name.focus();
       return;
     }
+    if (secret === "") {
+      error.textContent = MESSAGES.inviteEmpty;
+      invite.focus();
+      return;
+    }
     error.textContent = "";
     try {
-      onJoined(await store.join(secret, chosen), chosen);
+      const joined = await store.join(secret, chosen);
+      invite.value = "";
+      onJoined(joined, chosen);
     } catch (err) {
-      error.textContent = joinError(err);
+      error.textContent = joinError(err, store);
+      if (err instanceof Conflict && store.mode === "network") {
+        name.focus();
+        return;
+      }
+      invite.value = "";
       invite.focus();
     }
   };

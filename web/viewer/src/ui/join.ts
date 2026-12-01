@@ -2,14 +2,18 @@
 // token, shown once. Continue starts a session with it and takes it off the page.
 
 import { h } from "../dom";
-import { Network, RateLimited, type JoinResponse } from "../api";
+import { Conflict, Network, RateLimited, type JoinResponse } from "../api";
 import { isValidName } from "../local-name";
 import { MESSAGES } from "../messages";
 import type { SessionStore } from "../session";
 import { alertLine, busy, button, field, input, onEnter, panel, type Screen } from "./parts";
 
-/** Plain words for a refused join: every bad invite gets the same answer from the server. */
-function joinError(err: unknown): string {
+/**
+ * Plain words for a refused join. Every bad invite gets the same answer from the server, so one
+ * message covers them all; a 409 from a network server is the name being taken on the board.
+ */
+function joinError(err: unknown, store: SessionStore): string {
+  if (err instanceof Conflict) return store.mode === "network" ? MESSAGES.nameTaken : MESSAGES.joinLocalMode;
   if (err instanceof RateLimited) return MESSAGES.tooManyAttempts;
   if (err instanceof Network) return MESSAGES.unreachable;
   return MESSAGES.inviteRefused;
@@ -35,22 +39,30 @@ export function joinScreen(
   const submit = async (): Promise<void> => {
     const secret = invite.value.trim();
     const chosen = name.value.trim();
-    invite.value = "";
-    if (secret === "") {
-      error.textContent = MESSAGES.inviteEmpty;
-      invite.focus();
-      return;
-    }
+    // The name first: a bad name must not cost the person their pasted invite.
     if (!isValidName(chosen)) {
       error.textContent = MESSAGES.nameInvalid;
       name.focus();
       return;
     }
+    if (secret === "") {
+      error.textContent = MESSAGES.inviteEmpty;
+      invite.focus();
+      return;
+    }
     error.textContent = "";
     try {
-      onJoined(await store.join(secret, chosen), chosen);
+      const joined = await store.join(secret, chosen);
+      invite.value = "";
+      onJoined(joined, chosen);
     } catch (err) {
-      error.textContent = joinError(err);
+      error.textContent = joinError(err, store);
+      if (err instanceof Conflict && store.mode === "network") {
+        // The name is taken; the invite was not used, so it stays for the next try.
+        name.focus();
+        return;
+      }
+      invite.value = "";
       invite.focus();
     }
   };
