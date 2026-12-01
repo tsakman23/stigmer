@@ -56,6 +56,9 @@ export async function loadStatus(
   if (!isWhoAmI(body)) {
     return { kind: "error", message: "The server's answer was not understood." };
   }
+  // Inferred until whoami carries the mode itself (planned for task V2: an additive `mode` field,
+  // local or network, in the API and the SDK types). Pinned by a server test in
+  // crates/stigmer-api/tests/admin_identity.rs.
   // A local server answers for every caller as the whole-server admin, yet never reports
   // instance_admin (that flag is for network mode's instance credential); a network caller is
   // either that credential or a board member, who has a board.
@@ -64,7 +67,7 @@ export async function loadStatus(
   return { kind: "signed-in", name: body.principal, board };
 }
 
-function describe(status: Status): HTMLElement {
+function statusText(status: Status): HTMLElement {
   switch (status.kind) {
     case "local":
       return h("p", null, "Local mode: this server is for this machine only, with no sign-in.");
@@ -85,5 +88,5 @@ function describe(status: Status): HTMLElement {
 
 /** The skeleton page's content for `status`. */
 export function renderStatus(status: Status): HTMLElement {
-  return h("section", { class: "status" }, h("h1", null, "Stigmer viewer"), describe(status));
+  return h("section", { class: "status" }, h("h1", null, "Stigmer viewer"), statusText(status));
 }
