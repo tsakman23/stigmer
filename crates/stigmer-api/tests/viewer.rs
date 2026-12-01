@@ -8,8 +8,8 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
-use sha2::{Digest, Sha256};
 use stigmer_api::{router, AllowAll, ApiConfig};
+use stigmer_core::sha256_hex;
 use stigmer_store_sqlite::SqliteStore;
 use tokio::sync::watch;
 
@@ -75,11 +75,7 @@ fn assert_security_headers(reply: &Reply, what: &str) {
 }
 
 fn strong_etag(bytes: &[u8]) -> String {
-    let hex: String = Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("\"{hex}\"")
+    format!("\"{}\"", sha256_hex(bytes))
 }
 
 #[tokio::test]

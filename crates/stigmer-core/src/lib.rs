@@ -16,8 +16,8 @@ mod wire;
 pub use clock::now_ms;
 pub use credentials::{
     generate_secret, generate_session_secret, hash_secret, hashes_match, parse_secret,
-    parse_session_secret, secrets_match, NewSecret, NewSessionSecret, SecretKind, SessionId,
-    TokenId, INVITE_PREFIX, SESSION_PREFIX, TOKEN_PREFIX,
+    parse_session_secret, secrets_match, sha256_hex, NewSecret, NewSessionSecret, SecretKind,
+    SessionId, TokenId, INVITE_PREFIX, SESSION_PREFIX, TOKEN_PREFIX,
 };
 pub use error::CoreError;
 pub use event::{event_hash, Cursor, Event, EventKind, HashInput, GENESIS_HASH, HASH_VERSION};

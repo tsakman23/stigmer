@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use sha2::{Digest, Sha256};
+use stigmer_core::sha256_hex;
 
 /// Scripts, styles and connections from this server only; nothing inline, no plugins, no
 /// framing, no forms posting elsewhere.
@@ -32,16 +32,12 @@ struct Asset {
 
 impl Asset {
     fn new(body: &'static [u8], content_type: &'static str) -> Self {
-        let hex: String = Sha256::digest(body)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let tag = format!("\"{}\"", sha256_hex(body));
+        let etag = HeaderValue::from_str(&tag).expect("ascii"); // Invariant: quoted hex is ASCII.
         Self {
             body,
             content_type,
-            // Invariant: quotes and hex digits are always a valid header value.
-            etag: HeaderValue::from_str(&format!("\"{hex}\""))
-                .expect("quoted hex is a header value"),
+            etag,
         }
     }
 
