@@ -10,7 +10,7 @@ import { FakeElement, fakeDocument, type FakeDocument } from "./fake-dom";
 
 export type Call = { method: string; url: string; headers: Record<string, string>; body: string | null; init: RequestInit };
 export type Reply = { status: number; body?: unknown } | "unreachable";
-export type Routes = Record<string, Reply | ((call: Call) => Reply)>;
+export type Routes = Record<string, Reply | ((call: Call) => Reply | Promise<Reply>)>;
 
 export { CSRF, INVITE, JOINED, NEW_TOKEN, SESSION_ALICE, TOKEN, WHOAMI_ALICE, WHOAMI_LOCAL } from "./fixtures";
 
@@ -39,11 +39,12 @@ export type Harness = ReturnType<typeof harness>;
 
 /** Lets every pending promise and timer callback run. */
 export const settle = async (): Promise<void> => {
-  // A few turns of the task queue: fetch answers, then the screen's zero-delay announcement.
-  for (let i = 0; i < 3; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  // A few turns of the task queue: fetch answers (a board opening chains three of them), then the
+  // screen's zero-delay announcement.
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
-export function harness(routes: Routes, saved: Record<string, string> = {}) {
+export function harness(routes: Routes, saved: Record<string, string> = {}, options: { narrow?: boolean } = {}) {
   const doc: FakeDocument = fakeDocument();
   vi.stubGlobal("document", doc);
   const local = fakeStorage(saved);
@@ -70,7 +71,7 @@ export function harness(routes: Routes, saved: Record<string, string> = {}) {
     };
     calls.push(call);
     const route = routes[`${call.method} ${call.url}`];
-    const reply = typeof route === "function" ? route(call) : route;
+    const reply = typeof route === "function" ? await route(call) : route;
     if (reply === undefined) return new Response("{}", { status: 404 });
     if (reply === "unreachable") throw new TypeError("Failed to fetch");
     return new Response(reply.body === undefined ? null : JSON.stringify(reply.body), {
@@ -82,7 +83,8 @@ export function harness(routes: Routes, saved: Record<string, string> = {}) {
   const copy = vi.fn(async (text: string) => void copied.push(text));
   const root = doc.createElement("div");
   const store = new SessionStore(new Api("", fetchFn));
-  mount(root as unknown as HTMLElement, store, { copy, events: doc as unknown as Document, announceDelayMs: 0 });
+  const narrow = options.narrow ?? false;
+  mount(root as unknown as HTMLElement, store, { copy, events: doc as unknown as Document, announceDelayMs: 0, narrow: () => narrow });
 
   return {
     doc,

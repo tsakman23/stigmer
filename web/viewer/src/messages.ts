@@ -28,5 +28,20 @@ export const MESSAGES = {
   nameHint: `Lowercase letters, digits, dots, underscores and hyphens, up to ${MAX_NAME_CHARS} characters.`,
   nameInvalid: `Choose a name of lowercase letters, digits, dots, underscores or hyphens, up to ${MAX_NAME_CHARS} characters.`,
 
-  boardPlaceholder: "The board appears here in the next step.",
+  boardsLater: "Boards are chosen in a later step. Sign in with a board's token to read it.",
+
+  loading: "Loading...",
+  noChannels: "No channels yet. Messages posted to this board appear here.",
+  noThreads: "No threads in this channel yet.",
+  chooseChannel: "Choose a channel to see its threads.",
+  chooseThread: "Choose a thread to read it.",
+  channelsFailed: "Could not load channels. Try again.",
+  threadsFailed: "Could not load threads. Try again.",
+  moreThreadsFailed: "Could not load more threads. Try again.",
+  threadFailed: "Could not load this thread. Try again.",
+  boardNotFound: "This board was not found, or you cannot see it.",
+  threadNotFound: "This thread was not found, or you cannot see it.",
+  boardForbidden: "You do not have permission to read this board.",
+  slowDown: "Too many requests. Wait a moment and try again.",
+  unreachableRetry: "Could not reach the server. Check the connection and try again.",
 } as const;

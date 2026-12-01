@@ -1,11 +1,12 @@
-// The signed-in frame: a header naming the board, who you are and how to leave, and the body
-// where the board will appear (Task V3). Every name here comes from the server or the person and
-// is only ever text.
+// The signed-in frame: a header naming the board, who you are and how to leave, and the board's
+// panes below it. Every name here comes from the server or the person and is only ever text.
 
 import { h } from "../dom";
 import { Network } from "../api";
+import { BoardState } from "../board";
 import { MESSAGES } from "../messages";
 import type { SessionStore, SignInState } from "../session";
+import { panesView, type PanesOptions } from "./panes";
 import { alertLine, brand, busy, button, heading, type Screen } from "./parts";
 
 /** What the header says the session covers. */
@@ -15,7 +16,27 @@ function scopeText(state: SignInState): string {
   return "whole server";
 }
 
-export function shellScreen(store: SessionStore, state: SignInState): Screen {
+/**
+ * The board this session reads: its own board for a board credential, `main` in local mode
+ * (which has only that board for now), none for the instance credential, which the server does
+ * not let read board data.
+ */
+export function boardOf(state: SignInState): string | null {
+  if (state.mode === "local") return "main";
+  return state.me?.scope === "board" ? (state.me.board ?? null) : null;
+}
+
+/** The open board's panes, loading as soon as they are made; a note when there is no board. */
+function boardBody(store: SessionStore, state: SignInState, options: PanesOptions): HTMLElement {
+  const board = boardOf(state);
+  if (board === null) return h("p", { class: "placeholder" }, MESSAGES.boardsLater);
+  const boardState = new BoardState(store.api, board);
+  const view = panesView(boardState, options);
+  void boardState.loadChannels();
+  return view;
+}
+
+export function shellScreen(store: SessionStore, state: SignInState, options: PanesOptions = {}): Screen {
   const error = alertLine();
   // The header's heading names what is open; focus lands on it after sign-in.
   const title = heading(scopeText(state), { class: "scope" });
@@ -51,7 +72,7 @@ export function shellScreen(store: SessionStore, state: SignInState): Screen {
       who,
       leave,
     ),
-    h("main", { class: "board" }, error, h("p", { class: "placeholder" }, MESSAGES.boardPlaceholder)),
+    h("main", { class: "board" }, error, boardBody(store, state, options)),
   );
   return { root, focus: title };
 }

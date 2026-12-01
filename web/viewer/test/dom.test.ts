@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { h } from "../src/dom";
+import { h, setAttr } from "../src/dom";
 import { FakeElement, FakeText, fakeDocument } from "./fake-dom";
 
 beforeEach(() => {
@@ -84,6 +84,15 @@ describe("h", () => {
       expect(() => h("div", { id: bad }), bad).toThrow(/not allowed/);
       expect(() => h("input", { name: bad }), bad).toThrow(/not allowed/);
     }
+  });
+
+  it("setAttr applies the same checks as h", () => {
+    const el = h("div") as unknown as FakeElement;
+    setAttr(el as unknown as HTMLElement, "data-view", "threads");
+    expect(el.getAttribute("data-view")).toBe("threads");
+    expect(() => setAttr(el as unknown as HTMLElement, "onclick", "x")).toThrow(/not allowed/);
+    expect(() => setAttr(el as unknown as HTMLElement, "href", "x")).toThrow(/not allowed/);
+    expect(() => setAttr(el as unknown as HTMLElement, "title", "javascript:x")).toThrow(/not allowed/);
   });
 
   it("refuses ids and names that would clobber document or window properties", () => {

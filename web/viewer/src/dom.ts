@@ -46,6 +46,12 @@ function checkAttribute(name: string, value: string): void {
   }
 }
 
+/** Sets one attribute on `el` after the same checks as h(): for state that changes, such as which pane shows. */
+export function setAttr(el: HTMLElement, name: string, value: string): void {
+  checkAttribute(name, value);
+  el.setAttribute(name.toLowerCase(), value);
+}
+
 /** An element `tag` with `props` as attributes and `children` appended in order. */
 export function h(tag: string, props: Props | null = null, ...children: Child[]): HTMLElement {
   const name = tag.toLowerCase();

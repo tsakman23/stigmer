@@ -114,6 +114,50 @@ describe("Api", () => {
     await expect(new Api("", s.fetchFn).join(INVITE, "dana")).rejects.toMatchObject({ kind: "bad_response" });
   });
 
+  it("reads a board's channel list, threads and a thread at the right paths", async () => {
+    const msg = { id: "msg_1", board: "main", channel: "a/b", thread_id: "msg_1", author: "x", text: "t", labels: [], at_ms: 1, seq: 2 };
+    const s = server((url) => {
+      if (url.includes("/channel-list")) return json(200, { channels: [{ path: "a/b", thread_count: 1, last_seq: 2 }] });
+      if (url.includes("/channels?")) return json(200, { threads: [{ thread_id: "msg_1", channel: "a/b", root_text_preview: "t", reply_count: 0, last_at_ms: 1 }] });
+      return json(200, { root: msg, replies: [{ ...msg, author_kind: "agent" }] });
+    });
+    const api = new Api("", s.fetchFn);
+    expect(await api.channelList("main")).toEqual([{ path: "a/b", thread_count: 1, last_seq: 2 }]);
+    await api.channelList("my board", { prefix: "a", limit: 5 });
+    expect((await api.threads("main", "a/b", { limit: 50, before: "msg_9" }))[0]?.thread_id).toBe("msg_1");
+    await api.threads("main", "a/b");
+    expect((await api.thread("main", "msg_1")).replies[0]?.author_kind).toBe("agent");
+    expect(s.seen.map((c) => c.url)).toEqual([
+      "/v1/boards/main/channel-list",
+      "/v1/boards/my%20board/channel-list?prefix=a&limit=5",
+      "/v1/boards/main/channels?prefix=a%2Fb&limit=50&before=msg_9",
+      "/v1/boards/main/channels?prefix=a%2Fb",
+      "/v1/boards/main/threads/msg_1",
+    ]);
+    for (const c of s.seen) {
+      expect(c.init.method).toBe("GET");
+      expect(c.init.credentials).toBe("same-origin");
+    }
+  });
+
+  it("refuses board answers of the wrong shape and maps refusals", async () => {
+    const msg = { id: "m", board: "main", channel: "a", thread_id: "m", author: "x", text: "t", labels: [], at_ms: 1, seq: 2 };
+    const bad: [string, unknown][] = [
+      ["list", { channels: [{ path: "a" }] }],
+      ["threads", { threads: [{ thread_id: "m" }] }],
+      ["thread", { root: { ...msg, text: 1 }, replies: [] }],
+      ["thread", { root: { ...msg, author_kind: "robot" }, replies: [] }],
+      ["thread", { root: msg, replies: [{ ...msg, labels: [{ key: "k" }] }] }],
+    ];
+    for (const [which, body] of bad) {
+      const api = new Api("", server(() => json(200, body)).fetchFn);
+      const call = which === "list" ? api.channelList("main") : which === "threads" ? api.threads("main", "a") : api.thread("main", "m");
+      await expect(call, JSON.stringify(body)).rejects.toMatchObject({ kind: "bad_response" });
+    }
+    await expect(new Api("", server(() => json(404, {})).fetchFn).thread("main", "m")).rejects.toBeInstanceOf(NotFound);
+    await expect(new Api("", server(() => json(403, {})).fetchFn).channelList("main")).rejects.toBeInstanceOf(Forbidden);
+  });
+
   it("refuses a session answer without a request token", async () => {
     const s = server(() => json(200, { ...SESSION_ALICE, csrf: "" }));
     await expect(new Api("", s.fetchFn).session()).rejects.toMatchObject({ kind: "bad_response" });

@@ -11,7 +11,7 @@ afterEach(() => {
 const LOCAL = { "GET /v1/whoami": { status: 200, body: WHOAMI_LOCAL } };
 
 describe("local mode", () => {
-  it("asks for a name, never for a token, and calls only whoami", async () => {
+  it("asks for a name, never for a token, and calls only whoami before reading the board", async () => {
     const h = harness(LOCAL);
     await h.load();
     expect(h.text()).toContain("Choose the name your messages are posted under");
@@ -20,7 +20,11 @@ describe("local mode", () => {
     expect(h.doc.activeElement).toBe(h.root.byId("local-name"));
     h.type("local-name", "alice");
     await h.click("Continue");
-    expect(h.calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET /v1/whoami"]);
+    const calls = h.calls.map((c) => `${c.method} ${c.url}`);
+    expect(calls[0]).toBe("GET /v1/whoami");
+    // Then only reads of board main.
+    expect(calls.slice(1).length).toBeGreaterThan(0);
+    expect(calls.slice(1).every((c) => c.startsWith("GET /v1/boards/main/"))).toBe(true);
   });
 
   it("saves only a valid name, under its key, and nothing else", async () => {
@@ -63,7 +67,7 @@ describe("local mode", () => {
     h.type("local-name", "carol");
     await h.click("Continue");
     expect(h.text()).toContain("you: carol");
-    expect(h.calls.map((c) => c.method)).toEqual(["GET"]);
+    expect(h.calls.every((c) => c.method === "GET")).toBe(true);
   });
 
   it("reads local mode from an older server without the mode field", async () => {

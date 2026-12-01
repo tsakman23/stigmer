@@ -16,6 +16,9 @@
   --error: #b42318;
   --warn-bg: #fff7e6;
   --warn-line: #e3c77a;
+  /* The selected item in a list; ink on it is well above 4.5:1. */
+  --selected: #e1f0ee;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --radius: 6px;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   font-size: 16px;
@@ -36,6 +39,7 @@
     --error: #ff8a80;
     --warn-bg: #2a2416;
     --warn-line: #6b5a2e;
+    --selected: #173431;
   }
 }
 
@@ -187,7 +191,7 @@ input {
 
 input[readonly] {
   background: var(--mist);
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: 0.875rem;
 }
 
@@ -308,19 +312,396 @@ input:focus-visible {
   padding: 0.25rem 0.75rem;
 }
 
+/* The signed-in page fills the window; the panes scroll on their own. */
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+}
+
 .board {
-  max-width: 60rem;
-  margin: 0 auto;
-  padding: 3rem 1rem;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.board > .error {
+  margin: 0.5rem 1rem 0;
 }
 
 .placeholder {
+  width: calc(100% - 2rem);
+  max-width: 60rem;
+  margin: 3rem auto;
   padding: 2.5rem 1rem;
   text-align: center;
   color: var(--slate);
   background: var(--paper);
   border: 1px dashed var(--line);
   border-radius: var(--radius);
+}
+
+/* The Panes layout: channels | threads | conversation. */
+.panes {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(10rem, 14rem) minmax(14rem, 20rem) minmax(0, 1fr);
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  background: var(--paper);
+  border-right: 1px solid var(--line);
+}
+
+.pane-conversation {
+  background: var(--mist);
+  border-right: 0;
+}
+
+.pane-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 3.25rem;
+  padding: 0.5rem 0.75rem 0.5rem 1rem;
+  background: inherit;
+  border-bottom: 1px solid var(--line);
+}
+
+.pane-conversation .pane-head {
+  background: var(--paper);
+}
+
+.pane-title {
+  flex: 1;
+  min-width: 0;
+}
+
+h2 {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--slate);
+}
+
+h2[tabindex="-1"]:focus {
+  outline: none;
+}
+
+.pane-sub {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.875rem;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.pane-sub:empty,
+.status:empty {
+  display: none;
+}
+
+.status {
+  margin: 0;
+  padding: 0.5rem 1rem;
+  color: var(--slate);
+  font-size: 0.875rem;
+}
+
+.pane .error {
+  margin: 0;
+  padding: 0.5rem 1rem;
+}
+
+.pane-head .button {
+  min-height: 2.25rem;
+  padding: 0.25rem 0.75rem;
+}
+
+.pane-body {
+  padding: 0.5rem;
+}
+
+.pane-body > .button {
+  margin: 0.5rem;
+}
+
+.empty {
+  margin: 0;
+  padding: 1rem 0.5rem;
+  color: var(--slate);
+}
+
+.items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.item {
+  display: flex;
+  width: 100%;
+  gap: 0.5rem;
+  padding: 0.5rem 0.625rem;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  background: none;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.item:hover {
+  background: var(--mist);
+}
+
+/* The selected item: a bar and a tint, and aria-current for assistive technology. */
+.item[aria-current="true"] {
+  background: var(--selected);
+  border-left-color: var(--accent);
+}
+
+/* Inside a scrolling pane an outer ring would be clipped. */
+.item:focus-visible {
+  outline-offset: -3px;
+}
+
+.channel {
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.path {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.count {
+  flex: none;
+  color: var(--slate);
+  font-size: 0.8125rem;
+}
+
+.thread {
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+/* Two lines of the root, cut by the stylesheet, never in the text. */
+.preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem 0.75rem;
+  color: var(--slate);
+  font-size: 0.8125rem;
+}
+
+.more {
+  padding: 0.5rem 0.125rem;
+}
+
+.back {
+  display: none;
+}
+
+/* The conversation: log number, avatar on a chain line, then the message. */
+.messages {
+  list-style: none;
+  margin: 0;
+  padding: 0.75rem 1rem 2rem 0.5rem;
+}
+
+.message {
+  position: relative;
+  display: grid;
+  grid-template-columns: 2.75rem 2rem minmax(0, 1fr);
+  column-gap: 0.625rem;
+  padding: 0.5rem 0;
+}
+
+/* The chain: a thin line through the avatars, joining each message to the next. */
+.message::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(2.75rem + 0.625rem + 1rem - 1px);
+  width: 2px;
+  background: var(--line);
+}
+
+.message:first-child::before {
+  top: 1.5rem;
+}
+
+.message:last-child::before {
+  bottom: auto;
+  height: 1.5rem;
+}
+
+.message:only-child::before {
+  display: none;
+}
+
+.gutter {
+  padding-top: 0.375rem;
+  text-align: right;
+}
+
+.seq {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--slate);
+}
+
+.avatar {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.avatar.round {
+  border-radius: 50%;
+}
+
+.avatar.square {
+  border-radius: 4px;
+}
+
+.avatar.human {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.avatar.agent,
+.avatar.bridge {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.avatar.neutral {
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--control);
+}
+
+.message-main {
+  min-width: 0;
+}
+
+.message-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 0.5rem;
+  margin: 0;
+}
+
+.author {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.kind-tag {
+  color: var(--slate);
+}
+
+.time {
+  color: var(--slate);
+  font-size: 0.8125rem;
+}
+
+/* Message text keeps its line breaks and wraps anywhere, so no line can widen the page. */
+.message-text {
+  margin: 0.125rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0.375rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chip {
+  padding: 0 0.5rem;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--slate);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow-wrap: anywhere;
+}
+
+/* One pane at a time on a narrow window, with a Back button. */
+@media (max-width: 820px) {
+  .panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .panes > .pane {
+    display: none;
+    border-right: 0;
+  }
+
+  .panes[data-view="channels"] > .pane-channels,
+  .panes[data-view="threads"] > .pane-threads,
+  .panes[data-view="conversation"] > .pane-conversation {
+    display: flex;
+  }
+
+  .back {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .message {
+    grid-template-columns: 2.25rem 2rem minmax(0, 1fr);
+    column-gap: 0.5rem;
+  }
+
+  .message::before {
+    left: calc(2.25rem + 0.5rem + 1rem - 1px);
+  }
 }
 
 /* Names and boards from the server can be long and unbroken. */

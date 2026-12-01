@@ -76,7 +76,7 @@ describe("join", () => {
     const box = h.root.byId("new-token");
     h.routes["POST /v1/session"] = { status: 200, body: { ...SESSION_ALICE, principal: "dana" } };
     await h.click("Continue");
-    expect(isSecret(h.calls.at(-1)?.body, JSON.stringify({ token: NEW_TOKEN }))).toBe(true);
+    expect(isSecret(h.calls.filter((c) => c.method === "POST").at(-1)?.body, JSON.stringify({ token: NEW_TOKEN }))).toBe(true);
     expect(h.text()).toContain("you: dana human");
     expect(box.value === "").toBe(true);
     expect(leaks(h, NEW_TOKEN)).toEqual([]);
