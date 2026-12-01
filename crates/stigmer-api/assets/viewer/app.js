@@ -753,7 +753,8 @@ function begin(previous, keep) {
   if (keep === false || previous?.state !== "ready") return loading;
   return keep === "quiet" ? previous : { state: "ready", value: previous.value, refreshing: true };
 }
-function failed(now, error) {
+function failed(now, error, keep = false) {
+  if (now?.state === "ready" && keep === "quiet") return now;
   return now?.state === "ready" ? { state: "ready", value: now.value, refreshing: false, refreshError: error } : { state: "failed", error };
 }
 var nothingPending = () => ({ channels: false, threads: false, thread: false });
@@ -830,7 +831,7 @@ var BoardState = class {
     try {
       channels = await this.api.channelList(this.board);
     } catch (error) {
-      if (gen === this.#channelsGen) this.#set({ channels: failed(this.#s.channels, error) });
+      if (gen === this.#channelsGen) this.#set({ channels: failed(this.#s.channels, error, keep) });
       return;
     }
     if (gen !== this.#channelsGen) return;
@@ -870,7 +871,7 @@ var BoardState = class {
       const threads = await this.api.threads(this.board, channel, { limit: THREAD_PAGE });
       if (gen === this.#threadsGen) this.#set({ threads: ready(threads), moreThreads: threads.length === THREAD_PAGE });
     } catch (error) {
-      if (gen === this.#threadsGen) this.#set({ threads: failed(this.#s.threads, error) });
+      if (gen === this.#threadsGen) this.#set({ threads: failed(this.#s.threads, error, keep) });
     }
   }
   /** Loads the next page of threads, before the last one listed. Never throws. */
@@ -909,7 +910,7 @@ var BoardState = class {
       const thread = await this.api.thread(this.board, id);
       if (gen === this.#threadGen) this.#set({ thread: ready(thread), threadChannel: thread.root.channel });
     } catch (error) {
-      if (gen === this.#threadGen) this.#set({ thread: failed(this.#s.thread, error) });
+      if (gen === this.#threadGen) this.#set({ thread: failed(this.#s.thread, error, keep) });
     }
   }
   /** Reloads the channel list, the selected channel's threads and the open thread, keeping what is shown meanwhile. */
@@ -979,7 +980,7 @@ var BoardState = class {
     try {
       page = await this.api.threads(this.board, channel, { limit: THREAD_PAGE });
     } catch (error) {
-      if (gen === this.#threadsGen && live === this.#liveThreadsGen) this.#set({ threads: failed(this.#s.threads, error) });
+      if (gen === this.#threadsGen && live === this.#liveThreadsGen) this.#set({ threads: failed(this.#s.threads, error, "quiet") });
       return;
     }
     if (gen !== this.#threadsGen || live !== this.#liveThreadsGen || this.#disposed) return;
@@ -1407,6 +1408,7 @@ function conversationView(thread, scroller, heading2) {
     }
   };
   const markUnseen = () => {
+    setAttr(root2, "class", unseen === 0 ? "conversation" : "conversation has-new");
     if (unseen === 0) {
       bottom.replaceChildren();
       return;
@@ -1442,7 +1444,6 @@ function conversationView(thread, scroller, heading2) {
       messages = all;
       if (following) {
         toBottom(pane);
-        said.textContent = `${newMessages(added)} in this thread`;
       } else {
         unseen += added;
         markUnseen();

@@ -720,6 +720,11 @@ h2[tabindex="-1"]:focus {
   display: none;
 }
 
+/* Room under the last message for the button, so it never covers it. */
+.conversation.has-new .messages {
+  padding-bottom: 4.5rem;
+}
+
 .new-bar .button {
   pointer-events: auto;
   box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);

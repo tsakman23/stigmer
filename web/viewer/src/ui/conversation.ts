@@ -6,7 +6,10 @@
 //
 // New replies (live updates or a refresh) keep the reader's place: a reader at the bottom follows
 // them; a reader scrolled up stays where they are and gets a "N new messages" button that jumps
-// to the bottom. Either way a polite status line says how many arrived.
+// to the bottom, announced by a polite status line ("N new messages in this thread"). Following
+// along at the bottom is not announced: the reader is already where the messages appear. While
+// the button shows, the conversation keeps room under the last message so the button never
+// covers it.
 
 import type { Message, Thread } from "../api";
 import { h, setAttr } from "../dom";
@@ -71,6 +74,7 @@ export function conversationView(thread: Thread, scroller: HTMLElement, heading:
 
   /** Shows or hides the new-messages button for `unseen`. */
   const markUnseen = (): void => {
+    setAttr(root, "class", unseen === 0 ? "conversation" : "conversation has-new");
     if (unseen === 0) {
       bottom.replaceChildren();
       return;
@@ -112,7 +116,6 @@ export function conversationView(thread: Thread, scroller: HTMLElement, heading:
       messages = all;
       if (following) {
         toBottom(pane);
-        said.textContent = `${newMessages(added)} in this thread`;
       } else {
         unseen += added;
         markUnseen();

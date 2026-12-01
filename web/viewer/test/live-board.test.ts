@@ -124,9 +124,10 @@ describe("live updates in the board", () => {
     expect(now.slice(0, 3).every((e, i) => e === drawn[i])).toBe(true);
     expect(el.scrollTop).toBe(250);
     expect(() => h.root.button("2 new messages")).toThrow();
+    // Following along needs no announcement: only the button's arrival is announced.
     const said = pane(h, "Conversation").descendants().find((e) => e.getAttribute("class") === "visually-hidden");
     expect(said?.getAttribute("role")).toBe("status");
-    expect(said?.textContent).toBe("2 new messages in this thread");
+    expect(said?.textContent).toBe("");
   });
 
   it("keep the place of a reader scrolled up and offer a button that jumps to the new messages", async () => {
@@ -138,6 +139,9 @@ describe("live updates in the board", () => {
     await burstEnds(h);
     expect(el.scrollTop).toBe(0);
     expect(h.root.button("1 new message")).toBeDefined();
+    // While the button shows, the conversation keeps room under the last message for it.
+    const view = () => pane(h, "Conversation").descendants().find((e) => (e.getAttribute("class") ?? "").startsWith("conversation"));
+    expect(view()?.getAttribute("class")).toBe("conversation has-new");
     h.routes[threadUrl(mid(1))] = ok(longer(3));
     h.feed.push({ thread_id: mid(1) }, { thread_id: mid(1) });
     await burstEnds(h);
@@ -149,6 +153,7 @@ describe("live updates in the board", () => {
     jump.click();
     expect(el.scrollTop).toBe(300);
     expect(() => h.root.button("3 new messages")).toThrow();
+    expect(view()?.getAttribute("class")).toBe("conversation");
     expect(h.doc.activeElement?.getAttribute("id")).toBe("conversation-title");
     // Scrolling to the bottom by hand clears the button too.
     h.routes[threadUrl(mid(1))] = ok(longer(4));
@@ -315,6 +320,24 @@ describe("live updates in the board", () => {
     h.routes["DELETE /v1/session"] = { status: 204 };
     await h.click("Sign out");
     expect(h.media.listeners).toBe(0);
+  });
+
+  it("keep what is shown, with no alert, when a reload caused by an event fails", async () => {
+    const h = await open();
+    await openThread(h);
+    const drawn = messages(h);
+    h.routes[threadUrl(mid(1))] = { status: 500, body: {} };
+    h.routes[threadsUrl("research/tls")] = "unreachable";
+    h.routes[channelListUrl] = { status: 503, body: {} };
+    h.feed.push({ thread_id: mid(1) }, { channel: "research/new", thread_id: mid(60) });
+    await burstEnds(h);
+    expect(h.root.alerts().filter((a) => a !== "")).toEqual([]);
+    expect(messages(h).every((e, i) => e === drawn[i])).toBe(true);
+    expect(items(pane(h, "Threads")).length).toBe(2);
+    expect(items(pane(h, "Channels")).length).toBe(3);
+    // A Refresh asked for by the person still says when it fails.
+    await h.click("Refresh");
+    expect(h.root.alerts().filter((a) => a !== "").length).toBeGreaterThan(0);
   });
 
   it("reload the selected channel's threads quietly, merged by id, keeping later pages", async () => {

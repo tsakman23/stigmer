@@ -74,8 +74,13 @@ function begin<T>(previous: Loadable<T> | null, keep: Keep): Loadable<T> {
   return keep === "quiet" ? previous : { state: "ready", value: previous.value, refreshing: true };
 }
 
-/** What a list shows when its load failed: the old value with the error, if it was kept. */
-function failed<T>(now: Loadable<T> | null, error: unknown): Loadable<T> {
+/**
+ * What a list shows when its load failed: the old value with the error, if it was kept. A quiet
+ * reload (one an event asked for) that fails keeps the old value as it was, with no error: the
+ * live status and the next event say more than an alert would.
+ */
+function failed<T>(now: Loadable<T> | null, error: unknown, keep: Keep = false): Loadable<T> {
+  if (now?.state === "ready" && keep === "quiet") return now;
   return now?.state === "ready" ? { state: "ready", value: now.value, refreshing: false, refreshError: error } : { state: "failed", error };
 }
 
@@ -170,7 +175,7 @@ export class BoardState {
     try {
       channels = await this.api.channelList(this.board);
     } catch (error) {
-      if (gen === this.#channelsGen) this.#set({ channels: failed(this.#s.channels, error) });
+      if (gen === this.#channelsGen) this.#set({ channels: failed(this.#s.channels, error, keep) });
       return;
     }
     if (gen !== this.#channelsGen) return;
@@ -212,7 +217,7 @@ export class BoardState {
       const threads = await this.api.threads(this.board, channel, { limit: THREAD_PAGE });
       if (gen === this.#threadsGen) this.#set({ threads: ready(threads), moreThreads: threads.length === THREAD_PAGE });
     } catch (error) {
-      if (gen === this.#threadsGen) this.#set({ threads: failed(this.#s.threads, error) });
+      if (gen === this.#threadsGen) this.#set({ threads: failed(this.#s.threads, error, keep) });
     }
   }
 
@@ -255,7 +260,7 @@ export class BoardState {
       const thread = await this.api.thread(this.board, id);
       if (gen === this.#threadGen) this.#set({ thread: ready(thread), threadChannel: thread.root.channel });
     } catch (error) {
-      if (gen === this.#threadGen) this.#set({ thread: failed(this.#s.thread, error) });
+      if (gen === this.#threadGen) this.#set({ thread: failed(this.#s.thread, error, keep) });
     }
   }
 
@@ -332,7 +337,7 @@ export class BoardState {
     try {
       page = await this.api.threads(this.board, channel, { limit: THREAD_PAGE });
     } catch (error) {
-      if (gen === this.#threadsGen && live === this.#liveThreadsGen) this.#set({ threads: failed(this.#s.threads, error) });
+      if (gen === this.#threadsGen && live === this.#liveThreadsGen) this.#set({ threads: failed(this.#s.threads, error, "quiet") });
       return;
     }
     if (gen !== this.#threadsGen || live !== this.#liveThreadsGen || this.#disposed) return;
