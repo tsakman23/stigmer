@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LOCAL_NAME_KEY } from "../src/local-name";
 import { MESSAGES } from "../src/messages";
 import {
+  AT,
   CHANNELS,
   SIGNED_IN,
   THREAD,
@@ -39,6 +40,8 @@ const pane = (h: Harness, label: string): FakeElement => {
 };
 const items = (p: FakeElement): FakeElement[] =>
   p.descendants().filter((e) => e.tagName === "button" && (e.getAttribute("class") ?? "").includes("item"));
+const previews = (p: FakeElement): string[] =>
+  p.descendants().filter((e) => e.getAttribute("class") === "preview").map((e) => e.textContent);
 const current = (p: FakeElement): string[] => items(p).filter((e) => e.getAttribute("aria-current") === "true").map((e) => e.textContent);
 const statusOf = (p: FakeElement): string => p.descendants().find((e) => e.getAttribute("role") === "status")?.textContent ?? "";
 const alertOf = (p: FakeElement): string => p.descendants().find((e) => e.getAttribute("role") === "alert")?.textContent ?? "";
@@ -114,6 +117,61 @@ describe("the panes", () => {
     // A short page means there is no more.
     expect(() => h.root.button("Load more")).toThrow();
     expect(h.doc.activeElement?.textContent).toContain("thread 51");
+  });
+
+  it("updates a thread that comes again on the next page in place, never listing it twice", async () => {
+    // Thread 1 got a reply between the pages, so the server lists it again on page 2.
+    const first = Array.from({ length: 50 }, (_, i) => summary(i + 1));
+    const second = [summary(1, { reply_count: 9, last_at_ms: AT + 1 }), summary(51)];
+    const h = await open(
+      boardRoutes({
+        [threadsUrl("research/tls")]: ok({ threads: first }),
+        [threadsUrl("research/tls", mid(50))]: ok({ threads: second }),
+        [threadUrl(mid(1))]: ok(THREAD),
+      }),
+    );
+    items(pane(h, "Threads"))[0]!.click();
+    await h.settle();
+    await h.click("Load more");
+    const listed = items(pane(h, "Threads"));
+    expect(listed).toHaveLength(51);
+    // Exactly one item per thread...
+    expect(new Set(previews(pane(h, "Threads"))).size).toBe(51);
+    expect(previews(pane(h, "Threads")).filter((p) => p === "thread 1")).toHaveLength(1);
+    // ...updated where it was, still the open one, and the only one marked.
+    expect(listed[0]!.textContent).toContain("9 replies");
+    expect(current(pane(h, "Threads"))).toEqual([listed[0]!.textContent]);
+  });
+
+  it("sends one request when Load more is clicked twice", async () => {
+    const first = Array.from({ length: 50 }, (_, i) => summary(i + 1));
+    const page2 = held();
+    const h = await open(
+      boardRoutes({ [threadsUrl("research/tls")]: ok({ threads: first }), [threadsUrl("research/tls", mid(50))]: page2 }),
+    );
+    const more = h.root.button("Load more");
+    more.click();
+    more.click();
+    h.root.button("Load more").click();
+    await h.settle();
+    expect(urls(h).filter((u) => u === threadsUrl("research/tls", mid(50)))).toHaveLength(1);
+    page2.release(ok({ threads: [summary(51)] }));
+    await h.settle();
+    expect(items(pane(h, "Threads"))).toHaveLength(51);
+  });
+
+  it("keeps the threads listed and says so when Load more fails, whatever the status", async () => {
+    for (const reply of [{ status: 500, body: {} }, { status: 404, body: {} }, "unreachable"] as const) {
+      const first = Array.from({ length: 50 }, (_, i) => summary(i + 1));
+      const h = await open(
+        boardRoutes({ [threadsUrl("research/tls")]: ok({ threads: first }), [threadsUrl("research/tls", mid(50))]: reply }),
+      );
+      await h.click("Load more");
+      expect(alertOf(pane(h, "Threads")), JSON.stringify(reply)).toBe("Could not load more threads. Try again.");
+      expect(items(pane(h, "Threads"))).toHaveLength(50);
+      expect(() => h.root.button("Try loading more again")).not.toThrow();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("offers no Load more when the first page is short", async () => {

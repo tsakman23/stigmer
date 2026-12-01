@@ -665,6 +665,18 @@ function nameScreen(store, current) {
 // src/board.ts
 var THREAD_PAGE = 50;
 var loading = { state: "loading" };
+function mergeThreads(listed, page) {
+  const fresh = new Map(page.map((t) => [t.thread_id, t]));
+  const merged = listed.map((t) => fresh.get(t.thread_id) ?? t);
+  const seen = new Set(listed.map((t) => t.thread_id));
+  for (const t of page) {
+    if (!seen.has(t.thread_id)) {
+      seen.add(t.thread_id);
+      merged.push(t);
+    }
+  }
+  return merged;
+}
 var BoardState = class {
   constructor(api, board) {
     this.api = api;
@@ -759,7 +771,7 @@ var BoardState = class {
       const page = await this.api.threads(this.board, channel, { limit: THREAD_PAGE, before: last.thread_id });
       if (gen !== this.#threadsGen) return;
       this.#set({
-        threads: { state: "ready", value: [...threads.value, ...page] },
+        threads: { state: "ready", value: mergeThreads(threads.value, page) },
         moreThreads: page.length === THREAD_PAGE,
         more: { state: "idle" }
       });
@@ -1051,7 +1063,7 @@ function panesView(state, options = {}) {
       say(threads.alert, e.text);
       return redraw(threads, e.retry ? [retry(threads, () => state.reloadThreads())] : []);
     }
-    say(threads.alert, s.more.state === "failed" ? readError(s.more.error, MESSAGES.moreThreadsFailed).text : "");
+    say(threads.alert, s.more.state === "failed" ? MESSAGES.moreThreadsFailed : "");
     if (t.state === "loading") return redraw(threads, []);
     if (t.value.length === 0) return redraw(threads, [emptyNote(MESSAGES.noThreads)]);
     const { list, buttons } = threadList(t.value, s.channel, s.threadId, openThread);

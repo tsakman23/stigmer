@@ -33,6 +33,25 @@ export type BoardSnapshot = {
 
 const loading = { state: "loading" } as const;
 
+/**
+ * `listed` with the next page added. The server pages by the current position of the thread the
+ * page starts after, so a thread that became active between pages can come again: it is updated
+ * in place with the newer data (reply count, last activity), never listed twice. Threads that
+ * became active after the first page was read move to the top on Refresh.
+ */
+export function mergeThreads(listed: ThreadSummary[], page: ThreadSummary[]): ThreadSummary[] {
+  const fresh = new Map(page.map((t) => [t.thread_id, t]));
+  const merged = listed.map((t) => fresh.get(t.thread_id) ?? t);
+  const seen = new Set(listed.map((t) => t.thread_id));
+  for (const t of page) {
+    if (!seen.has(t.thread_id)) {
+      seen.add(t.thread_id);
+      merged.push(t);
+    }
+  }
+  return merged;
+}
+
 export class BoardState {
   #s: BoardSnapshot = {
     channels: loading,
@@ -134,7 +153,7 @@ export class BoardState {
       const page = await this.api.threads(this.board, channel, { limit: THREAD_PAGE, before: last.thread_id });
       if (gen !== this.#threadsGen) return;
       this.#set({
-        threads: { state: "ready", value: [...threads.value, ...page] },
+        threads: { state: "ready", value: mergeThreads(threads.value, page) },
         moreThreads: page.length === THREAD_PAGE,
         more: { state: "idle" },
       });

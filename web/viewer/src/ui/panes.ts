@@ -196,7 +196,7 @@ export function panesView(state: BoardState, options: PanesOptions = {}): HTMLEl
       say(threads.alert, e.text);
       return redraw(threads, e.retry ? [retry(threads, () => state.reloadThreads())] : []);
     }
-    say(threads.alert, s.more.state === "failed" ? readError(s.more.error, MESSAGES.moreThreadsFailed).text : "");
+    say(threads.alert, s.more.state === "failed" ? MESSAGES.moreThreadsFailed : "");
     if (t.state === "loading") return redraw(threads, []);
     if (t.value.length === 0) return redraw(threads, [emptyNote(MESSAGES.noThreads)]);
     const { list, buttons } = threadList(t.value, s.channel, s.threadId, openThread);
