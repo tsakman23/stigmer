@@ -897,6 +897,7 @@ function mergeThreads(listed, page) {
 }
 
 // src/board.ts
+var KNOWN_POSTS = 1e3;
 var THREAD_PAGE = 50;
 var COALESCE_MS = 200;
 var BoardState = class {
@@ -931,7 +932,7 @@ var BoardState = class {
   #timers;
   /** The highest seq counted or seen per channel. */
   #seen = /* @__PURE__ */ new Map();
-  /** Messages this page posted and has already shown: their events need no reload. */
+  /** Messages this page posted and has already shown (the newest KNOWN_POSTS): their events need no reload. */
   #known = /* @__PURE__ */ new Set();
   /** Whether the selected channel's threads or the conversation are in view. */
   #viewing = true;
@@ -1055,13 +1056,20 @@ var BoardState = class {
   markArchived() {
     if (!this.#s.archived) this.#set({ archived: true });
   }
+  /** Remembers a posted message, forgetting the oldest beyond KNOWN_POSTS (a Set keeps insertion order). */
+  #remember(id) {
+    this.#known.add(id);
+    if (this.#known.size <= KNOWN_POSTS) return;
+    const oldest = this.#known.values().next().value;
+    if (oldest !== void 0) this.#known.delete(oldest);
+  }
   /**
    * Shows a reply this page posted: the open thread gains it at once (once: a message already
    * there, from a replay or a live reload, is not added again), and the selected channel's
    * threads reload quietly for the new reply count.
    */
   posted(message) {
-    this.#known.add(message.id);
+    this.#remember(message.id);
     const t = this.#s.thread;
     if (this.#s.threadId === message.thread_id && t?.state === "ready") {
       const all = [t.value.root, ...t.value.replies];
@@ -1079,7 +1087,7 @@ var BoardState = class {
    * makes the channel list reload.
    */
   async postedThread(message) {
-    this.#known.add(message.id);
+    this.#remember(message.id);
     this.#threadGen++;
     this.#set({ threadId: message.id, threadChannel: message.channel, thread: ready({ root: message, replies: [] }) });
     const { channels, channel } = this.#s;

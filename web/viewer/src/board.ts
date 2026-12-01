@@ -35,6 +35,9 @@ import { realTimers, type Timers } from "./env";
 
 export { isUnder, mergeThreads, type Keep, type Loadable } from "./board-load";
 
+/** How many of this page's own posts are remembered so their live events reload nothing. */
+export const KNOWN_POSTS = 1_000;
+
 /** How many threads one page asks for. */
 export const THREAD_PAGE = 50;
 
@@ -85,7 +88,7 @@ export class BoardState {
   readonly #timers: Timers;
   /** The highest seq counted or seen per channel. */
   readonly #seen = new Map<string, number>();
-  /** Messages this page posted and has already shown: their events need no reload. */
+  /** Messages this page posted and has already shown (the newest KNOWN_POSTS): their events need no reload. */
   readonly #known = new Set<string>();
   /** Whether the selected channel's threads or the conversation are in view. */
   #viewing = true;
@@ -232,13 +235,21 @@ export class BoardState {
     if (!this.#s.archived) this.#set({ archived: true });
   }
 
+  /** Remembers a posted message, forgetting the oldest beyond KNOWN_POSTS (a Set keeps insertion order). */
+  #remember(id: string): void {
+    this.#known.add(id);
+    if (this.#known.size <= KNOWN_POSTS) return;
+    const oldest = this.#known.values().next().value;
+    if (oldest !== undefined) this.#known.delete(oldest);
+  }
+
   /**
    * Shows a reply this page posted: the open thread gains it at once (once: a message already
    * there, from a replay or a live reload, is not added again), and the selected channel's
    * threads reload quietly for the new reply count.
    */
   posted(message: Message): void {
-    this.#known.add(message.id);
+    this.#remember(message.id);
     const t = this.#s.thread;
     if (this.#s.threadId === message.thread_id && t?.state === "ready") {
       const all = [t.value.root, ...t.value.replies];
@@ -257,7 +268,7 @@ export class BoardState {
    * makes the channel list reload.
    */
   async postedThread(message: Message): Promise<void> {
-    this.#known.add(message.id);
+    this.#remember(message.id);
     this.#threadGen++;
     this.#set({ threadId: message.id, threadChannel: message.channel, thread: ready({ root: message, replies: [] }) });
     const { channels, channel } = this.#s;
