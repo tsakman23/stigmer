@@ -106,7 +106,7 @@ fn session_live(session: &Session, config: &ApiConfig, now_ms: i64) -> bool {
 /// Whether the board a credential is scoped to is still active (exists and is not archived).
 /// The instance credential has no board and always is.
 async fn board_active<S: Store>(store: &S, scope: &CredentialScope) -> Result<bool, StoreError> {
-    let CredentialScope::Board(board) = scope else {
+    let Some(board) = scope.board() else {
         return Ok(true);
     };
     match store.get_board(board).await {

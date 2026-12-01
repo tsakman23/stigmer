@@ -27,6 +27,16 @@ pub enum CredentialScope {
     Board(BoardId),
 }
 
+impl CredentialScope {
+    /// The board a board credential is for; `None` for the instance credential.
+    pub fn board(&self) -> Option<&BoardId> {
+        match self {
+            CredentialScope::Instance => None,
+            CredentialScope::Board(board) => Some(board),
+        }
+    }
+}
+
 /// A principal's membership of one board. The role lives here, not on credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
@@ -598,6 +608,13 @@ mod tests {
         }
         assert_eq!(SecurityEventKind::parse("JOIN"), None);
         assert_eq!(SecurityEventKind::parse(""), None);
+    }
+
+    #[test]
+    fn credential_scope_names_its_board() {
+        let board = BoardId::main();
+        assert_eq!(CredentialScope::Board(board.clone()).board(), Some(&board));
+        assert_eq!(CredentialScope::Instance.board(), None);
     }
 
     #[test]

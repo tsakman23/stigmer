@@ -16,10 +16,10 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use stigmer_core::{
-    generate_session_secret, parse_secret, parse_session_secret, BoardId, ErrorCode, Principal,
-    PrincipalKind, Role, SecretKind,
+    generate_session_secret, parse_secret, BoardId, ErrorCode, Principal, PrincipalKind, Role,
+    SecretKind,
 };
-use stigmer_store::{CredentialScope, IdentityStore, Mode, Session, Store, StoreError};
+use stigmer_store::{IdentityStore, Mode, SecurityEventKind, Session, Store, StoreError};
 
 use crate::admin_routes::{body_bytes, now, ClientSource};
 use crate::audit::session_event;
@@ -78,11 +78,11 @@ impl SessionBody {
             principal: who.principal.clone(),
             kind: who.kind,
             role: who.role,
-            scope: match &who.scope {
-                CredentialScope::Board(board) => SessionScope::Board {
+            scope: match who.scope.board() {
+                Some(board) => SessionScope::Board {
                     board: board.clone(),
                 },
-                CredentialScope::Instance => SessionScope::Instance { instance: true },
+                None => SessionScope::Instance { instance: true },
             },
             csrf,
             expires_at_ms,
@@ -160,7 +160,13 @@ async fn sign_in<S: Store + IdentityStore, A: Authorize>(
         let expires_at_ms = at_ms
             .saturating_add(millis(state.config.session_max))
             .min(credential.expires_at_ms);
-        let audit = session_event(&who, &secret.id, at_ms, source, true);
+        let audit = session_event(
+            SecurityEventKind::SessionStarted,
+            &who,
+            &secret.id,
+            at_ms,
+            source,
+        );
         let session = Session {
             id: secret.id.clone(),
             secret_hash: secret.hash,
@@ -180,10 +186,9 @@ async fn sign_in<S: Store + IdentityStore, A: Authorize>(
         Ok(Ok((who, secret, expires_at_ms)))
     };
     let (who, secret, expires_at_ms) = limited(&state, source, at_ms, attempt).await?;
-    let (_, secret_part) = parse_session_secret(&secret.full).map_err(|_| ApiError::internal())?;
     let max_age_s = expires_at_ms.saturating_sub(at_ms) / 1000;
     let cookie = cookie_header(&secret.full, max_age_s)?;
-    let body = SessionBody::new(&who, csrf_token(&secret_part), expires_at_ms);
+    let body = SessionBody::new(&who, csrf_token(&secret.secret), expires_at_ms);
     Ok(no_store(StatusCode::OK, Some(cookie), Some(body)))
 }
 
@@ -213,7 +218,13 @@ async fn sign_out<S: Store + IdentityStore, A: Authorize>(
     let Some(Extension(session)) = session else {
         return Err(ApiError::unauthorized());
     };
-    let audit = session_event(&who, &session.id, now(&state), source, false);
+    let audit = session_event(
+        SecurityEventKind::SessionEnded,
+        &who,
+        &session.id,
+        now(&state),
+        source,
+    );
     // False only when another request ended it meanwhile: signed out either way.
     state.store.revoke_session(&session.id, audit).await?;
     let cleared = cookie_header("", 0)?;

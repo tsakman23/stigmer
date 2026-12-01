@@ -5,7 +5,7 @@
 //! full token never reaches these constructors.
 
 use stigmer_core::{BoardId, Principal, PrincipalKind, Role, SessionId, TokenId};
-use stigmer_store::{CredentialScope, SecurityEvent, SecurityEventKind};
+use stigmer_store::{SecurityEvent, SecurityEventKind};
 
 use crate::authz::Authenticated;
 use crate::ratelimit::Source;
@@ -73,14 +73,15 @@ impl Audit<'_> {
     }
 }
 
-/// A browser session of `who` started (`started`) or ended, at `at_ms`: its board (none for the
-/// instance credential), principal, source, and the public ids of the session and its token.
+/// A `kind` row (`SessionStarted` or `SessionEnded`) for a browser session of `who`, at `at_ms`:
+/// its board (none for the instance credential), principal, source, and the public ids of the
+/// session and its token.
 pub(crate) fn session_event(
+    kind: SecurityEventKind,
     who: &Authenticated,
     session: &SessionId,
     at_ms: i64,
     source: Source,
-    started: bool,
 ) -> SecurityEvent {
     let token = who
         .credential
@@ -88,15 +89,8 @@ pub(crate) fn session_event(
         .map_or_else(|| "-".to_owned(), ToString::to_string);
     SecurityEvent {
         at_ms,
-        kind: if started {
-            SecurityEventKind::SessionStarted
-        } else {
-            SecurityEventKind::SessionEnded
-        },
-        board: match &who.scope {
-            CredentialScope::Board(board) => Some(board.clone()),
-            CredentialScope::Instance => None,
-        },
+        kind,
+        board: who.scope.board().cloned(),
         principal: Some(who.principal.to_string()),
         detail: format!("source={source} session={session} token={token}"),
     }

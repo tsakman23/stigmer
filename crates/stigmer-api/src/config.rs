@@ -10,9 +10,9 @@ use crate::ipnet::IpNet;
 use crate::limits::Limits;
 
 /// How long a browser session may go unused by default: 8 hours.
-const DEFAULT_SESSION_IDLE: Duration = Duration::from_secs(8 * 60 * 60);
+pub const DEFAULT_SESSION_IDLE: Duration = Duration::from_secs(8 * 60 * 60);
 /// The longest a browser session lives by default: 7 days.
-const DEFAULT_SESSION_MAX: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const DEFAULT_SESSION_MAX: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// The current time in ms since the Unix epoch. Injected so tests control expiry.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
