@@ -16,7 +16,7 @@ use axum::http::{HeaderMap, Method};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use stigmer_core::{
-    hash_secret, hashes_match, parse_session_secret, secrets_match, ErrorCode, SessionId,
+    hash_secret, hashes_match, parse_session_secret, secrets_match, ErrorCode, SessionId, TokenId,
 };
 use stigmer_store::{Credential, CredentialScope, IdentityStore, Session, Store, StoreError};
 
@@ -45,6 +45,10 @@ pub(crate) struct CookieSession {
     /// The request token derived from the session secret.
     pub(crate) csrf: String,
     pub(crate) expires_at_ms: i64,
+    /// The credential the session was started from.
+    credential_id: TokenId,
+    /// When the session was last stamped as used, before this request.
+    last_seen_ms: i64,
 }
 
 impl fmt::Debug for CookieSession {
@@ -53,6 +57,8 @@ impl fmt::Debug for CookieSession {
             .field("id", &self.id)
             .field("csrf", &"<redacted>")
             .field("expires_at_ms", &self.expires_at_ms)
+            .field("credential_id", &self.credential_id)
+            .field("last_seen_ms", &self.last_seen_ms)
             .finish()
     }
 }
@@ -141,8 +147,8 @@ fn secret_matches(found: Option<&Session>, secret: &str) -> bool {
 }
 
 /// The caller and session a cookie value stands for, or `None` for any reason to refuse it.
-/// Only storage failures are errors. Stamps the session (and its credential) as seen when the
-/// last stamp is a minute old or more.
+/// Only storage failures are errors. Writes nothing: a request that passes every check is
+/// stamped as use afterwards (`record_use`).
 pub(crate) async fn session_caller<S: Store + IdentityStore>(
     store: &S,
     config: &ApiConfig,
@@ -162,18 +168,31 @@ pub(crate) async fn session_caller<S: Store + IdentityStore>(
     let Some(who) = session_owner(store, &session, now_ms).await? else {
         return Ok(None);
     };
-    if now_ms.saturating_sub(session.last_seen_ms) >= TOUCH_AFTER_MS {
-        store.touch_session(&id, now_ms).await?;
-        store
-            .touch_credential(&session.credential_id, now_ms)
-            .await?;
-    }
     let cookie = CookieSession {
         id,
         csrf: csrf_token(&secret),
         expires_at_ms: session.expires_at_ms,
+        credential_id: session.credential_id,
+        last_seen_ms: session.last_seen_ms,
     };
     Ok(Some((who, cookie)))
+}
+
+/// Stamps an accepted cookie request as use of its session and credential, when the last stamp
+/// is a minute old or more. Called only after every check on the request passed, so a refused
+/// request never keeps a session alive.
+pub(crate) async fn record_use<S: IdentityStore>(
+    store: &S,
+    session: &CookieSession,
+    now_ms: i64,
+) -> Result<(), StoreError> {
+    if now_ms.saturating_sub(session.last_seen_ms) >= TOUCH_AFTER_MS {
+        store.touch_session(&session.id, now_ms).await?;
+        store
+            .touch_credential(&session.credential_id, now_ms)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Whether `who`, authenticated earlier in this request, would still be now. For a cookie
@@ -197,22 +216,22 @@ pub(crate) async fn still_signed_in<S: Store + IdentityStore>(
     }
 }
 
-/// For a request authenticated by cookie: a write (anything but GET and HEAD) is 403 unless its
-/// `Origin`, when sent, names the request's own host and it carries the session's request
-/// token in `X-Stigmer-Csrf`.
+/// For a request authenticated by cookie: 403 when it sends an `Origin` that does not name the
+/// request's own host (any method), and for a write (anything but GET and HEAD) without the
+/// session's request token in `X-Stigmer-Csrf`.
 pub(crate) fn check_cookie_request(
     method: &Method,
     headers: &HeaderMap,
     session: &CookieSession,
 ) -> Result<(), ApiError> {
-    if method == Method::GET || method == Method::HEAD {
-        return Ok(());
-    }
     if !origin_is_host(headers) {
         return Err(ApiError::new(
             ErrorCode::Forbidden,
             "origin does not match the host",
         ));
+    }
+    if method == Method::GET || method == Method::HEAD {
+        return Ok(());
     }
     let sent = headers.get(CSRF_HEADER).and_then(|v| v.to_str().ok());
     // Compared as hashes, in constant time.

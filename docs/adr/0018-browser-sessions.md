@@ -50,7 +50,8 @@ headers are sent: the API is same-origin for browsers.
   themselves (`credential_caller`), plus the board check, which bearer tokens do not make: archiving
   a board through the API revokes its tokens anyway. A wait in progress re-checks the session the
   same way when it wakes. `last_seen_ms` (of the session and its credential) is written at most
-  once a minute.
+  once a minute, and only for a request that passed every check, the Origin and request token
+  included: a refused request does not keep a session alive.
 - **The session never outlives its credential.** Its expiry is the absolute limit or the
   credential's own expiry, whichever is first, and `Max-Age` counts to it.
 - **`create_session` accepts a revoked or expired credential by design.** The store does not judge
@@ -66,8 +67,9 @@ headers are sent: the API is same-origin for browsers.
   is a failed authentication (401, logged).
 - **Request token (CSRF).** `csrf = base64url(sha256("stigmer-csrf-v1:" + session secret))`,
   derived on demand and never stored. Every cookie-authenticated request other than GET and HEAD
-  must send it in `X-Stigmer-Csrf` (compared in constant time), and when it sends an `Origin` that
-  origin must name the request's own `Host`; otherwise 403 `forbidden`. This is on top of
+  must send it in `X-Stigmer-Csrf` (compared in constant time), and every cookie-authenticated
+  request that sends an `Origin`, reads included, must name the request's own `Host` in it;
+  otherwise 403 `forbidden`. This is on top of
   `SameSite=Strict` and the Host/Origin guard of [0003](0003-loopback-bind-and-host-guard.md).
 - **Audit.** Sign-in writes `session_started` and sign-out `session_ended` in the same transaction
   as the change ([0014](0014-audit-rows-in-the-mutation-transaction.md)): the session's

@@ -188,6 +188,53 @@ async fn last_seen_is_touched_at_most_once_a_minute() {
 }
 
 #[tokio::test]
+async fn a_refused_cookie_request_does_not_count_as_use() {
+    let net = network().await;
+    let token = member_token(&net.store, &BoardId::main(), "alice", Role::Member).await;
+    let browser = sign_in(&net, &token).await;
+    let (id, _) = parse_session_secret(&browser.cookie).unwrap();
+    let seen = || async {
+        let session = net.store.find_session(&id).await.unwrap().unwrap();
+        let credential = net
+            .store
+            .find_credential(&token_id(&token))
+            .await
+            .unwrap()
+            .unwrap();
+        (session.last_seen_ms, credential.last_seen_ms)
+    };
+    assert_eq!(seen().await, (NOW, Some(NOW)));
+    net.now.store(NOW + 2 * 60_000, Ordering::SeqCst);
+    let refused = [
+        ("no request token", cookie_post(&browser.cookie, None)),
+        (
+            "another origin",
+            with_header(
+                with_header(
+                    cookie_get("/v1/boards/main/events", &browser.cookie),
+                    "host",
+                    "localhost:7878",
+                ),
+                "origin",
+                "http://127.0.0.1:7878",
+            ),
+        ),
+    ];
+    for (what, req) in refused {
+        assert_eq!(
+            send(&net.app, req).await.status,
+            StatusCode::FORBIDDEN,
+            "{what}"
+        );
+        assert_eq!(seen().await, (NOW, Some(NOW)), "{what} left no trace");
+    }
+    // An accepted request stamps both.
+    assert_eq!(events_status(&net, &browser.cookie).await, StatusCode::OK);
+    let later = NOW + 2 * 60_000;
+    assert_eq!(seen().await, (later, Some(later)));
+}
+
+#[tokio::test]
 async fn sign_out_ends_the_session_on_the_server_and_clears_the_cookie() {
     let net = network().await;
     let token = member_token(&net.store, &BoardId::main(), "alice", Role::Member).await;

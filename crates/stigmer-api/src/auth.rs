@@ -38,7 +38,9 @@ use crate::error::ApiError;
 use crate::ipnet::IpNet;
 use crate::ratelimit::{Logged, Source};
 use crate::routes::{reader, AppState};
-use crate::session_auth::{check_cookie_request, session_caller, session_cookie, CookieSession};
+use crate::session_auth::{
+    check_cookie_request, record_use, session_caller, session_cookie, CookieSession,
+};
 
 /// The address of the connection a request came in on, inserted by the server as a request
 /// extension. Network mode requires it: rate limiting and the security log are keyed by source,
@@ -85,7 +87,7 @@ const DUMMY_HASH: [u8; 32] = [0x5a; 32];
 
 /// Middleware on the board routes: puts the caller's `Authenticated` (and, for a cookie, its
 /// `CookieSession`) in the request extensions, or answers 429 or 401 (network mode), 403 (a
-/// cookie write without its request token or from another origin) or 400 (a malformed
+/// cookie request from another origin, or a cookie write without its request token) or 400 (a malformed
 /// `X-Stigmer-As` in local mode).
 pub(crate) async fn authenticate<S: Store + IdentityStore, A: Authorize>(
     State(state): State<AppState<S, A>>,
@@ -107,6 +109,10 @@ pub(crate) async fn authenticate<S: Store + IdentityStore, A: Authorize>(
     if let Some(session) = session {
         if let Err(err) = check_cookie_request(request.method(), request.headers(), &session) {
             return err.into_response();
+        }
+        let now = (state.config.clock)();
+        if let Err(err) = record_use(&*state.store, &session, now).await {
+            return ApiError::from(err).into_response();
         }
         request.extensions_mut().insert(session);
     }

@@ -288,7 +288,7 @@ In network mode a browser can trade a token for a session once and then stay sig
 
 - `POST /v1/session` with `{"token": "stg1_..."}` signs in. It answers who you are and a request token, `csrf`, and sets `stigmer_session=stgs1_...; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=...`. A refused token is the same 401 as on any other route, and attempts count against `--auth-failures-per-minute`.
 - `GET /v1/session` returns the same answer for the cookie's session (with its `csrf`), or 401.
-- Every request other than GET and HEAD made with the cookie must send `X-Stigmer-Csrf: <csrf>`; without it, or from a page on another origin, the server answers 403.
+- Every request other than GET and HEAD made with the cookie must send `X-Stigmer-Csrf: <csrf>`, or the server answers 403. Any request made with the cookie from a page on another origin (its `Origin` header does not name the host it was sent to) is 403 too, reads included.
 - `DELETE /v1/session` (with the cookie and `X-Stigmer-Csrf`) signs out: the session ends on the server and the cookie is cleared.
 
 A session ends after `--session-idle-hours` without a request (default 8, 1 to 168) or `--session-max-days` after sign-in (default 7, 1 to 90), whichever comes first, and never outlives its token. Revoking the token, removing the member or archiving the board ends its sessions at the next request. A value outside the range exits 2 without starting. Expired and ended sessions are deleted about once an hour. Local mode has no sessions (409).

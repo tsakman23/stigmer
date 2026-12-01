@@ -204,7 +204,7 @@ async fn local_mode_has_no_sessions() {
 }
 
 #[tokio::test]
-async fn a_cookie_write_whose_origin_is_not_the_host_is_refused() {
+async fn a_cookie_request_whose_origin_is_not_the_host_is_refused() {
     let net = network().await;
     let token = member_token(&net.store, &BoardId::main(), "alice", Role::Member).await;
     let browser = sign_in(&net, &token).await;
@@ -227,17 +227,46 @@ async fn a_cookie_write_whose_origin_is_not_the_host_is_refused() {
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     let reply = send(&net.app, write("http://localhost:7878")).await;
     assert_eq!(reply.status, StatusCode::CREATED);
-    // Reads are not writes, and a bearer write is unchanged.
-    let read = with_header(
+    // Reads are checked too: a page on another origin cannot read with the cookie either.
+    let read = |origin: &str| {
         with_header(
-            cookie_get("/v1/boards/main/events", &browser.cookie),
+            with_header(
+                cookie_get("/v1/boards/main/events", &browser.cookie),
+                "host",
+                "localhost:7878",
+            ),
+            "origin",
+            origin,
+        )
+    };
+    let reply = send(&net.app, read("http://127.0.0.1:7878")).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(reply.json()["error"]["code"], "forbidden");
+    let head = with_header(
+        with_header(
+            with_cookie(
+                request(Method::HEAD, "/v1/boards/main/events", None, None),
+                &browser.cookie,
+            ),
             "host",
             "localhost:7878",
         ),
         "origin",
         "http://127.0.0.1:7878",
     );
-    assert_eq!(send(&net.app, read).await.status, StatusCode::OK);
+    assert_eq!(send(&net.app, head).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        send(&net.app, read("http://localhost:7878")).await.status,
+        StatusCode::OK
+    );
+    // No Origin header (a top-level navigation, a non-browser client) is fine.
+    let plain = with_header(
+        cookie_get("/v1/boards/main/events", &browser.cookie),
+        "host",
+        "localhost:7878",
+    );
+    assert_eq!(send(&net.app, plain).await.status, StatusCode::OK);
+    // A bearer write is unchanged.
     let bearer = with_header(
         with_header(
             request(

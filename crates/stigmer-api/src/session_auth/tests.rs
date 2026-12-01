@@ -31,6 +31,8 @@ fn cookie_session() -> CookieSession {
         id: SessionId::new("0123456789abcdef").unwrap(),
         csrf: csrf_token("the-secret"),
         expires_at_ms: NOW,
+        credential_id: stigmer_core::TokenId::new("fedcba9876543210").unwrap(),
+        last_seen_ms: NOW,
     }
 }
 
@@ -87,14 +89,26 @@ fn an_unknown_session_never_matches_even_the_dummy_hash() {
 }
 
 #[test]
-fn cookie_writes_need_the_request_token_and_a_matching_origin() {
+fn cookie_requests_need_a_matching_origin_and_writes_the_request_token() {
     let session = cookie_session();
     let token = session.csrf.clone();
     let check = |method: Method, pairs: &[(&'static str, &str)]| {
         check_cookie_request(&method, &headers(pairs), &session).is_ok()
     };
     assert!(check(Method::GET, &[]));
-    assert!(check(Method::HEAD, &[("origin", "http://evil.example")]));
+    assert!(check(
+        Method::HEAD,
+        &[("host", "a.example"), ("origin", "http://a.example")]
+    ));
+    for method in [Method::GET, Method::HEAD] {
+        assert!(
+            !check(
+                method.clone(),
+                &[("host", "a.example"), ("origin", "http://b.example")]
+            ),
+            "{method}"
+        );
+    }
     assert!(!check(Method::POST, &[]));
     assert!(!check(Method::DELETE, &[(CSRF_HEADER, "wrong")]));
     assert!(check(Method::POST, &[(CSRF_HEADER, &token)]));
