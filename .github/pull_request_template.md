@@ -20,3 +20,4 @@ One task per pull request; keep it small.
 - [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo deny check` pass
 - [ ] `scripts/ci/check-branch-name.sh <branch>` and `scripts/ci/check-commit-messages.sh main HEAD` pass
 - [ ] Docs and ADRs updated if behaviour or design changed
+- [ ] If a person can see the change (a viewer screen, layout, colours or text), screenshots are attached to this pull request
