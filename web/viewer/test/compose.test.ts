@@ -33,9 +33,16 @@ describe("limits", () => {
 describe("labels", () => {
   it("reads key=value, split on the first =", () => {
     expect(parseLabel("kind=bug", [])).toEqual({ label: { key: "kind", value: "bug" } });
-    expect(parseLabel(" a=b=c ", [])).toEqual({ label: { key: "a", value: "b=c" } });
+    expect(parseLabel("a=b=c", [])).toEqual({ label: { key: "a", value: "b=c" } });
     expect(parseLabel("k=" + "🙂".repeat(256), [])).toMatchObject({ label: { key: "k" } });
     expect(parseLabel("k".repeat(64) + "=v", [])).toMatchObject({ label: { value: "v" } });
+  });
+
+  it("trims the key and the value each on its own, and refuses an empty part", () => {
+    expect(parseLabel("k= v ", [])).toEqual({ label: { key: "k", value: "v" } });
+    expect(parseLabel(" kind = a b ", [])).toEqual({ label: { key: "kind", value: "a b" } });
+    expect(parseLabel("k=  ", [])).toEqual({ error: MESSAGES.labelValue });
+    expect(parseLabel("  =v", [])).toEqual({ error: MESSAGES.labelKey });
   });
 
   it("refuses what the server refuses, in plain words", () => {

@@ -65,10 +65,9 @@ function boardBody(store: SessionStore, state: SignInState, env: Env, title: HTM
   const view = panesView(boardState, {
     compose: {
       drafts,
-      send: (target, c, key) =>
-        target.kind === "reply"
-          ? api.reply(board, { thread: target.thread, text: c.text, labels: c.labels }, { key, as })
-          : api.post(board, { channel: c.channel, text: c.text, labels: c.labels }, { key, as }),
+      timers: env.timers,
+      send: (request, key, signal) =>
+        "thread" in request ? api.reply(board, request, { key, as, signal }) : api.post(board, request, { key, as, signal }),
     },
     narrow: env.narrow,
     // Refresh reloads the lists; a feed that is not live reconnects now.

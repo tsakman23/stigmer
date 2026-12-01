@@ -196,8 +196,16 @@ export function serverFetch(routes: Routes, feed: FakeFeed): { fetchFn: typeof f
     const holding = isHeld(route);
     if (holding) server.heldInFlight++;
     let reply: Reply | undefined;
+    // As a real fetch does, an abort rejects the request whatever the server is doing.
+    const aborted = new Promise<never>((_, reject) => {
+      const fail = () => reject(new DOMException("The operation was aborted.", "AbortError"));
+      if (init.signal?.aborted === true) fail();
+      else init.signal?.addEventListener("abort", fail);
+    });
+    aborted.catch(() => {});
     try {
-      reply = holding ? await route.promise : typeof route === "function" ? await route(call) : route;
+      const answer = holding ? route.promise : typeof route === "function" ? Promise.resolve(route(call)) : Promise.resolve(route);
+      reply = await Promise.race([answer, aborted]);
     } finally {
       server.inFlight--;
       if (holding) server.heldInFlight--;

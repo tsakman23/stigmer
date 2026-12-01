@@ -16,9 +16,10 @@
     display: flex;
   }
 
-  .composer {
-    max-height: 45%;
-    padding: 0.625rem 0.75rem;
+  .composer-fields,
+  .composer-foot {
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
   }
 
   .back {

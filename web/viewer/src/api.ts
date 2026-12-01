@@ -106,9 +106,9 @@ export type PostContent = { text: string; labels: Label[] };
  * How a post is sent. `key`: the idempotency key, the same for every retry of one request, so
  * a retry never posts twice. `as`: local mode only, the name the message is posted under
  * (`X-Stigmer-As`); in network mode the server takes the author from the session, and the
- * header is never sent.
+ * header is never sent. `signal`: aborts the request (the page's post timeout).
  */
-export type PostOptions = { key: string; as?: string | null };
+export type PostOptions = { key: string; as?: string | null; signal?: AbortSignal };
 
 type CallOptions = { body?: unknown; signal?: AbortSignal; headers?: Record<string, string> };
 
@@ -216,7 +216,7 @@ export class Api {
   async #send(board: string, body: Record<string, unknown>, options: PostOptions): Promise<Posted> {
     const headers: Record<string, string> = { "idempotency-key": options.key };
     if (options.as !== undefined && options.as !== null) headers["x-stigmer-as"] = options.as;
-    return this.#call("POST", `${boardPath(board)}/messages`, isPosted, { body, headers });
+    return this.#call("POST", `${boardPath(board)}/messages`, isPosted, options.signal === undefined ? { body, headers } : { body, headers, signal: options.signal });
   }
 
   /**

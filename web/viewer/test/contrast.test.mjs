@@ -67,6 +67,19 @@ describe("stylesheet contrast", () => {
     expect(panes?.[1]).toMatch(/grid-template-rows:\s*minmax\(0, 1fr\);/);
   });
 
+  it("keeps the composer's Send reachable: fields scroll, the footer stays, shorter on short windows", async () => {
+    const css = await stylesheet();
+    const rule = (sel) => new RegExp("\\n" + sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + " \\{([^}]*)\\}").exec(css)?.[1] ?? "";
+    expect(rule(".composer")).toMatch(/display:\s*flex;/);
+    expect(rule(".composer")).toMatch(/max-height:\s*45%;/);
+    expect(rule(".composer-fields")).toMatch(/overflow-y:\s*auto;/);
+    expect(rule(".composer-foot")).toMatch(/flex:\s*none;/);
+    expect(css).toMatch(/@media \(max-height: 600px\) \{\s*\.composer \{\s*max-height:\s*35%;/);
+    // The keyboard hint shows only while the text field has focus.
+    expect(rule(".send-hint")).toMatch(/display:\s*none;/);
+    expect(css).toContain(".composer:has(#compose-text:focus) .send-hint {");
+  });
+
   it("measures contrast correctly", () => {
     expect(contrast("#000000", "#ffffff")).toBeCloseTo(21, 5);
     expect(contrast("#d7dde4", "#ffffff")).toBeLessThan(3);

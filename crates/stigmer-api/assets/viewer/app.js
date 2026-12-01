@@ -238,7 +238,7 @@ var Api = class {
   async #send(board, body, options) {
     const headers = { "idempotency-key": options.key };
     if (options.as !== void 0 && options.as !== null) headers["x-stigmer-as"] = options.as;
-    return this.#call("POST", `${boardPath(board)}/messages`, isPosted, { body, headers });
+    return this.#call("POST", `${boardPath(board)}/messages`, isPosted, options.signal === void 0 ? { body, headers } : { body, headers, signal: options.signal });
   }
   /**
    * Board events after a position (ADR 0005): `after` a cursor, `fromNow` (after the head as
@@ -1209,8 +1209,9 @@ function displayText(raw) {
 }
 
 // src/compose.ts
+var POST_TIMEOUT_MS = 3e4;
 var targetKey = (t) => t.kind === "reply" ? `thread:${t.thread}` : "new";
-var emptyDraft = () => ({ text: "", labels: [], labelInput: "", channel: "", key: null, keyFor: null });
+var emptyDraft = () => ({ text: "", labels: [], labelInput: "", channel: "", key: null, keyFor: null, error: null });
 var Drafts = class {
   #drafts = /* @__PURE__ */ new Map();
   /** The draft for `target`, made empty the first time. */
@@ -1235,7 +1236,17 @@ var Drafts = class {
     return this.#drafts.size;
   }
 };
-var randomKey = () => globalThis.crypto.randomUUID();
+var lastResort = 0;
+function randomKey(source = globalThis) {
+  const crypto = source.crypto;
+  if (typeof crypto?.randomUUID === "function") return crypto.randomUUID();
+  if (typeof crypto?.getRandomValues === "function") {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  lastResort++;
+  return `k-${Date.now().toString(36)}-${lastResort.toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
 function requestOf(target, draft) {
   return JSON.stringify([targetKey(target), target.kind === "new" ? draft.channel : null, draft.text, draft.labels]);
 }
@@ -1264,11 +1275,10 @@ function channelProblem(raw) {
   return null;
 }
 function parseLabel(raw, labels) {
-  const text = raw.trim();
-  const at = text.indexOf("=");
+  const at = raw.indexOf("=");
   if (at < 0) return { error: MESSAGES.labelShape };
-  const key = text.slice(0, at);
-  const value = text.slice(at + 1);
+  const key = raw.slice(0, at).trim();
+  const value = raw.slice(at + 1).trim();
   if (key.includes("\0") || value.includes("\0")) return { error: MESSAGES.labelNul };
   if (key === "" && value === "") return { error: MESSAGES.labelShape };
   if (key.length > LIMITS.labelKeyChars || !SLUG.test(key)) return { error: MESSAGES.labelKey };
@@ -1679,11 +1689,13 @@ function labelChips(onAdd, onRemove) {
 // src/ui/composer.ts
 var levelOf = (n2) => n2 > LIMITS.textChars ? "over" : n2 >= COUNTER_FROM ? "near" : "under";
 function composerView(state, deps, hooks) {
-  const makeKey = deps.makeKey ?? randomKey;
+  const makeKey = deps.makeKey ?? (() => randomKey());
+  const timers = deps.timers ?? realTimers;
+  const timeoutMs = deps.timeoutMs ?? POST_TIMEOUT_MS;
   let mode = "reply";
   let threadId = state.snapshot.threadId;
   let archived = state.snapshot.archived;
-  let sending = null;
+  const sending = /* @__PURE__ */ new Set();
   let level = "under";
   let labelError = false;
   const text = h("textarea", { id: "compose-text", name: "compose-text", rows: "2", "aria-describedby": "compose-counter compose-send-hint" });
@@ -1710,21 +1722,28 @@ function composerView(state, deps, hooks) {
   const alert = h("p", { class: "error", role: "alert" });
   const said = h("p", { class: "visually-hidden", role: "status" });
   const send = button(MESSAGES.send, () => void submit());
-  const actions = h("div", { class: "actions" }, send, h("p", { id: "compose-send-hint", class: "hint" }, MESSAGES.sendHint));
+  const hint = h("p", { id: "compose-send-hint", class: "hint send-hint" }, MESSAGES.sendHint);
   const chips = labelChips(
     () => addLabel(),
     (i) => removeLabel(i)
   );
-  const root2 = h("section", { class: "composer", "aria-label": "Reply", "aria-busy": "false" });
+  const fields = h("div", { class: "composer-fields" });
+  const foot = h("div", { class: "composer-foot" });
+  const sendRow = h("div", { class: "composer-send" }, send, counter);
+  const root2 = h("section", { class: "composer", "aria-label": MESSAGES.replyRegion, "aria-busy": "false" });
   const newThread = button(MESSAGES.newThread, () => enterNewThread(), "plain");
   const target = () => mode === "new" ? { kind: "new" } : threadId === null ? null : { kind: "reply", thread: threadId };
-  const sameTarget = (a, b) => a !== null && b !== null && a.kind === b.kind && (a.kind === "new" || b.kind === "reply" && a.thread === b.thread);
+  const sameTarget = (a, b) => a !== null && b !== null && targetKey(a) === targetKey(b);
   const draft = () => {
     const t = target();
     return t === null ? null : deps.drafts.get(t);
   };
+  const busyHere = () => {
+    const t = target();
+    return t !== null && sending.has(targetKey(t));
+  };
   const applyLocks = () => {
-    const busy2 = sending !== null && sameTarget(sending, target());
+    const busy2 = busyHere();
     const closed = archived;
     text.readOnly = busy2;
     channel.readOnly = busy2;
@@ -1732,7 +1751,7 @@ function composerView(state, deps, hooks) {
     channel.disabled = closed;
     chips.lock(closed ? "closed" : busy2 ? "sending" : "open");
     cancel.disabled = busy2;
-    send.disabled = closed || sending !== null || level === "over";
+    send.disabled = closed || busy2 || level === "over";
     send.textContent = busy2 ? MESSAGES.sending : MESSAGES.send;
     newThread.disabled = closed;
     setAttr(root2, "aria-busy", busy2 ? "true" : "false");
@@ -1748,21 +1767,24 @@ function composerView(state, deps, hooks) {
   };
   const layout = () => {
     const d = draft();
+    labelError = false;
     if (d === null) {
-      root2.replaceChildren(...archived ? [alert] : []);
+      foot.replaceChildren(alert);
+      root2.replaceChildren(...archived ? [foot] : []);
       applyLocks();
       return;
     }
-    setAttr(root2, "aria-label", mode === "new" ? MESSAGES.newThread : "Reply");
+    setAttr(root2, "aria-label", mode === "new" ? MESSAGES.newThread : MESSAGES.replyRegion);
     textLabel.textContent = mode === "new" ? MESSAGES.firstMessageLabel : MESSAGES.replyLabel;
     text.value = d.text;
     channel.value = d.channel;
     chips.input.value = d.labelInput;
     chips.draw(d.labels);
-    if (!archived) alert.textContent = "";
+    alert.textContent = d.error ?? "";
     updateCounter(false);
-    const parts = mode === "new" ? [head, channelField] : [];
-    root2.replaceChildren(...parts, textLabel, text, counter, chips.root, alert, said, actions);
+    fields.replaceChildren(...mode === "new" ? [head, channelField] : [], textLabel, text, chips.root);
+    foot.replaceChildren(alert, sendRow, hint);
+    root2.replaceChildren(fields, foot, said);
     applyLocks();
   };
   const showError = (message, focus) => {
@@ -1772,7 +1794,7 @@ function composerView(state, deps, hooks) {
   };
   const addLabel = () => {
     const d = draft();
-    if (d === null || sending !== null || archived) return false;
+    if (d === null || busyHere() || archived) return false;
     const raw = chips.input.value;
     if (raw.trim() === "") return true;
     const parsed = parseLabel(raw, d.labels);
@@ -1784,14 +1806,14 @@ function composerView(state, deps, hooks) {
     if ("label" in parsed) d.labels = [...d.labels, parsed.label];
     d.labelInput = "";
     chips.input.value = "";
-    alert.textContent = "";
+    alert.textContent = d.error ?? "";
     chips.draw(d.labels);
     chips.input.focus();
     return true;
   };
   const removeLabel = (index) => {
     const d = draft();
-    if (d === null || sending !== null || archived) return;
+    if (d === null || busyHere() || archived) return;
     d.labels = d.labels.filter((_, i) => i !== index);
     chips.draw(d.labels, index);
   };
@@ -1812,30 +1834,45 @@ function composerView(state, deps, hooks) {
   async function submit() {
     const t = target();
     const d = draft();
-    if (t === null || d === null || sending !== null || archived) return;
+    if (t === null || d === null || archived || sending.has(targetKey(t))) return;
     if (chips.input.value.trim() !== "" && !addLabel()) return;
     const problem = t.kind === "new" ? channelProblem(d.channel) : null;
     if (problem !== null) return showError(problem, channel);
     const textIssue = textProblem(d.text);
     if (textIssue !== null) return showError(textIssue, text);
-    const key = keyForSend(t, d, makeKey);
-    sending = t;
-    alert.textContent = "";
-    said.textContent = "";
-    applyLocks();
+    const request = t.kind === "new" ? { channel: d.channel, text: d.text, labels: d.labels } : { thread: t.thread, text: d.text, labels: d.labels };
+    const abort = new AbortController();
+    let timedOut = false;
+    let timer = null;
+    const tk = targetKey(t);
+    let keyed = false;
     let posted;
     try {
-      posted = await deps.send(t, { channel: d.channel, text: d.text, labels: d.labels }, key);
+      const key = keyForSend(t, d, makeKey);
+      keyed = true;
+      sending.add(tk);
+      d.error = null;
+      alert.textContent = "";
+      said.textContent = "";
+      applyLocks();
+      timer = timers.setTimeout(() => {
+        timedOut = true;
+        abort.abort();
+      }, timeoutMs);
+      posted = await deps.send(request, key, abort.signal);
     } catch (err) {
-      sending = null;
+      const failure = !keyed ? { text: MESSAGES.postKeyFailed, archived: false } : timedOut ? { text: MESSAGES.postTimedOut, archived: false } : postFailure(err, t);
+      sending.delete(tk);
+      if (timer !== null) timers.clearTimeout(timer);
       if (keyRefused(err)) d.key = null;
-      const failure = postFailure(err, t);
       if (failure.archived) state.markArchived();
+      else d.error = failure.text;
       applyLocks();
       if (sameTarget(t, target())) showError(failure.text, null);
       return;
     }
-    sending = null;
+    sending.delete(tk);
+    timers.clearTimeout(timer);
     deps.drafts.drop(t);
     const here = sameTarget(t, target());
     if (t.kind === "new") {
@@ -1845,10 +1882,12 @@ function composerView(state, deps, hooks) {
       if (here) hooks.beforeReply();
       state.posted(posted.message);
     }
-    layout();
     if (here || t.kind === "new") {
+      layout();
       text.focus();
       said.textContent = MESSAGES.posted;
+    } else {
+      applyLocks();
     }
   }
   text.addEventListener("input", () => {
@@ -1873,7 +1912,7 @@ function composerView(state, deps, hooks) {
     if (d !== null) d.labelInput = chips.input.value;
     if (labelError && !archived) {
       labelError = false;
-      alert.textContent = "";
+      alert.textContent = d?.error ?? "";
     }
   });
   chips.input.addEventListener("keydown", (event) => {
@@ -2300,7 +2339,8 @@ function boardBody(store, state, env, title) {
   const view = panesView(boardState, {
     compose: {
       drafts,
-      send: (target, c, key) => target.kind === "reply" ? api.reply(board, { thread: target.thread, text: c.text, labels: c.labels }, { key, as }) : api.post(board, { channel: c.channel, text: c.text, labels: c.labels }, { key, as })
+      timers: env.timers,
+      send: (request, key, signal) => "thread" in request ? api.reply(board, request, { key, as, signal }) : api.post(board, request, { key, as, signal })
     },
     narrow: env.narrow,
     // Refresh reloads the lists; a feed that is not live reconnects now.

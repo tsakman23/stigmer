@@ -14,10 +14,16 @@
 // request.
 
 import { ApiError, BoardArchived, Forbidden, InvalidInput, Network, NotFound, RateLimited, TooLarge, Unauthorized } from "./api";
-import type { Label } from "./api";
+import type { Label, PostContent } from "./api";
 import { KEY_CHARS, LIMITS, SLUG, charCount } from "./limits";
 import { MESSAGES } from "./messages";
 import { displayText } from "./text";
+
+/** How long a post may go unanswered before the page gives up on it (ms). */
+export const POST_TIMEOUT_MS = 30_000;
+
+/** What one post sends: a reply in a thread, or the first message of a new thread in a channel. */
+export type PostRequest = PostContent & ({ thread: string } | { channel: string });
 
 /** Where a post goes: a reply in a thread, or a new thread (its channel is in the draft). */
 export type Target = { kind: "reply"; thread: string } | { kind: "new" };
@@ -34,9 +40,11 @@ export type Draft = {
   /** The key of the last attempt, and the request it was made for. */
   key: string | null;
   keyFor: string | null;
+  /** Why the last send failed, shown whenever this target is open again; null after a new send. */
+  error: string | null;
 };
 
-const emptyDraft = (): Draft => ({ text: "", labels: [], labelInput: "", channel: "", key: null, keyFor: null });
+const emptyDraft = (): Draft => ({ text: "", labels: [], labelInput: "", channel: "", key: null, keyFor: null, error: null });
 
 /** The drafts of one open board, by target, in memory only. */
 export class Drafts {
@@ -70,7 +78,25 @@ export class Drafts {
 
 /** Makes a key: [A-Za-z0-9._:-], at most 128 characters (a UUID is 36). */
 export type KeyMaker = () => string;
-export const randomKey: KeyMaker = () => globalThis.crypto.randomUUID();
+
+let lastResort = 0;
+
+/**
+ * A fresh idempotency key. crypto.randomUUID exists only in a secure context (HTTPS or
+ * loopback) and in newer browsers; crypto.getRandomValues exists on any origin, and gives 32
+ * lowercase hex characters. With no crypto at all, a counter, the time and Math.random still
+ * make a key unique enough for one person's retries (the server scopes keys per author).
+ */
+export function randomKey(source: { crypto?: Partial<Crypto> | undefined } = globalThis): string {
+  const crypto = source.crypto;
+  if (typeof crypto?.randomUUID === "function") return crypto.randomUUID();
+  if (typeof crypto?.getRandomValues === "function") {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  lastResort++;
+  return `k-${Date.now().toString(36)}-${lastResort.toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
 
 /** The request a key stands for: the target and exactly what is sent. */
 function requestOf(target: Target, draft: Draft): string {
@@ -111,15 +137,15 @@ export function channelProblem(raw: string): string | null {
 }
 
 /**
- * Reads `raw` ("key=value", split on the first =) as a label to add to `labels`: the label, a
+ * Reads `raw` ("key=value", split on the first =, each side trimmed) as a label to add to `labels`: the label, a
  * duplicate of one already there (ignored), or why it is refused, with the server's rules.
  */
 export function parseLabel(raw: string, labels: readonly Label[]): { label: Label } | { duplicate: true } | { error: string } {
-  const text = raw.trim();
-  const at = text.indexOf("=");
+  const at = raw.indexOf("=");
   if (at < 0) return { error: MESSAGES.labelShape };
-  const key = text.slice(0, at);
-  const value = text.slice(at + 1);
+  // The key and the value are trimmed each on its own: " kind = bug " is kind=bug.
+  const key = raw.slice(0, at).trim();
+  const value = raw.slice(at + 1).trim();
   if (key.includes("\0") || value.includes("\0")) return { error: MESSAGES.labelNul };
   if (key === "" && value === "") return { error: MESSAGES.labelShape };
   if (key.length > LIMITS.labelKeyChars || !SLUG.test(key)) return { error: MESSAGES.labelKey };
