@@ -1,6 +1,26 @@
-// Timers that run only when a test moves the clock: no real time passes in any test.
+// Timers that run only when a test moves the clock (no real time passes in any test), and a media
+// query whose answer the test sets.
 
-import type { Timers } from "../src/live";
+import type { MediaWatch, Timers } from "../src/env";
+
+/** A media query the test answers: set() changes the answer and tells the listeners. */
+export class FakeMedia implements MediaWatch {
+  readonly #fns = new Set<() => void>();
+  constructor(private answer: boolean) {}
+  matches = (): boolean => this.answer;
+  subscribe = (fn: () => void): (() => void) => {
+    this.#fns.add(fn);
+    return () => this.#fns.delete(fn);
+  };
+  /** How many listeners are attached. */
+  get listeners(): number {
+    return this.#fns.size;
+  }
+  set(answer: boolean): void {
+    this.answer = answer;
+    for (const fn of [...this.#fns]) fn();
+  }
+}
 
 type Entry = { at: number; ms: number; fn: () => void };
 

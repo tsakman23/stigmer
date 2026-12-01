@@ -19,21 +19,11 @@
 // again. After stop() no request is pending and no handler is called again.
 
 import { InvalidCursor, RateLimited, Unauthorized, type Api, type ViewerEvent } from "./api";
+import { LIVE_TUNING, realTimers, type Env, type LiveTuning, type Timers, type Visibility } from "./env";
+
+export type { Timers, Visibility } from "./env";
 
 export type LiveStatus = "live" | "reconnecting" | "limited";
-
-/** Timers, injectable so tests need no real time. */
-export type Timers = {
-  setTimeout(fn: () => void, ms: number): unknown;
-  clearTimeout(id: unknown): void;
-};
-
-/** Whether the page is hidden, and a way to hear when that changes. */
-export type Visibility = {
-  hidden(): boolean;
-  /** Calls `fn` on every change; returns a function that stops it. */
-  subscribe(fn: () => void): () => void;
-};
 
 export type LiveHandlers = {
   /** New events, in log order. They carry no message text. */
@@ -43,29 +33,15 @@ export type LiveHandlers = {
   onResync(): void;
 };
 
-export type LiveOptions = {
-  /** Seconds one wait request may be held by the server (default 25). */
-  chunkSeconds?: number;
-  /** Delay before the first retry, doubling up to the maximum (default 1 s to 30 s). */
-  backoff?: { minMs: number; maxMs: number };
-  timers?: Timers;
-  visibility?: Visibility;
-};
-
-export const CHUNK_SECONDS = 25;
-export const BACKOFF = { minMs: 1_000, maxMs: 30_000 } as const;
-
-const realTimers: Timers = {
-  setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
-  clearTimeout: (id) => globalThis.clearTimeout(id as ReturnType<typeof globalThis.setTimeout>),
-};
+/** The parts of the page's environment a feed uses; each defaults to the browser's (or none). */
+export type LiveEnv = Partial<Pick<Env, "timers" | "visibility" | "live">>;
 
 /** Where the next request starts. */
 type Start = { kind: "now" } | { kind: "beginning" } | { kind: "after"; cursor: string };
 
 export class Live {
   readonly #chunkSeconds: number;
-  readonly #backoff: { minMs: number; maxMs: number };
+  readonly #backoff: LiveTuning["backoff"];
   readonly #timers: Timers;
   readonly #visibility: Visibility | null;
   #start: Start = { kind: "now" };
@@ -85,12 +61,13 @@ export class Live {
     readonly api: Api,
     readonly board: string,
     readonly handlers: LiveHandlers,
-    options: LiveOptions = {},
+    env: LiveEnv = {},
   ) {
-    this.#chunkSeconds = options.chunkSeconds ?? CHUNK_SECONDS;
-    this.#backoff = options.backoff ?? BACKOFF;
-    this.#timers = options.timers ?? realTimers;
-    this.#visibility = options.visibility ?? null;
+    const tuning = env.live ?? LIVE_TUNING;
+    this.#chunkSeconds = tuning.chunkSeconds;
+    this.#backoff = tuning.backoff;
+    this.#timers = env.timers ?? realTimers;
+    this.#visibility = env.visibility ?? null;
     this.#delayMs = this.#backoff.minMs;
   }
 

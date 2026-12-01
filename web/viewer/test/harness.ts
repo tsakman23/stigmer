@@ -8,7 +8,7 @@ import { SessionStore } from "../src/session";
 import { mount } from "../src/ui/app";
 import { AT, mid } from "./board-fixtures";
 import { FakeElement, fakeDocument, type FakeDocument } from "./fake-dom";
-import { FakeTimers } from "./timers";
+import { FakeMedia, FakeTimers } from "./timers";
 
 export type Call = { method: string; url: string; headers: Record<string, string>; body: string | null; init: RequestInit };
 export type Reply = { status: number; body?: unknown } | "unreachable";
@@ -175,10 +175,6 @@ export class FakeFeed {
  * A fetch answering by route (`"METHOD url"`), with any board's events answered by `feed`. It
  * records every call and keeps the count settle() waits on.
  */
-/**
- * A fetch answering by route (`"METHOD url"`), with any board's events answered by `feed`. It
- * records every call and keeps the count settle() waits on.
- */
 export function serverFetch(routes: Routes, feed: FakeFeed): { fetchFn: typeof fetch; calls: Call[] } {
   const calls: Call[] = [];
   server.calls = calls;
@@ -263,13 +259,12 @@ export function harness(routes: Routes, saved: Record<string, string> = {}, opti
   const copy = vi.fn(async (text: string) => void copied.push(text));
   const root = doc.createElement("div");
   const store = new SessionStore(new Api("", fetchFn));
-  const narrow = options.narrow ?? false;
+  const media = new FakeMedia(options.narrow ?? false);
   const page = mount(root as unknown as HTMLElement, store, {
     copy,
     events: doc as unknown as Document,
     announceDelayMs: 0,
-    narrow: () => narrow,
-    timers,
+    env: { timers, narrow: media },
   });
 
   return {
@@ -289,6 +284,8 @@ export function harness(routes: Routes, saved: Record<string, string> = {}, opti
     feed,
     /** The page's timers (backoff, coalescing): advance() moves them. */
     timers,
+    /** The narrow-window query: set(true) makes the window narrow. */
+    media,
     page,
     /** Loads the page and lets it settle. */
     async load() {

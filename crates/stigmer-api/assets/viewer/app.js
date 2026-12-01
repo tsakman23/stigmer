@@ -503,6 +503,43 @@ function h(tag, props = null, ...children) {
   return el;
 }
 
+// src/env.ts
+var NARROW_QUERY = "(max-width: 820px)";
+var LIVE_TUNING = { chunkSeconds: 25, backoff: { minMs: 1e3, maxMs: 3e4 } };
+var realTimers = {
+  setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+  clearTimeout: (id) => globalThis.clearTimeout(id)
+};
+function visibilityOf(doc) {
+  return {
+    hidden: () => doc.visibilityState === "hidden",
+    subscribe(fn) {
+      doc.addEventListener("visibilitychange", fn);
+      return () => doc.removeEventListener("visibilitychange", fn);
+    }
+  };
+}
+function mediaWatch(query2) {
+  const list = globalThis.matchMedia?.(query2);
+  if (list === void 0) return { matches: () => false, subscribe: () => () => {
+  } };
+  return {
+    matches: () => list.matches,
+    subscribe(fn) {
+      list.addEventListener("change", fn);
+      return () => list.removeEventListener("change", fn);
+    }
+  };
+}
+function browserEnv(doc, over = {}) {
+  return {
+    timers: over.timers ?? realTimers,
+    visibility: over.visibility !== void 0 ? over.visibility : doc === void 0 ? null : visibilityOf(doc),
+    narrow: over.narrow ?? mediaWatch(NARROW_QUERY),
+    live: over.live ?? LIVE_TUNING
+  };
+}
+
 // src/ui/parts.ts
 function brand() {
   return h("span", { class: "brand" }, h("span", { class: "brand-mark", "aria-hidden": "true" }), "stigmer");
@@ -707,6 +744,7 @@ function begin(previous, keep) {
 function failed(now, error) {
   return now?.state === "ready" ? { state: "ready", value: now.value, refreshing: false, refreshError: error } : { state: "failed", error };
 }
+var nothingPending = () => ({ channels: false, threads: false, thread: false });
 var ready = (value) => ({ state: "ready", value, refreshing: false });
 var isUnder = (channel, path) => channel === path || channel.startsWith(`${path}/`);
 function mergeThreads(listed, page) {
@@ -754,7 +792,7 @@ var BoardState = class {
   #seen = /* @__PURE__ */ new Map();
   /** Whether the selected channel's threads or the conversation are in view. */
   #viewing = true;
-  #pending = { channels: false, threads: false, thread: false };
+  #pending = nothingPending();
   #flush = null;
   #disposed = false;
   get snapshot() {
@@ -912,7 +950,7 @@ var BoardState = class {
     this.#flush = null;
     if (this.#disposed) return;
     const p = this.#pending;
-    this.#pending = { channels: false, threads: false, thread: false };
+    this.#pending = nothingPending();
     if (p.channels) void this.loadChannels("quiet");
     if (p.threads) void this.#reloadThreads();
     if (p.thread) void this.loadThread("quiet");
@@ -948,21 +986,16 @@ var BoardState = class {
 };
 
 // src/live.ts
-var CHUNK_SECONDS = 25;
-var BACKOFF = { minMs: 1e3, maxMs: 3e4 };
-var realTimers = {
-  setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
-  clearTimeout: (id) => globalThis.clearTimeout(id)
-};
 var Live = class {
-  constructor(api, board, handlers, options = {}) {
+  constructor(api, board, handlers, env = {}) {
     this.api = api;
     this.board = board;
     this.handlers = handlers;
-    this.#chunkSeconds = options.chunkSeconds ?? CHUNK_SECONDS;
-    this.#backoff = options.backoff ?? BACKOFF;
-    this.#timers = options.timers ?? realTimers;
-    this.#visibility = options.visibility ?? null;
+    const tuning = env.live ?? LIVE_TUNING;
+    this.#chunkSeconds = tuning.chunkSeconds;
+    this.#backoff = tuning.backoff;
+    this.#timers = env.timers ?? realTimers;
+    this.#visibility = env.visibility ?? null;
     this.#delayMs = this.#backoff.minMs;
   }
   api;
@@ -1341,9 +1374,6 @@ function threadList(threads, channel, openId, onOpen) {
 }
 
 // src/ui/panes.ts
-function narrowWindow() {
-  return globalThis.matchMedia?.("(max-width: 820px)").matches ?? false;
-}
 function makePane({ tag, label, before = [], after = [] }) {
   const name = label.toLowerCase();
   const heading2 = h("h2", { id: `${name}-title`, tabindex: "-1" }, label);
@@ -1399,8 +1429,8 @@ function backButton(label, onClick) {
   return el;
 }
 var note = (text) => h("p", { class: "empty" }, text);
-function panesView(state, options = {}) {
-  const narrow = options.narrow ?? narrowWindow;
+function panesView(state, options) {
+  const narrow = () => options.narrow.matches();
   let view = "channels";
   let conversation = null;
   const refresh = button(
@@ -1551,15 +1581,12 @@ function boardOf(state) {
   if (state.mode === "local") return "main";
   return state.me?.scope === "board" ? state.me.board ?? null : null;
 }
-function boardBody(store, state, options, title) {
+function boardBody(store, state, env, title) {
   const board = boardOf(state);
   if (board === null) return { root: h("p", { class: "placeholder" }, MESSAGES.boardsLater), status: null, dispose: () => {
   } };
-  const timers = options.timers;
-  const boardState = new BoardState(store.api, board, { me: state.me?.principal ?? null, ...timers ? { timers } : {} });
-  let live = null;
-  const indicator = liveIndicator(() => live?.retry(), title);
-  live = new Live(
+  const boardState = new BoardState(store.api, board, { me: state.me?.principal ?? null, timers: env.timers });
+  const live = new Live(
     store.api,
     board,
     {
@@ -1567,35 +1594,31 @@ function boardBody(store, state, options, title) {
       onStatus: (status) => indicator.set(status),
       onResync: () => void boardState.refresh()
     },
-    {
-      ...options.live,
-      ...timers ? { timers } : {},
-      ...options.visibility ? { visibility: options.visibility } : {}
-    }
+    env
   );
+  const indicator = liveIndicator(() => live.retry(), title);
   const unsubscribe = boardState.subscribe((s) => {
-    if (s.channels.state === "ready") live?.start();
+    if (s.channels.state === "ready") live.start();
   });
-  const panesOptions = {
-    ...options.narrow ? { narrow: options.narrow } : {},
+  const view = panesView(boardState, {
+    narrow: env.narrow,
     // Refresh reloads the lists; a feed that is not live reconnects now.
     onRefresh: () => {
-      if (live !== null && live.status !== "live") live.retry();
+      if (live.status !== "live") live.retry();
     }
-  };
-  const view = panesView(boardState, panesOptions);
+  });
   void boardState.loadChannels();
   return {
     root: view,
     status: indicator.root,
     dispose: () => {
-      live?.stop();
+      live.stop();
       unsubscribe();
       boardState.dispose();
     }
   };
 }
-function shellScreen(store, state, options = {}) {
+function shellScreen(store, state, env) {
   const error = alertLine();
   const title = heading(scopeText(state), { class: "scope" });
   const me = state.me;
@@ -1613,7 +1636,7 @@ function shellScreen(store, state, options = {}) {
     }),
     "plain"
   );
-  const body = boardBody(store, state, options, title);
+  const body = boardBody(store, state, env, title);
   const bar = h("header", { class: "topbar" }, brand(), title);
   if (body.status !== null) bar.append(body.status);
   bar.append(h("span", { class: "spacer" }), who, leave);
@@ -1663,16 +1686,12 @@ function signInScreen(store, notice, onJoin) {
 }
 
 // src/ui/app.ts
-function visibilityOf(events) {
-  return {
-    hidden: () => events.visibilityState === "hidden",
-    subscribe(fn) {
-      events.addEventListener("visibilitychange", fn);
-      return () => events.removeEventListener("visibilitychange", fn);
-    }
-  };
+function sameSignIn(a, b) {
+  const x = a.me;
+  const y = b.me;
+  if (a.mode !== b.mode || x === void 0 !== (y === void 0)) return false;
+  return x === void 0 || y === void 0 || x.principal === y.principal && x.kind === y.kind && x.role === y.role && x.scope === y.scope && x.board === y.board;
 }
-var sameSignIn = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 var ANNOUNCE_DELAY_MS = 100;
 function browserClipboard(text) {
   const clipboard = globalThis.navigator?.clipboard;
@@ -1682,6 +1701,7 @@ function centred(screen) {
   return { ...screen, root: h("main", { class: "centre" }, screen.root) };
 }
 function mount(root2, store, host) {
+  const env = browserEnv(host.events, host.env);
   let current = null;
   let shown = null;
   const show = (screen) => {
@@ -1728,14 +1748,7 @@ function mount(root2, store, host) {
         return;
       case "signed-in":
         if (shown !== null && sameSignIn(shown, phase.state)) return;
-        show(
-          shellScreen(store, phase.state, {
-            ...host.narrow ? { narrow: host.narrow } : {},
-            ...host.timers ? { timers: host.timers } : {},
-            ...host.live ? { live: host.live } : {},
-            ...host.events ? { visibility: visibilityOf(host.events) } : {}
-          })
-        );
+        show(shellScreen(store, phase.state, env));
         shown = phase.state;
         return;
     }

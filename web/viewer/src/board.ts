@@ -25,7 +25,7 @@
 // of the channels under it.
 
 import type { Api, ChannelSummary, Thread, ThreadSummary, ViewerEvent } from "./api";
-import type { Timers } from "./live";
+import type { Timers } from "./env";
 
 /** How many threads one page asks for. */
 export const THREAD_PAGE = 50;
@@ -79,6 +79,9 @@ function failed<T>(now: Loadable<T> | null, error: unknown): Loadable<T> {
   return now?.state === "ready" ? { state: "ready", value: now.value, refreshing: false, refreshError: error } : { state: "failed", error };
 }
 
+/** What live events have asked to reload: nothing yet. */
+const nothingPending = () => ({ channels: false, threads: false, thread: false });
+
 const ready = <T>(value: T): Loadable<T> => ({ state: "ready", value, refreshing: false });
 
 /** True when `channel` is `path` or a channel below it. */
@@ -128,7 +131,7 @@ export class BoardState {
   readonly #seen = new Map<string, number>();
   /** Whether the selected channel's threads or the conversation are in view. */
   #viewing = true;
-  #pending = { channels: false, threads: false, thread: false };
+  #pending = nothingPending();
   #flush: unknown = null;
   #disposed = false;
 
@@ -200,7 +203,7 @@ export class BoardState {
   }
 
   /** Loads the first page of the selected channel's threads (`keep`: showing the old ones meanwhile). */
-  async loadThreads(keep: boolean = false): Promise<void> {
+  async loadThreads(keep: Keep = false): Promise<void> {
     const channel = this.#s.channel;
     if (channel === null) return;
     const gen = ++this.#threadsGen;
@@ -311,7 +314,7 @@ export class BoardState {
     this.#flush = null;
     if (this.#disposed) return;
     const p = this.#pending;
-    this.#pending = { channels: false, threads: false, thread: false };
+    this.#pending = nothingPending();
     if (p.channels) void this.loadChannels("quiet");
     if (p.threads) void this.#reloadThreads();
     if (p.thread) void this.loadThread("quiet");

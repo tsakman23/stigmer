@@ -2,7 +2,7 @@
 // URL, the history or the title.
 
 import { h } from "../dom";
-import type { LiveOptions, Timers, Visibility } from "../live";
+import { browserEnv, type Env } from "../env";
 import type { Phase, SessionStore, SignInState } from "../session";
 import { joinScreen, tokenScreen, type Clipboard } from "./join";
 import { nameScreen } from "./name";
@@ -21,27 +21,24 @@ export type Host = {
   events?: Pick<Document, "addEventListener" | "removeEventListener" | "visibilityState">;
   /** How long after a screen appears its message is announced (ms); tests use 0. */
   announceDelayMs?: number;
-  /** Whether the window is narrow (one pane at a time); the browser's media query by default. */
-  narrow?: () => boolean;
-  /** Timers for live updates and their coalescing; the browser's by default. Tests use fake ones. */
-  timers?: Timers;
-  /** Overrides for the live updates (chunk length, backoff). */
-  live?: Pick<LiveOptions, "chunkSeconds" | "backoff">;
+  /**
+   * Timers, the page's visibility, the narrow-window query and the live-update tuning; each part
+   * not given is the browser's (visibility from `events`). Tests give fake ones.
+   */
+  env?: Partial<Env>;
 };
 
-/** The page's visibility as live updates need it, from `events`. */
-function visibilityOf(events: NonNullable<Host["events"]>): Visibility {
-  return {
-    hidden: () => events.visibilityState === "hidden",
-    subscribe(fn) {
-      events.addEventListener("visibilitychange", fn);
-      return () => events.removeEventListener("visibilitychange", fn);
-    },
-  };
-}
-
 /** True when two signed-in states show the same thing, so the screen need not be rebuilt. */
-const sameSignIn = (a: SignInState, b: SignInState): boolean => JSON.stringify(a) === JSON.stringify(b);
+function sameSignIn(a: SignInState, b: SignInState): boolean {
+  const x = a.me;
+  const y = b.me;
+  if (a.mode !== b.mode || (x === undefined) !== (y === undefined)) return false;
+  return (
+    x === undefined ||
+    y === undefined ||
+    (x.principal === y.principal && x.kind === y.kind && x.role === y.role && x.scope === y.scope && x.board === y.board)
+  );
+}
 
 /** Long enough for screen readers to see the empty alert line before its text arrives. */
 const ANNOUNCE_DELAY_MS = 100;
@@ -61,6 +58,7 @@ function centred(screen: Screen): Screen {
  * current screen started (the page calls it when it is unloaded).
  */
 export function mount(root: HTMLElement, store: SessionStore, host: Host): { dispose(): void } {
+  const env = browserEnv(host.events, host.env);
   let current: Screen | null = null;
   /** The signed-in state the shell on the page shows, if it is the shell. */
   let shown: SignInState | null = null;
@@ -112,14 +110,7 @@ export function mount(root: HTMLElement, store: SessionStore, host: Host): { dis
         // A session check that finds the same session keeps the board as it is (and its live
         // updates and unread counts); only a change of who or what is signed in rebuilds it.
         if (shown !== null && sameSignIn(shown, phase.state)) return;
-        show(
-          shellScreen(store, phase.state, {
-            ...(host.narrow ? { narrow: host.narrow } : {}),
-            ...(host.timers ? { timers: host.timers } : {}),
-            ...(host.live ? { live: host.live } : {}),
-            ...(host.events ? { visibility: visibilityOf(host.events) } : {}),
-          }),
-        );
+        show(shellScreen(store, phase.state, env));
         shown = phase.state;
         return;
     }

@@ -11,6 +11,7 @@
 
 import type { ThreadSummary } from "../api";
 import type { BoardSnapshot, BoardState, Loadable } from "../board";
+import type { MediaWatch } from "../env";
 import { h, setAttr } from "../dom";
 import { MESSAGES } from "../messages";
 import { displayText } from "../text";
@@ -24,16 +25,11 @@ import { threadList } from "./threads";
 export type View = "channels" | "threads" | "conversation";
 
 export type PanesOptions = {
-  /** True when the window is narrow enough to show one pane at a time. */
-  narrow?: () => boolean;
+  /** Whether the window is narrow enough to show one pane at a time. */
+  narrow: MediaWatch;
   /** Called after Refresh asks the board to reload, so live updates can reconnect too. */
   onRefresh?: () => void;
 };
-
-/** The browser's answer to the same width rule the stylesheet uses. */
-export function narrowWindow(): boolean {
-  return globalThis.matchMedia?.("(max-width: 820px)").matches ?? false;
-}
 
 type Pane = {
   root: HTMLElement;
@@ -129,8 +125,8 @@ function backButton(label: string, onClick: () => void): HTMLButtonElement {
 
 const note = (text: string): HTMLElement => h("p", { class: "empty" }, text);
 
-export function panesView(state: BoardState, options: PanesOptions = {}): HTMLElement {
-  const narrow = options.narrow ?? narrowWindow;
+export function panesView(state: BoardState, options: PanesOptions): HTMLElement {
+  const narrow = (): boolean => options.narrow.matches();
   let view: View = "channels";
   let conversation: { id: string; view: ConversationView } | null = null;
 
