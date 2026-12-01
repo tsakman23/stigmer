@@ -1,5 +1,7 @@
 // Every sentence the viewer shows a person, in one place, so the same situation always reads
-// the same way. Plain, specific, sentence case; never a credential or a server's own words.
+// the same way. Plain, specific, sentence case; never a credential. One message quotes the
+// server: postRefused carries its plain-language explanation of a refused post (which can quote
+// what the person typed), always passed through displayText and shown as a text node.
 
 import { MAX_NAME_CHARS } from "./local-name";
 import { LIMITS } from "./limits";
@@ -13,7 +15,8 @@ export const MESSAGES = {
   notUnderstood: "The server's answer was not understood.",
   serverAnswered: (status: number): string => `The server answered ${status}.`,
 
-  tokenRefused: "That token is not valid, has expired or was revoked.",
+  // Every refusal reads the same, so nothing is revealed about which reason applied.
+  tokenRefused: "That token is not valid, has expired or was revoked. (Archiving a board revokes its tokens.)",
   tokenEmpty: "Paste your token first.",
   signInFailed: "Sign-in did not work. Try again.",
   signOutFailed: "Sign-out did not work. Try again.",
@@ -65,6 +68,10 @@ export const MESSAGES = {
   labelsLabel: "Labels",
   labelsHint: "Press Enter to add. Labels are fixed once posted.",
   sendHint: "Ctrl+Enter or Cmd+Enter sends; Enter starts a new line.",
+  replyRegion: "Reply",
+  add: "Add",
+  labelsToPost: "Labels to post",
+  removeLabel: (label: string): string => `Remove label ${label}`,
   send: "Send",
   sending: "Sending...",
   cancel: "Cancel",
@@ -94,6 +101,8 @@ export const MESSAGES = {
   postThreadNotFound: "This thread was not found.",
   postTooLarge: `The message is too large. A message holds at most ${n(LIMITS.textChars)} characters and ${LIMITS.labels} labels.`,
   postKeyReused: "The message changed while an earlier try was still unanswered. Send it again.",
+  postTimedOut: "The server did not answer in time. Your message may or may not have been saved: try again (it will not be posted twice).",
+  postKeyFailed: "The page could not prepare this message for sending. Reload the page and try again.",
   postNotUnderstood: "The server's answer was not understood. Check the conversation before you send again.",
   postRefused: (detail: string): string => `The server refused the message: ${detail}`,
 

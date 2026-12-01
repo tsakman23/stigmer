@@ -32,8 +32,8 @@ export function labelChips(onAdd: () => void, onRemove: (index: number) => void)
     placeholder: "key=value",
     "aria-describedby": "compose-label-hint",
   }) as HTMLInputElement;
-  const add = button("Add", onAdd, "plain");
-  const list = h("ul", { class: "chips", "aria-label": "Labels to post" });
+  const add = button(MESSAGES.add, onAdd, "plain");
+  const list = h("ul", { class: "chips", "aria-label": MESSAGES.labelsToPost });
   let removers: HTMLButtonElement[] = [];
   let locked: "open" | "sending" | "closed" = "open";
   const root = h(
@@ -64,7 +64,7 @@ export function labelChips(onAdd: () => void, onRemove: (index: number) => void)
             "button",
             { type: "button", class: "chip-remove" },
             h("span", { "aria-hidden": "true" }, "×"),
-            h("span", { class: "visually-hidden" }, `Remove label ${text}`),
+            h("span", { class: "visually-hidden" }, MESSAGES.removeLabel(text)),
           ) as HTMLButtonElement;
           remove.addEventListener("click", () => onRemove(i));
           remove.addEventListener("keydown", (event) => {

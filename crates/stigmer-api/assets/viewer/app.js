@@ -282,39 +282,6 @@ var Api = class {
   }
 };
 
-// src/local-name.ts
-var LOCAL_NAME_KEY = "stigmer.localName";
-var MAX_NAME_CHARS = 64;
-var NAME = /^[a-z0-9._-]+$/;
-function isValidName(name) {
-  return name.length >= 1 && name.length <= MAX_NAME_CHARS && NAME.test(name);
-}
-function defaultStorage() {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
-function loadLocalName(storage = defaultStorage()) {
-  if (storage === null) return null;
-  let saved;
-  try {
-    saved = storage.getItem(LOCAL_NAME_KEY);
-  } catch {
-    return null;
-  }
-  return saved !== null && isValidName(saved) ? saved : null;
-}
-function saveLocalName(name, storage = defaultStorage()) {
-  if (!isValidName(name)) throw new Error("not a valid name");
-  if (storage === null) return;
-  try {
-    storage.setItem(LOCAL_NAME_KEY, name);
-  } catch {
-  }
-}
-
 // src/limits.ts
 var LIMITS = {
   /** Message text, in Unicode scalar values (code points), not UTF-16 units or bytes. */
@@ -342,6 +309,38 @@ function charCount(s) {
   return count2;
 }
 
+// src/local-name.ts
+var LOCAL_NAME_KEY = "stigmer.localName";
+var MAX_NAME_CHARS = 64;
+function isValidName(name) {
+  return name.length >= 1 && name.length <= MAX_NAME_CHARS && SLUG.test(name);
+}
+function defaultStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+function loadLocalName(storage = defaultStorage()) {
+  if (storage === null) return null;
+  let saved;
+  try {
+    saved = storage.getItem(LOCAL_NAME_KEY);
+  } catch {
+    return null;
+  }
+  return saved !== null && isValidName(saved) ? saved : null;
+}
+function saveLocalName(name, storage = defaultStorage()) {
+  if (!isValidName(name)) throw new Error("not a valid name");
+  if (storage === null) return;
+  try {
+    storage.setItem(LOCAL_NAME_KEY, name);
+  } catch {
+  }
+}
+
 // src/messages.ts
 var n = (x) => x.toLocaleString("en-US");
 var MESSAGES = {
@@ -350,7 +349,8 @@ var MESSAGES = {
   sessionEnded: "Your session ended. Sign in again.",
   notUnderstood: "The server's answer was not understood.",
   serverAnswered: (status) => `The server answered ${status}.`,
-  tokenRefused: "That token is not valid, has expired or was revoked.",
+  // Every refusal reads the same, so nothing is revealed about which reason applied.
+  tokenRefused: "That token is not valid, has expired or was revoked. (Archiving a board revokes its tokens.)",
   tokenEmpty: "Paste your token first.",
   signInFailed: "Sign-in did not work. Try again.",
   signOutFailed: "Sign-out did not work. Try again.",
@@ -397,6 +397,10 @@ var MESSAGES = {
   labelsLabel: "Labels",
   labelsHint: "Press Enter to add. Labels are fixed once posted.",
   sendHint: "Ctrl+Enter or Cmd+Enter sends; Enter starts a new line.",
+  replyRegion: "Reply",
+  add: "Add",
+  labelsToPost: "Labels to post",
+  removeLabel: (label) => `Remove label ${label}`,
   send: "Send",
   sending: "Sending...",
   cancel: "Cancel",
@@ -423,6 +427,8 @@ var MESSAGES = {
   postThreadNotFound: "This thread was not found.",
   postTooLarge: `The message is too large. A message holds at most ${n(LIMITS.textChars)} characters and ${LIMITS.labels} labels.`,
   postKeyReused: "The message changed while an earlier try was still unanswered. Send it again.",
+  postTimedOut: "The server did not answer in time. Your message may or may not have been saved: try again (it will not be posted twice).",
+  postKeyFailed: "The page could not prepare this message for sending. Reload the page and try again.",
   postNotUnderstood: "The server's answer was not understood. Check the conversation before you send again.",
   postRefused: (detail) => `The server refused the message: ${detail}`,
   limitedHint: "The server is holding as many live connections as it allows. The board still works: Refresh shows new messages, and Retry tries live updates again."
@@ -1608,8 +1614,8 @@ function labelChips(onAdd, onRemove) {
     placeholder: "key=value",
     "aria-describedby": "compose-label-hint"
   });
-  const add = button("Add", onAdd, "plain");
-  const list = h("ul", { class: "chips", "aria-label": "Labels to post" });
+  const add = button(MESSAGES.add, onAdd, "plain");
+  const list = h("ul", { class: "chips", "aria-label": MESSAGES.labelsToPost });
   let removers = [];
   let locked = "open";
   const root2 = h(
@@ -1638,7 +1644,7 @@ function labelChips(onAdd, onRemove) {
             "button",
             { type: "button", class: "chip-remove" },
             h("span", { "aria-hidden": "true" }, "×"),
-            h("span", { class: "visually-hidden" }, `Remove label ${text}`)
+            h("span", { class: "visually-hidden" }, MESSAGES.removeLabel(text))
           );
           remove.addEventListener("click", () => onRemove(i));
           remove.addEventListener("keydown", (event) => {

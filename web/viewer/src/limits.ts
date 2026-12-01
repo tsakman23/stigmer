@@ -17,7 +17,10 @@ export const LIMITS = {
 /** The counter shows from this many characters (90% of the limit). */
 export const COUNTER_FROM = (LIMITS.textChars * 9) / 10;
 
-/** The characters [a-z0-9._-] of keys and channel segments. */
+/**
+ * One or more of [a-z0-9._-]: the server's is_slug_char rule (crates/stigmer-core/src/ids.rs),
+ * for names, label keys and channel segments.
+ */
 export const SLUG = /^[a-z0-9._-]+$/;
 
 /** The characters of an idempotency key: [A-Za-z0-9._:-]. */
