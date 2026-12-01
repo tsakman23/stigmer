@@ -3,22 +3,27 @@
 
 import { vi } from "vitest";
 
-import { Api } from "../src/api";
+import { Api, type ViewerEvent } from "../src/api";
 import { SessionStore } from "../src/session";
 import { mount } from "../src/ui/app";
+import { AT, mid } from "./board-fixtures";
 import { FakeElement, fakeDocument, type FakeDocument } from "./fake-dom";
 
 export type Call = { method: string; url: string; headers: Record<string, string>; body: string | null; init: RequestInit };
 export type Reply = { status: number; body?: unknown } | "unreachable";
 /** A reply the test sends by hand, to hold a request open; settle() does not wait for it. */
-export type Held = { held: true; promise: Promise<Reply>; release(reply: Reply): void };
+export type Held = { held: true; promise: Promise<Reply>; release(reply: Reply): void; reject(err: unknown): void };
 export type Routes = Record<string, Reply | Held | ((call: Call) => Reply | Promise<Reply>)>;
 
 /** A route that answers only when the test calls release(reply). */
 export function held(): Held {
   let release!: (reply: Reply) => void;
-  const promise = new Promise<Reply>((resolve) => (release = resolve));
-  return { held: true, promise, release };
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<Reply>((resolve, fail) => {
+    release = resolve;
+    reject = fail;
+  });
+  return { held: true, promise, release, reject };
 }
 
 const isHeld = (route: unknown): route is Held => typeof route === "object" && route !== null && "held" in route;
@@ -44,6 +49,170 @@ export function fakeStorage(initial: Record<string, string> = {}) {
       return data.size;
     },
   };
+}
+
+/** A request the fake event feed received. */
+export type FeedRequest = { after: string | null; fromNow: boolean; timeoutS: number; aborted: boolean; answered: boolean };
+
+const FEED_URL = /^GET \/v1\/boards\/[^/?]+\/events(\?|$)/;
+
+/**
+ * The server's event feed in memory, with ADR 0005's rules: `from_now` starts after the head
+ * (no cursor on an empty board), `after` resumes from a cursor (a malformed one, or one past the
+ * head, is `invalid_cursor`), a read with `timeout_s` 0 answers at once, and a wait is held
+ * until push() adds an event, expire() times it out, or the page aborts it. `faults` answer the
+ * next requests instead, in order.
+ */
+export class FakeFeed {
+  readonly log: ViewerEvent[] = [];
+  readonly requests: FeedRequest[] = [];
+  readonly faults: Reply[] = [];
+  #waiting: { request: FeedRequest; from: number; release(reply: Reply): void }[] = [];
+
+  /** The cursor of position `seq`, or null for the start of an empty board. */
+  static cursor(seq: number): string | null {
+    return seq === 0 ? null : `ev_${seq}`;
+  }
+
+  /** Appends events (seq and cursor filled in) and answers the waits they wake. */
+  push(...events: Partial<ViewerEvent>[]): ViewerEvent[] {
+    const added = events.map((over) => {
+      const seq = this.log.length + 1;
+      const e: ViewerEvent = {
+        kind: "message.replied",
+        actor: "agent-a",
+        message_id: mid(1000 + seq),
+        thread_id: mid(1),
+        channel: "research/tls",
+        at_ms: AT,
+        hash: "0".repeat(64),
+        ...over,
+        seq,
+        cursor: `ev_${seq}`,
+      };
+      this.log.push(e);
+      return e;
+    });
+    for (const w of this.#take(() => true)) w.release(this.#read(w.from, w.request));
+    return added;
+  }
+
+  /** Times out every held wait, as the server does at the end of a chunk. */
+  expire(): void {
+    for (const w of this.#take(() => true)) {
+      w.request.answered = true;
+      w.release({ status: 200, body: { events: [], cursor: FakeFeed.cursor(w.from), timed_out: true } });
+    }
+  }
+
+  /** Answers every held wait with `reply` (an error, a refusal, "unreachable"). */
+  fail(reply: Reply): void {
+    for (const w of this.#take(() => true)) {
+      w.request.answered = true;
+      w.release(reply);
+    }
+  }
+
+  /** The waits being held now. */
+  get open(): FeedRequest[] {
+    return this.#waiting.map((w) => w.request);
+  }
+
+  #take(pick: (w: { request: FeedRequest }) => boolean) {
+    const taken = this.#waiting.filter(pick);
+    this.#waiting = this.#waiting.filter((w) => !taken.includes(w));
+    return taken;
+  }
+
+  #read(from: number, request: FeedRequest): Reply {
+    request.answered = true;
+    const events = this.log.slice(from, from + 100);
+    const cursor = events.at(-1)?.cursor ?? FakeFeed.cursor(from);
+    return { status: 200, body: { events, cursor, timed_out: false } };
+  }
+
+  answer(call: Call, signal: AbortSignal | null | undefined): Reply | Held {
+    const q = new URL(call.url, "http://x").searchParams;
+    const request: FeedRequest = {
+      after: q.get("after"),
+      fromNow: q.get("from_now") === "true",
+      timeoutS: Number(q.get("timeout_s") ?? "0"),
+      aborted: false,
+      answered: false,
+    };
+    this.requests.push(request);
+    const fault = this.faults.shift();
+    if (fault !== undefined) {
+      request.answered = true;
+      return fault;
+    }
+    let from = 0;
+    if (request.fromNow) from = this.log.length;
+    else if (request.after !== null) {
+      const m = /^ev_(\d+)$/.exec(request.after);
+      const n = m === null ? NaN : Number(m[1]);
+      if (!(n >= 1 && n <= this.log.length)) {
+        request.answered = true;
+        return { status: 400, body: { error: { code: "invalid_cursor", message: "x" } } };
+      }
+      from = n;
+    }
+    if (request.timeoutS === 0 || this.log.length > from) return this.#read(from, request);
+    const wait = held();
+    const entry = { request, from, release: wait.release };
+    this.#waiting.push(entry);
+    signal?.addEventListener("abort", () => {
+      request.aborted = true;
+      this.#take((w) => w === entry);
+      wait.reject(new DOMException("The operation was aborted.", "AbortError"));
+    });
+    return wait;
+  }
+}
+
+/**
+ * A fetch answering by route (`"METHOD url"`), with any board's events answered by `feed`. It
+ * records every call and keeps the count settle() waits on.
+ */
+/**
+ * A fetch answering by route (`"METHOD url"`), with any board's events answered by `feed`. It
+ * records every call and keeps the count settle() waits on.
+ */
+export function serverFetch(routes: Routes, feed: FakeFeed): { fetchFn: typeof fetch; calls: Call[] } {
+  const calls: Call[] = [];
+  server.calls = calls;
+  server.inFlight = 0;
+  server.heldInFlight = 0;
+  const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const headers = { ...(init.headers as Record<string, string>) };
+    const call: Call = {
+      method: init.method ?? "GET",
+      url: String(input),
+      headers,
+      body: typeof init.body === "string" ? init.body : null,
+      init,
+    };
+    calls.push(call);
+    const key = `${call.method} ${call.url}`;
+    const route = routes[key] ?? (FEED_URL.test(key) ? feed.answer(call, init.signal) : undefined);
+    server.inFlight++;
+    const holding = isHeld(route);
+    if (holding) server.heldInFlight++;
+    let reply: Reply | undefined;
+    try {
+      reply = holding ? await route.promise : typeof route === "function" ? await route(call) : route;
+    } finally {
+      server.inFlight--;
+      if (holding) server.heldInFlight--;
+    }
+    if (reply === undefined) return new Response("{}", { status: 404 });
+    if (reply === "unreachable") throw new TypeError("Failed to fetch");
+    return new Response(reply.body === undefined ? null : JSON.stringify(reply.body), {
+      status: reply.status,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+  return { fetchFn, calls };
 }
 
 export type Harness = ReturnType<typeof harness>;
@@ -86,38 +255,8 @@ export function harness(routes: Routes, saved: Record<string, string> = {}, opti
   for (const method of ["log", "info", "warn", "error", "debug", "trace"] as const) {
     vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void consoleCalls.push(args));
   }
-  const calls: Call[] = [];
-  server.calls = calls;
-  server.inFlight = 0;
-  server.heldInFlight = 0;
-  const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
-    const headers = { ...(init.headers as Record<string, string>) };
-    const call: Call = {
-      method: init.method ?? "GET",
-      url: String(input),
-      headers,
-      body: typeof init.body === "string" ? init.body : null,
-      init,
-    };
-    calls.push(call);
-    const route = routes[`${call.method} ${call.url}`];
-    server.inFlight++;
-    const holding = isHeld(route);
-    if (holding) server.heldInFlight++;
-    let reply: Reply | undefined;
-    try {
-      reply = holding ? await route.promise : typeof route === "function" ? await route(call) : route;
-    } finally {
-      server.inFlight--;
-      if (holding) server.heldInFlight--;
-    }
-    if (reply === undefined) return new Response("{}", { status: 404 });
-    if (reply === "unreachable") throw new TypeError("Failed to fetch");
-    return new Response(reply.body === undefined ? null : JSON.stringify(reply.body), {
-      status: reply.status,
-      headers: { "content-type": "application/json" },
-    });
-  }) as typeof fetch;
+  const feed = new FakeFeed();
+  const { fetchFn, calls } = serverFetch(routes, feed);
   const copied: string[] = [];
   const copy = vi.fn(async (text: string) => void copied.push(text));
   const root = doc.createElement("div");
@@ -138,6 +277,8 @@ export function harness(routes: Routes, saved: Record<string, string> = {}, opti
     consoleCalls,
     copy,
     copied,
+    /** The board's event feed: push() posts, expire() ends a wait chunk, faults fail requests. */
+    feed,
     /** Loads the page and lets it settle. */
     async load() {
       await store.load();

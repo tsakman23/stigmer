@@ -1,5 +1,5 @@
-// The viewer's client for the server's web API: whoami, browser sessions (ADR 0018), join and the
-// board reads (channel list, threads, a thread).
+// The viewer's client for the server's web API: whoami, browser sessions (ADR 0018), join, the
+// board reads (channel list, threads, a thread) and the board's event feed (ADR 0005).
 //
 // The page never holds a credential after sign-in: the server keeps the session in an HttpOnly
 // cookie the browser sends by itself (`credentials: "same-origin"`), and the page only keeps the
@@ -26,6 +26,8 @@ import type {
   Thread as SdkThread,
   ThreadSummary as SdkThreadSummary,
   WhoAmI as SdkWhoAmI,
+  Event as SdkEvent,
+  EventsResponse as SdkEventsResponse,
 } from "../../../sdk/typescript/src/types";
 
 /** `GET /v1/whoami`, as the SDK types it. */
@@ -37,6 +39,11 @@ export type Message = SdkMessage;
 export type Thread = SdkThread;
 export type ThreadSummary = SdkThreadSummary;
 export type ChannelSummary = SdkChannelSummary;
+
+/** One entry of the board's event log, as the SDK types it. It names a message but carries no text. */
+export type ViewerEvent = SdkEvent;
+/** An events read: the events, where to resume (null only on an empty board) and whether it timed out. */
+export type EventsResponse = SdkEventsResponse;
 
 /** The server's mode, as whoami names it. */
 export type Mode = NonNullable<WhoAmI["mode"]>;
@@ -80,6 +87,7 @@ export type ErrorKind =
   | "rate_limited"
   | "conflict"
   | "bad_request"
+  | "invalid_cursor"
   | "network"
   | "bad_response";
 
@@ -122,6 +130,12 @@ export class Conflict extends ApiError {
 export class BadRequest extends ApiError {
   constructor(status: number) {
     super("bad_request", status);
+  }
+}
+/** A 400 whose code is `invalid_cursor`: the cursor is malformed or past the board's head (ADR 0005). */
+export class InvalidCursor extends ApiError {
+  constructor() {
+    super("invalid_cursor", 400);
   }
 }
 export class Network extends ApiError {
@@ -218,6 +232,37 @@ function isThreadSummary(v: unknown): v is ThreadSummary {
 
 function isChannelSummary(v: unknown): v is ChannelSummary {
   return isObject(v) && typeof v.path === "string" && typeof v.thread_count === "number" && typeof v.last_seq === "number";
+}
+
+function isEvent(v: unknown): v is ViewerEvent {
+  return (
+    isObject(v) &&
+    typeof v.seq === "number" &&
+    typeof v.cursor === "string" &&
+    typeof v.kind === "string" &&
+    typeof v.actor === "string" &&
+    typeof v.message_id === "string" &&
+    typeof v.thread_id === "string" &&
+    typeof v.channel === "string" &&
+    typeof v.at_ms === "number"
+  );
+}
+
+const isEventsBody = (v: unknown): v is EventsResponse =>
+  isObject(v) &&
+  Array.isArray(v.events) &&
+  v.events.every(isEvent) &&
+  (v.cursor === null || typeof v.cursor === "string") &&
+  typeof v.timed_out === "boolean";
+
+/** The error code of an error body, if it has one. */
+async function errorCode(response: Response): Promise<string | null> {
+  try {
+    const body: unknown = await response.json();
+    return isObject(body) && isObject(body.error) && typeof body.error.code === "string" ? body.error.code : null;
+  } catch {
+    return null;
+  }
 }
 
 const isChannelsBody = (v: unknown): v is { threads: ThreadSummary[] } =>
@@ -322,15 +367,31 @@ export class Api {
     return this.#call("GET", `${boardPath(board)}/threads/${encodeURIComponent(id)}`, undefined, isThread);
   }
 
+  /**
+   * Board events after a position (ADR 0005): `after` a cursor, `fromNow` (after the head as
+   * the server reads it when the request arrives), or neither (from the beginning). With
+   * `timeoutS` above zero the server holds the request until an event lands or the time is up;
+   * such a request takes one of the server's wait slots, and a 429 means they are all taken.
+   */
+  async events(
+    board: string,
+    options: { after?: string; fromNow?: boolean; timeoutS: number; signal?: AbortSignal },
+  ): Promise<EventsResponse> {
+    const params = { after: options.after, from_now: options.fromNow === true ? "true" : undefined, timeout_s: options.timeoutS };
+    return this.#call("GET", `${boardPath(board)}/events${query(params)}`, undefined, isEventsBody, options.signal);
+  }
+
   async #call<T>(
     method: Method,
     path: string,
     body: unknown,
     check: ((v: unknown) => v is T) | null,
+    signal?: AbortSignal,
   ): Promise<T> {
     const headers: Record<string, string> = { accept: "application/json" };
     if (method !== "GET" && this.#csrf !== null) headers["x-stigmer-csrf"] = this.#csrf;
     const init: RequestInit = { method, headers, credentials: "same-origin", redirect: "error", cache: "no-store" };
+    if (signal !== undefined) init.signal = signal;
     if (body !== undefined) {
       headers["content-type"] = "application/json";
       init.body = JSON.stringify(body);
@@ -345,6 +406,7 @@ export class Api {
       this.#csrf = null;
       this.onSessionEnded?.();
     }
+    if (response.status === 400 && (await errorCode(response)) === "invalid_cursor") throw new InvalidCursor();
     if (!response.ok) throw errorFor(response.status);
     if (check === null) return undefined as T;
     let parsed: unknown;

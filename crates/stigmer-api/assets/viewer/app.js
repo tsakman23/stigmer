@@ -43,6 +43,11 @@ var BadRequest = class extends ApiError {
     super("bad_request", status);
   }
 };
+var InvalidCursor = class extends ApiError {
+  constructor() {
+    super("invalid_cursor", 400);
+  }
+};
 var Network = class extends ApiError {
   constructor() {
     super("network", 0);
@@ -86,6 +91,18 @@ function isThreadSummary(v) {
 }
 function isChannelSummary(v) {
   return isObject(v) && typeof v.path === "string" && typeof v.thread_count === "number" && typeof v.last_seq === "number";
+}
+function isEvent(v) {
+  return isObject(v) && typeof v.seq === "number" && typeof v.cursor === "string" && typeof v.kind === "string" && typeof v.actor === "string" && typeof v.message_id === "string" && typeof v.thread_id === "string" && typeof v.channel === "string" && typeof v.at_ms === "number";
+}
+var isEventsBody = (v) => isObject(v) && Array.isArray(v.events) && v.events.every(isEvent) && (v.cursor === null || typeof v.cursor === "string") && typeof v.timed_out === "boolean";
+async function errorCode(response) {
+  try {
+    const body = await response.json();
+    return isObject(body) && isObject(body.error) && typeof body.error.code === "string" ? body.error.code : null;
+  } catch {
+    return null;
+  }
 }
 var isChannelsBody = (v) => isObject(v) && Array.isArray(v.threads) && v.threads.every(isThreadSummary);
 var isChannelListBody = (v) => isObject(v) && Array.isArray(v.channels) && v.channels.every(isChannelSummary);
@@ -160,10 +177,21 @@ var Api = class {
   async thread(board, id) {
     return this.#call("GET", `${boardPath(board)}/threads/${encodeURIComponent(id)}`, void 0, isThread);
   }
-  async #call(method, path, body, check) {
+  /**
+   * Board events after a position (ADR 0005): `after` a cursor, `fromNow` (after the head as
+   * the server reads it when the request arrives), or neither (from the beginning). With
+   * `timeoutS` above zero the server holds the request until an event lands or the time is up;
+   * such a request takes one of the server's wait slots, and a 429 means they are all taken.
+   */
+  async events(board, options) {
+    const params = { after: options.after, from_now: options.fromNow === true ? "true" : void 0, timeout_s: options.timeoutS };
+    return this.#call("GET", `${boardPath(board)}/events${query(params)}`, void 0, isEventsBody, options.signal);
+  }
+  async #call(method, path, body, check, signal) {
     const headers = { accept: "application/json" };
     if (method !== "GET" && this.#csrf !== null) headers["x-stigmer-csrf"] = this.#csrf;
     const init = { method, headers, credentials: "same-origin", redirect: "error", cache: "no-store" };
+    if (signal !== void 0) init.signal = signal;
     if (body !== void 0) {
       headers["content-type"] = "application/json";
       init.body = JSON.stringify(body);
@@ -178,6 +206,7 @@ var Api = class {
       this.#csrf = null;
       this.onSessionEnded?.();
     }
+    if (response.status === 400 && await errorCode(response) === "invalid_cursor") throw new InvalidCursor();
     if (!response.ok) throw errorFor(response.status);
     if (check === null) return void 0;
     let parsed;
