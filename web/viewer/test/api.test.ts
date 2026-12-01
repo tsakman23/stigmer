@@ -69,6 +69,23 @@ describe("Api", () => {
     expect(headers(s.seen[4]!)["x-stigmer-csrf"]).toBeUndefined();
   });
 
+  it("forgets the request token only when sign-out succeeds", async () => {
+    let answer = (): Response => {
+      throw new TypeError("Failed to fetch");
+    };
+    const s = server((url, init) => (init.method === "POST" ? json(200, SESSION_ALICE) : answer()));
+    const api = new Api("", s.fetchFn);
+    await api.startSession(TOKEN);
+    await expect(api.endSession()).rejects.toBeInstanceOf(Network);
+    answer = () => json(500, {});
+    await expect(api.endSession()).rejects.toMatchObject({ kind: "bad_response", status: 500 });
+    answer = () => new Response(null, { status: 204 });
+    await api.endSession();
+    await expect(api.endSession()).resolves.toBeUndefined();
+    const sent = s.seen.slice(1).map((c) => isSecret(headers(c)["x-stigmer-csrf"], CSRF));
+    expect(sent).toEqual([true, true, true, false]);
+  });
+
   it("puts no credential in an error", async () => {
     for (const status of [400, 401, 403, 409, 429, 500]) {
       const s = server(() => json(status, { error: { code: "x", message: TOKEN } }));

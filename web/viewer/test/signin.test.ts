@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MESSAGES } from "../src/messages";
-import { CSRF, SESSION_ALICE, TOKEN, WHOAMI_ALICE, harness, leaks, settle } from "./harness";
+import { CSRF, INVITE, JOINED, SESSION_ALICE, TOKEN, WHOAMI_ALICE, harness, leaks, settle } from "./harness";
 import { isSecret } from "./fixtures";
 
 afterEach(() => {
@@ -181,6 +181,21 @@ describe("after sign-in", () => {
     await h.click("Sign out");
     expect(h.store.phase.kind).toBe("signed-in");
     expect(h.root.alerts()).toEqual(["Could not reach the server."]);
+  });
+
+  it("keeps the request token when sign-out fails, so a retry still sends it", async () => {
+    const h = await signedIn();
+    h.routes["DELETE /v1/session"] = "unreachable";
+    await h.click("Sign out");
+    expect(h.store.phase.kind).toBe("signed-in");
+    h.routes["POST /v1/join"] = { status: 201, body: JOINED };
+    await h.store.api.join(INVITE, "zed");
+    h.routes["DELETE /v1/session"] = { status: 204 };
+    await h.click("Sign out");
+    const writes = h.calls.filter((c) => c.method === "DELETE" || c.url === "/v1/join");
+    expect(writes.map((c) => `${c.method} ${c.url}`)).toEqual(["DELETE /v1/session", "POST /v1/join", "DELETE /v1/session"]);
+    expect(writes.every((c) => isSecret(c.headers["x-stigmer-csrf"], CSRF))).toBe(true);
+    expect(h.store.phase).toEqual({ kind: "signed-out", notice: null });
   });
 
   it("uses the fresh request token from a session check for later writes", async () => {

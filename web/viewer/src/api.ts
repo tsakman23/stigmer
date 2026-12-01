@@ -213,13 +213,14 @@ export class Api {
     return info;
   }
 
-  /** Ends the current session on the server; the server clears the cookie. */
+  /**
+   * Ends the current session on the server; the server clears the cookie. The request token is
+   * forgotten only once the server has ended the session: after a failure that leaves it open (no
+   * answer, a 5xx) it is kept, so a retry and any other write still send it.
+   */
   async endSession(): Promise<void> {
-    try {
-      await this.#call("DELETE", "/v1/session", undefined, null);
-    } finally {
-      this.#csrf = null;
-    }
+    await this.#call("DELETE", "/v1/session", undefined, null);
+    this.#csrf = null;
   }
 
   /** Redeems an invite for a new member called `name` and a token, returned once. */
