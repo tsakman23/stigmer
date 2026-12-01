@@ -1585,6 +1585,7 @@ dependencies = [
  "http-body-util",
  "serde",
  "serde_json",
+ "sha2",
  "stigmer-core",
  "stigmer-store",
  "stigmer-store-sqlite",

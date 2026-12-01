@@ -16,6 +16,7 @@ mod read_routes;
 mod routes;
 mod session_auth;
 mod session_routes;
+mod viewer;
 mod wait;
 
 pub use auth::PeerAddr;
