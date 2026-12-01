@@ -248,6 +248,12 @@ input[readonly] {
   outline-offset: 2px;
 }
 
+/* Headings take focus only from script, to move a screen reader to the new screen; they are not
+   controls, so they get no ring. */
+h1[tabindex="-1"]:focus {
+  outline: none;
+}
+
 input:focus-visible {
   outline-offset: 0;
   border-color: var(--accent);
