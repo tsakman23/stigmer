@@ -139,7 +139,7 @@
 **Files:** `web/viewer/src/{api.ts,session.ts,dom.ts,ui/signin.ts,ui/join.ts,ui/shell.ts}`, tests under `web/viewer/test/`, rebuilt assets.
 
 **Interfaces:**
-- whoami gains an additive mode field (local|network) in the API and SDK types; the page uses it instead of inferring.
+- Done in V2a, a small separate PR before the rest of V2: whoami gained an additive mode field (local|network) in the API, the CLI's `--json` and the SDK types, and the page uses it instead of inferring (the inference stays only as a fallback for older servers).
 - `dom.ts`: `h(tag: string, props?: Record<string, string | boolean | ((e: Event) => void)>, ...children: (Node | string)[]): HTMLElement`: strings become text nodes only; there is no function that takes HTML; attributes are set with `setAttribute` and event handlers by property; `href`/`src` values are not accepted.
 - `api.ts`: `class Api { constructor(base: string = '') }` with `whoami`, `startSession(token)`, `session()`, `endSession()`, `join(invite, name)` and typed errors `Unauthorized | Forbidden | NotFound | RateLimited | Network`; writes send `X-Stigmer-Csrf` from the last `session()` body; it reuses the SDK's types and error mapping where they run in a browser (if the SDK pulls Node-only code, split a browser-safe module that both import, in this task).
 - `session.ts`: `interface SignInState { mode: 'local' | 'network'; me?: { principal: string; kind?: string; role: string; scope: 'board' | 'instance' }; csrf?: string }` and a store with `load()`, `signIn(token)`, `signOut()`, `setLocalName(name)` (local name kept in `localStorage`, the only thing the page stores). Any 401 from any call sends the app back to sign-in.
