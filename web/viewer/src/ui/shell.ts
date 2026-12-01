@@ -63,11 +63,16 @@ function boardBody(store: SessionStore, state: SignInState, env: Env, title: HTM
       if (live.status !== "live") live.retry();
     },
   });
-  void boardState.loadChannels();
+  // ADR 0005: read the feed's position first, then the board; the wait starts from that position.
+  let gone = false;
+  void live.pin().then(() => {
+    if (!gone) void boardState.loadChannels();
+  });
   return {
     root: view,
     status: indicator.root,
     dispose: () => {
+      gone = true;
       live.stop();
       unsubscribe();
       boardState.dispose();

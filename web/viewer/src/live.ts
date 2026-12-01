@@ -1,8 +1,10 @@
 // Live updates: one long wait per open board on the event feed, following ADR 0005 (ADR 0021).
 //
-// Every (re)connection starts with a read that does not wait: the first one asks `from_now`
-// (the only request that may), later ones resume after the last cursor, so events that landed
-// while the page was not waiting are caught up and nothing is skipped. A successful answer means
+// ADR 0005's order: pin() reads the board's position (`from_now`, not waiting) before the page
+// reads its lists, then every request resumes after that cursor, so nothing posted between the
+// reads and the first wait is missed. Every (re)connection starts with a read that does not
+// wait, from the last cursor (or `from_now` when there is none yet), so events that landed while
+// the page was not waiting are caught up and nothing is skipped. A successful answer means
 // the server is reachable: the status is "live". Then the page waits, one chunk at a time (25 s
 // by default, short enough for browsers and proxies), always resuming from the last cursor.
 // When `from_now` returns no cursor the board was empty, and the next request starts from the
@@ -52,6 +54,7 @@ export class Live {
   #status: LiveStatus | null = null;
   #delayMs: number;
   #request: AbortController | null = null;
+  #pinRequest: AbortController | null = null;
   #timer: unknown = null;
   #unsubscribe: (() => void) | null = null;
   /** Bumped whenever what is in flight is abandoned; an answer for an older run is dropped. */
@@ -74,6 +77,31 @@ export class Live {
   /** The last status reported, or null before the first answer. */
   get status(): LiveStatus | null {
     return this.#status;
+  }
+
+  /**
+   * Reads the board's position once, without waiting, and makes every later request resume after
+   * it: ADR 0005's order is to read the position, then the board, then wait, so the page pins
+   * before it reads its lists and nothing posted in between is missed. A read that does not wait
+   * holds no wait slot, so this runs on a hidden page too. On an empty board the feed starts from
+   * the beginning. After a failure the start is unchanged, and the loop's first read asks again.
+   */
+  async pin(): Promise<void> {
+    await this.#pin(this.#run);
+  }
+
+  async #pin(run: number): Promise<void> {
+    if (this.#stopped) return;
+    const request = new AbortController();
+    this.#pinRequest = request;
+    try {
+      const answer = await this.api.events(this.board, { fromNow: true, timeoutS: 0, signal: request.signal });
+      if (run === this.#run && !this.#stopped) this.#start = answer.cursor === null ? { kind: "beginning" } : { kind: "after", cursor: answer.cursor };
+    } catch {
+      // Unchanged: the loop's first read starts from now instead (a 401 has ended the session).
+    } finally {
+      if (this.#pinRequest === request) this.#pinRequest = null;
+    }
   }
 
   /** Starts following the board. Calling it again, or after stop(), does nothing. */
@@ -105,6 +133,8 @@ export class Live {
     this.#run++;
     this.#request?.abort();
     this.#request = null;
+    this.#pinRequest?.abort();
+    this.#pinRequest = null;
     if (this.#timer !== null) this.#timers.clearTimeout(this.#timer);
     this.#timer = null;
   }
@@ -149,7 +179,7 @@ export class Live {
           signal: request.signal,
         });
       } catch (err) {
-        if (run === this.#run) this.#failed(err);
+        if (run === this.#run) void this.#failed(err, run);
         return;
       }
       if (run !== this.#run) return;
@@ -164,7 +194,7 @@ export class Live {
     }
   }
 
-  #failed(err: unknown): void {
+  async #failed(err: unknown, run: number): Promise<void> {
     this.#request = null;
     // The session ended: Api has told the whole page once; there is nothing to retry.
     if (err instanceof Unauthorized) return;
@@ -173,9 +203,12 @@ export class Live {
       return;
     }
     if (err instanceof InvalidCursor) {
+      // Pin a new position first, then reload the board, then resume from the new position.
       this.#start = { kind: "now" };
+      await this.#pin(run);
+      if (run !== this.#run) return;
       this.handlers.onResync();
-      if (this.#running) this.#connect();
+      if (this.#running && run === this.#run) this.#connect();
       return;
     }
     this.#setStatus("reconnecting");

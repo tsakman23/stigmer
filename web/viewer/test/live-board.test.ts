@@ -10,7 +10,7 @@ import { MESSAGES } from "../src/messages";
 import { CHANNELS, THREAD, boardRoutes, channelListUrl, message, mid, ok, threadUrl, threadsUrl } from "./board-fixtures";
 import type { FakeElement } from "./fake-dom";
 import { WHOAMI_LOCAL } from "./fixtures";
-import { harness, type Harness, type Routes } from "./harness";
+import { harness, held, type Harness, type Routes } from "./harness";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -69,13 +69,46 @@ async function openThread(h: Harness): Promise<void> {
 }
 
 describe("live updates in the board", () => {
-  it("start once the channel list has loaded: from_now, then one wait after its cursor", async () => {
+  it("pin the feed's start before reading the board, then wait once the channel list has loaded", async () => {
     const h = await open();
     const events = urls(h).filter((u) => u.includes("/events"));
-    expect(events).toEqual(["GET /v1/boards/main/events?from_now=true&timeout_s=0", "GET /v1/boards/main/events?after=ev_1&timeout_s=25"]);
-    expect(urls(h).indexOf(channelListUrl)).toBeLessThan(urls(h).indexOf(events[0]!));
+    expect(events).toEqual([
+      "GET /v1/boards/main/events?from_now=true&timeout_s=0",
+      "GET /v1/boards/main/events?after=ev_1&timeout_s=0",
+      "GET /v1/boards/main/events?after=ev_1&timeout_s=25",
+    ]);
+    // ADR 0005: the position is read first, then the board, then the wait.
+    expect(urls(h).indexOf(events[0]!)).toBeLessThan(urls(h).indexOf(channelListUrl));
+    expect(urls(h).indexOf(channelListUrl)).toBeLessThan(urls(h).indexOf(events[1]!));
     expect(h.feed.open).toHaveLength(1);
     expect(pill(h)).toBe("live");
+  });
+
+  it("read the board only after the feed's position has been read", async () => {
+    const pin = held();
+    const h = harness(boardRoutes({ "GET /v1/boards/main/events?from_now=true&timeout_s=0": pin }));
+    await h.load();
+    expect(urls(h)).not.toContain(channelListUrl);
+    pin.release(ok({ events: [], cursor: null, timed_out: false }));
+    await h.settle();
+    expect(urls(h)).toContain(channelListUrl);
+  });
+
+  it("show an event that lands while the board is being read", async () => {
+    const h = harness(
+      boardRoutes({
+        [channelListUrl]: () => {
+          // Posted after the feed's position was read, before the channel list answered.
+          if (h.feed.log.length === 1) h.feed.push({ channel: "research/new", thread_id: mid(60) });
+          return ok({ channels: CHANNELS });
+        },
+      }),
+    );
+    h.feed.push({});
+    await h.load();
+    h.routes[channelListUrl] = ok({ channels: [...CHANNELS, { path: "research/new", thread_count: 1, last_seq: 2 }] });
+    await burstEnds(h);
+    expect(items(pane(h, "Channels")).map((b) => b.textContent)).toContain("research/new1 thread11 unread in research/new");
   });
 
   it("append new messages of the open thread without drawing the others again, and follow at the bottom", async () => {
@@ -293,16 +326,19 @@ describe("live updates in the board", () => {
     expect(h.feed.open).toHaveLength(1);
   });
 
-  it("resync on a refused cursor: the lists reload and the feed starts from now", async () => {
+  it("resync on a refused cursor: pin again, then reload the lists, then resume from the new pin", async () => {
     const h = await open();
     const before = h.calls.length;
     h.feed.fail({ status: 400, body: { error: { code: "invalid_cursor", message: "x" } } });
     await h.settle();
-    expect(reads(h, before)).toEqual(expect.arrayContaining([channelListUrl, threadsUrl("research/tls")]));
-    expect(urls(h, before).filter((u) => u.includes("/events"))).toEqual([
+    const after = urls(h, before);
+    expect(after.filter((u) => u.includes("/events"))).toEqual([
       "GET /v1/boards/main/events?from_now=true&timeout_s=0",
+      "GET /v1/boards/main/events?after=ev_1&timeout_s=0",
       "GET /v1/boards/main/events?after=ev_1&timeout_s=25",
     ]);
+    expect(after.indexOf("GET /v1/boards/main/events?from_now=true&timeout_s=0")).toBeLessThan(after.indexOf(channelListUrl));
+    expect(after).toEqual(expect.arrayContaining([channelListUrl, threadsUrl("research/tls")]));
   });
 
   it("go back to sign-in once on a 401 during a wait, and stop waiting", async () => {
@@ -379,10 +415,10 @@ describe("live updates in the board", () => {
     expect(badges(h)).toEqual(["11 unread in cos/inbox"]);
   });
 
-  it("do not start before a channel list has loaded", async () => {
+  it("do not wait before a channel list has loaded", async () => {
     const h = harness(boardRoutes({ [channelListUrl]: "unreachable" }));
     await h.load();
-    expect(urls(h).filter((u) => u.includes("/events"))).toEqual([]);
+    expect(urls(h).filter((u) => u.includes("/events"))).toEqual(["GET /v1/boards/main/events?from_now=true&timeout_s=0"]);
     expect(pill(h)).toBe("");
     h.routes[channelListUrl] = ok({ channels: CHANNELS });
     await h.click("Try again");

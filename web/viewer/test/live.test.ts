@@ -149,7 +149,7 @@ describe("Live", () => {
     t.feed.fail({ status: 400, body: { error: { code: "invalid_cursor", message: "x" } } });
     await settle();
     expect(t.resyncs()).toBe(1);
-    expect(shapes(t.feed)).toEqual(["now/0", "ev_1/25", "now/0", "ev_1/25"]);
+    expect(shapes(t.feed)).toEqual(["now/0", "ev_1/25", "now/0", "ev_1/0", "ev_1/25"]);
     expect(t.timers.pending).toEqual([]);
     t.live.stop();
   });
@@ -230,16 +230,65 @@ describe("Live", () => {
     t.live.stop();
   });
 
-  it("does not wait when started on a hidden page", async () => {
+  it("pins its start on a hidden page but waits only once it is shown, missing nothing", async () => {
     const vis = page();
     vis.set(true);
     const t = setup({ visibility: vis });
+    t.feed.push({});
+    await t.live.pin();
     t.live.start();
+    t.feed.push({}, {});
     await settle();
-    expect(t.calls).toEqual([]);
+    // The pin was read; no wait was sent while hidden.
+    expect(shapes(t.feed)).toEqual(["now/0"]);
+    expect(t.feed.requests.some((r) => r.timeoutS > 0)).toBe(false);
     vis.set(false);
     await settle();
-    expect(shapes(t.feed)).toEqual(["now/0", "start/25"]);
+    expect(shapes(t.feed)).toEqual(["now/0", "ev_1/0", "ev_3/25"]);
+    expect(t.seen.map((b) => b.map((e) => e.seq))).toEqual([[2, 3]]);
+    t.live.stop();
+  });
+
+  it("resumes from the pinned cursor, so events between the pin and start() are delivered", async () => {
+    const t = setup();
+    t.feed.push({});
+    await t.live.pin();
+    // The page reads its lists here; meanwhile someone posts.
+    t.feed.push({ channel: "ops" });
+    t.live.start();
+    await settle();
+    expect(shapes(t.feed)).toEqual(["now/0", "ev_1/0", "ev_2/25"]);
+    expect(t.seen.map((b) => b.map((e) => e.seq))).toEqual([[2]]);
+    t.live.stop();
+  });
+
+  it("pins from the beginning on an empty board, like the SDK", async () => {
+    const t = setup();
+    await t.live.pin();
+    t.feed.push({});
+    t.live.start();
+    await settle();
+    expect(shapes(t.feed)).toEqual(["now/0", "start/0", "ev_1/25"]);
+    expect(t.seen.map((b) => b.map((e) => e.seq))).toEqual([[1]]);
+    t.live.stop();
+  });
+
+  it("on a refused cursor pins again first, then asks for the resync, then resumes from the new pin", async () => {
+    const order: string[] = [];
+    const t = setup();
+    t.feed.push({});
+    t.live.start();
+    await settle();
+    const resync = t.live.handlers.onResync;
+    t.live.handlers.onResync = () => {
+      order.push(`resync after ${t.feed.requests.length} requests, last answered: ${t.feed.requests.at(-1)?.answered}`);
+      resync();
+    };
+    t.feed.fail({ status: 400, body: { error: { code: "invalid_cursor", message: "x" } } });
+    t.feed.push({});
+    await settle();
+    expect(order).toEqual(["resync after 3 requests, last answered: true"]);
+    expect(shapes(t.feed)).toEqual(["now/0", "ev_1/25", "now/0", "ev_2/0", "ev_2/25"]);
     t.live.stop();
   });
 
