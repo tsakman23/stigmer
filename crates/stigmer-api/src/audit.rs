@@ -4,9 +4,10 @@
 //! Details carry public ids, names and the source address only. A secret, a secret hash or a
 //! full token never reaches these constructors.
 
-use stigmer_core::{BoardId, Principal, PrincipalKind, Role, TokenId};
+use stigmer_core::{BoardId, Principal, PrincipalKind, Role, SessionId, TokenId};
 use stigmer_store::{SecurityEvent, SecurityEventKind};
 
+use crate::authz::Authenticated;
 use crate::ratelimit::Source;
 
 /// Who did something, when, and from where; each method builds one row about a board.
@@ -69,6 +70,29 @@ impl Audit<'_> {
             board,
             format!("member={member}"),
         )
+    }
+}
+
+/// A `kind` row (`SessionStarted` or `SessionEnded`) for a browser session of `who`, at `at_ms`:
+/// its board (none for the instance credential), principal, source, and the public ids of the
+/// session and its token.
+pub(crate) fn session_event(
+    kind: SecurityEventKind,
+    who: &Authenticated,
+    session: &SessionId,
+    at_ms: i64,
+    source: Source,
+) -> SecurityEvent {
+    let token = who
+        .credential
+        .as_ref()
+        .map_or_else(|| "-".to_owned(), ToString::to_string);
+    SecurityEvent {
+        at_ms,
+        kind,
+        board: who.scope.board().cloned(),
+        principal: Some(who.principal.to_string()),
+        detail: format!("source={source} session={session} token={token}"),
     }
 }
 

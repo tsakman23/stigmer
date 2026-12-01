@@ -1580,6 +1580,7 @@ name = "stigmer-api"
 version = "0.3.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "http-body",
  "http-body-util",
  "serde",

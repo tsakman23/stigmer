@@ -175,6 +175,9 @@ pub fn parse_secret(kind: SecretKind, raw: &str) -> Result<(TokenId, String), Co
 pub struct NewSessionSecret {
     pub id: SessionId,
     pub full: String,
+    /// The secret part of `full` (after the prefix and id), from which derived values such as
+    /// a request token are computed; `hash` is its sha256.
+    pub secret: String,
     pub hash: [u8; 32],
 }
 
@@ -183,6 +186,7 @@ impl fmt::Debug for NewSessionSecret {
         f.debug_struct("NewSessionSecret")
             .field("id", &self.id)
             .field("full", &"<redacted>")
+            .field("secret", &"<redacted>")
             .field("hash", &"<redacted>")
             .finish()
     }
@@ -191,9 +195,15 @@ impl fmt::Debug for NewSessionSecret {
 /// Generates a browser session secret, `stgs1_<id>_<secret>`, from the OS RNG.
 pub fn generate_session_secret() -> Result<NewSessionSecret, CoreError> {
     let NewSecret { id, full, hash } = generate_secret(SecretKind::Session)?;
+    // `full` is `stgs1_<id>_<secret>` by construction.
+    let secret = full
+        .get(SESSION_PREFIX.len() + ID_CHARS + 1..)
+        .ok_or(CoreError::BadToken)?
+        .to_owned();
     Ok(NewSessionSecret {
         id: SessionId(id.0),
         full,
+        secret,
         hash,
     })
 }
@@ -313,6 +323,10 @@ mod tests {
         let (id, secret) = parse_session_secret(&s.full).unwrap();
         assert_eq!(id, s.id);
         assert!(secrets_match(&secret, &s.hash));
+        assert!(
+            secret == s.secret,
+            "the secret field is the secret part of full"
+        );
         let (generic, same) = parse_secret(SecretKind::Session, &s.full).unwrap();
         assert_eq!(generic.as_str(), id.as_str());
         assert!(same == secret, "the generic parse finds the same secret");
@@ -392,6 +406,7 @@ mod tests {
         let (_, secret) = parse_session_secret(&s.full).unwrap();
         // Fixed messages: a failure must not print the Debug text, which would hold the secret.
         assert!(!shown.contains(&secret), "Debug shows the secret part");
+        assert!(!shown.contains(&s.secret), "Debug shows the secret field");
         assert!(!shown.contains(&s.full), "Debug shows the full secret");
         assert!(
             !shown.contains(&format!("{:?}", s.hash)),

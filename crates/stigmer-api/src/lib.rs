@@ -14,11 +14,13 @@ mod limits;
 mod ratelimit;
 mod read_routes;
 mod routes;
+mod session_auth;
+mod session_routes;
 mod wait;
 
 pub use auth::PeerAddr;
 pub use authz::{Action, AllowAll, Authenticated, Authorize, Denied, RoleAuthorize, Scope};
-pub use config::{ApiConfig, Clock, Warn};
+pub use config::{ApiConfig, Clock, Warn, DEFAULT_SESSION_IDLE, DEFAULT_SESSION_MAX};
 pub use ipnet::{IpNet, IpNetError};
 pub use limits::Limits;
 pub use routes::router;

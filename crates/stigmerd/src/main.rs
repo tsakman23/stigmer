@@ -10,16 +10,23 @@ use std::time::Duration;
 use admin::AdminCommand;
 use backend::{Backend, Plan, StoreArgs};
 use clap::{Args, Parser, Subcommand};
-use stigmer_api::{router, AllowAll, ApiConfig, IpNet, RoleAuthorize};
+use stigmer_api::{
+    router, AllowAll, ApiConfig, IpNet, RoleAuthorize, DEFAULT_SESSION_IDLE, DEFAULT_SESSION_MAX,
+};
 use stigmer_store::{IdentityStore, Mode, Store};
 use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
 
 mod admin;
 mod backend;
+mod janitor;
 mod lock;
 mod serve;
 mod tls;
+
+/// Seconds in an hour and a day, for the session flags.
+const HOUR_S: u64 = 60 * 60;
+const DAY_S: u64 = 24 * HOUR_S;
 
 /// How long in-flight requests get to finish after a shutdown signal.
 const DRAIN_LIMIT: Duration = Duration::from_secs(5);
@@ -93,6 +100,13 @@ struct ServeArgs {
     /// served under (repeatable). Every other name stays refused.
     #[arg(long = "allowed-host", value_name = "NAME")]
     allowed_hosts: Vec<String>,
+    /// Hours a browser session may go unused before it ends (1 to 168).
+    #[arg(long, default_value_t = DEFAULT_SESSION_IDLE.as_secs() / HOUR_S, value_parser = clap::value_parser!(u64).range(1..=168))]
+    session_idle_hours: u64,
+    /// Days a browser session lasts at most, however busy (1 to 90). A session never outlives
+    /// the token it was started with.
+    #[arg(long, default_value_t = DEFAULT_SESSION_MAX.as_secs() / DAY_S, value_parser = clap::value_parser!(u64).range(1..=90))]
+    session_max_days: u64,
     /// How often the TLS files are checked for changes, in ms (for tests).
     #[arg(long, default_value_t = 5_000, hide = true, value_parser = clap::value_parser!(u64).range(1..=3_600_000))]
     tls_reload_interval_ms: u64,
@@ -207,6 +221,16 @@ async fn serve_on<S: Store + IdentityStore>(
     config.limits.auth_failures_per_minute = args.auth_failures_per_minute;
     config.limits.join_per_minute = args.join_per_minute;
     config.trusted_proxies.clone_from(&args.trusted_proxies);
+    config.session_idle = Duration::from_secs(args.session_idle_hours * HOUR_S);
+    config.session_max = Duration::from_secs(args.session_max_days * DAY_S);
+    if mode == Mode::Network {
+        // Ends with the shutdown signal; local mode has no sessions to sweep.
+        tokio::spawn(janitor::run(
+            Arc::clone(&store),
+            Arc::clone(&config.clock),
+            shutdown_rx.clone(),
+        ));
+    }
     let app = match mode {
         Mode::Local => router(store, AllowAll, shutdown_rx.clone(), config),
         Mode::Network => router(store, RoleAuthorize, shutdown_rx.clone(), config),
@@ -330,6 +354,23 @@ mod tests {
 
     fn allowed(bind: &str, mode: Mode, secured: bool) -> bool {
         check_bind(bind.parse().unwrap(), mode, secured).is_ok()
+    }
+
+    #[test]
+    fn the_session_flag_defaults_are_the_api_defaults() {
+        let Command::Serve(args) = Cli::try_parse_from(["stigmerd", "serve"]).unwrap().command
+        else {
+            panic!("serve parses as serve");
+        };
+        assert_eq!(
+            Duration::from_secs(args.session_idle_hours * HOUR_S),
+            DEFAULT_SESSION_IDLE
+        );
+        assert_eq!(
+            Duration::from_secs(args.session_max_days * DAY_S),
+            DEFAULT_SESSION_MAX
+        );
+        assert_eq!((args.session_idle_hours, args.session_max_days), (8, 7));
     }
 
     #[test]

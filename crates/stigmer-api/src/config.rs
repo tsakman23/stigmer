@@ -2,11 +2,17 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use stigmer_store::Mode;
 
 use crate::ipnet::IpNet;
 use crate::limits::Limits;
+
+/// How long a browser session may go unused by default: 8 hours.
+pub const DEFAULT_SESSION_IDLE: Duration = Duration::from_secs(8 * 60 * 60);
+/// The longest a browser session lives by default: 7 days.
+pub const DEFAULT_SESSION_MAX: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// The current time in ms since the Unix epoch. Injected so tests control expiry.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -32,16 +38,21 @@ pub struct ApiConfig {
     pub clock: Clock,
     /// Where best-effort failures are reported.
     pub warn: Warn,
+    /// A browser session ends after this long without a request (ADR 0018).
+    pub session_idle: Duration,
+    /// A browser session ends this long after sign-in, however busy (ADR 0018).
+    pub session_max: Duration,
 }
 
 impl ApiConfig {
     /// Local mode (M0 behaviour): default limits, loopback hosts only, no trusted proxies, the
-    /// system clock.
+    /// system clock, the default session limits (which local mode never uses).
     pub fn local() -> Self {
         Self::with_mode(Mode::Local)
     }
 
-    /// Network mode: default limits, loopback hosts only, no trusted proxies, the system clock.
+    /// Network mode: default limits, loopback hosts only, no trusted proxies, the system clock,
+    /// sessions idle out after 8 hours and end after 7 days.
     pub fn network() -> Self {
         Self::with_mode(Mode::Network)
     }
@@ -54,6 +65,8 @@ impl ApiConfig {
             limits: Limits::default(),
             clock: Arc::new(stigmer_core::now_ms),
             warn: Arc::new(|line| eprintln!("stigmer: warning: {line}")),
+            session_idle: DEFAULT_SESSION_IDLE,
+            session_max: DEFAULT_SESSION_MAX,
         }
     }
 }
@@ -65,6 +78,8 @@ impl fmt::Debug for ApiConfig {
             .field("allowed_hosts", &self.allowed_hosts)
             .field("trusted_proxies", &self.trusted_proxies)
             .field("limits", &self.limits)
+            .field("session_idle", &self.session_idle)
+            .field("session_max", &self.session_max)
             .finish_non_exhaustive()
     }
 }

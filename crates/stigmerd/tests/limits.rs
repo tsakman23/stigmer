@@ -118,6 +118,10 @@ fn limit_flags_reject_out_of_range_values() {
         ("--auth-failures-per-minute", "10001"),
         ("--join-per-minute", "0"),
         ("--join-per-minute", "10001"),
+        ("--session-idle-hours", "0"),
+        ("--session-idle-hours", "169"),
+        ("--session-max-days", "0"),
+        ("--session-max-days", "91"),
     ] {
         let out = run_bounded(&["serve", "--bind", "127.0.0.1:0", flag, value], &data);
         assert_eq!(out.code, Some(2), "{flag} {value}: {}", out.stderr);
@@ -150,6 +154,8 @@ fn help_documents_the_limit_flags_and_their_defaults() {
         ("--max-waits", "[default: 256]"),
         ("--auth-failures-per-minute", "[default: 10]"),
         ("--join-per-minute", "[default: 10]"),
+        ("--session-idle-hours", "[default: 8]"),
+        ("--session-max-days", "[default: 7]"),
     ] {
         let line = help
             .lines()

@@ -17,10 +17,10 @@ use stigmer_core::{
 };
 use stigmer_store::{IdentityStore, Store};
 
-use crate::auth::still_authenticated;
 use crate::authz::{Action, Authenticated, Authorize};
 use crate::error::ApiError;
 use crate::routes::{authorize_board, parse_limit, path_or_400, query_or_400, AppState};
+use crate::session_auth::{still_signed_in, CookieSession};
 use crate::wait::{read_events, Read, WaitRequest};
 
 const DEFAULT_CHANNEL_LIMIT: u32 = 50;
@@ -133,6 +133,7 @@ fn parse_from_now(raw: Option<&str>) -> Result<bool, ApiError> {
 async fn read_events_route<S: Store + IdentityStore, A: Authorize>(
     State(state): State<AppState<S, A>>,
     Extension(who): Extension<Authenticated>,
+    session: Option<Extension<CookieSession>>,
     path: Result<Path<String>, PathRejection>,
     query: Result<Query<EventsQuery>, QueryRejection>,
 ) -> Result<Json<EventsResponse>, ApiError> {
@@ -186,7 +187,8 @@ async fn read_events_route<S: Store + IdentityStore, A: Authorize>(
     } else {
         after
     };
-    let (store, clock, caller) = (&*state.store, &state.config.clock, &who);
+    let (store, config, caller) = (&*state.store, &*state.config, &who);
+    let session = session.as_ref().map(|Extension(s)| &s.id);
     let read = read_events(
         store,
         state.shutdown.clone(),
@@ -197,7 +199,7 @@ async fn read_events_route<S: Store + IdentityStore, A: Authorize>(
             limit,
             timeout,
         },
-        move || still_authenticated(store, caller, clock()),
+        move || still_signed_in(store, config, caller, session, (config.clock)()),
     )
     .await?;
     match read {

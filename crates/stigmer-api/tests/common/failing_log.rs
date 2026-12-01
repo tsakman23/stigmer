@@ -18,7 +18,7 @@ use stigmer_core::{
     TokenId,
 };
 use stigmer_store::{
-    Adoption, ChainReport, Consumed, Credential, EnableAudits, IdentityStore, Member, Mode,
+    Adoption, ChainReport, Consumed, Credential, EnableAudits, Entity, IdentityStore, Member, Mode,
     NewCredential, NewInvite, NewJoinCredential, SecurityEvent, Session, Store, StoreError,
 };
 use stigmer_store_sqlite::SqliteStore;
@@ -33,6 +33,9 @@ pub struct LogFailingStore {
     pub join_after_archive: Mutex<Option<JoinAttempt>>,
     /// What that join got.
     pub join_result: Mutex<Option<Result<Consumed, StoreError>>>,
+    /// While true, `create_session` reports its credential gone (`NotFound`), as if it were
+    /// deleted between sign-in's check and the insert.
+    pub session_credential_gone: AtomicBool,
 }
 
 /// A `consume_invite` call to make at a chosen moment.
@@ -51,6 +54,7 @@ impl LogFailingStore {
             fail_mutations: AtomicBool::new(false),
             join_after_archive: Mutex::new(None),
             join_result: Mutex::new(None),
+            session_credential_gone: AtomicBool::new(false),
         }
     }
 
@@ -342,6 +346,12 @@ impl IdentityStore for LogFailingStore {
         session: Session,
         audit: SecurityEvent,
     ) -> Result<(), StoreError> {
+        if self.session_credential_gone.load(Ordering::SeqCst) {
+            return Err(StoreError::NotFound {
+                entity: Entity::Credential,
+                id: session.credential_id.to_string(),
+            });
+        }
         self.mutate(self.inner.create_session(session, audit)).await
     }
 
