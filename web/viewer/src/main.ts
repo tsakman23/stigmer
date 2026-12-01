@@ -1,10 +1,13 @@
-// Entry point: shows who the server says the caller is.
+// Entry point: finds out who the page is and shows the matching screen.
 
-import { h } from "./dom";
-import { loadStatus, renderStatus } from "./status";
+import { Api } from "./api";
+import { SessionStore } from "./session";
+import { browserClipboard, mount } from "./ui/app";
 
-const app = document.getElementById("app");
-if (app !== null) {
-  app.replaceChildren(h("p", null, "Loading…"));
-  void loadStatus().then((status) => app.replaceChildren(renderStatus(status)));
+const root = document.getElementById("app");
+if (root !== null) {
+  // The server address setting: the origin that served the page (design section 10).
+  const store = new SessionStore(new Api(""));
+  mount(root, store, { copy: browserClipboard, events: document });
+  void store.load();
 }
