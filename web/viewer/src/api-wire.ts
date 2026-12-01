@@ -1,0 +1,172 @@
+// The server's answers as the viewer reads them: the wire types (the SDK's, by a type-only
+// import, where it has them) and the checks every answer must pass before the page uses it.
+
+import type {
+  ChannelSummary as SdkChannelSummary,
+  Label as SdkLabel,
+  Message as SdkMessage,
+  Thread as SdkThread,
+  ThreadSummary as SdkThreadSummary,
+  WhoAmI as SdkWhoAmI,
+  Event as SdkEvent,
+  EventsResponse as SdkEventsResponse,
+} from "../../../sdk/typescript/src/types";
+
+/** `GET /v1/whoami`, as the SDK types it. */
+export type WhoAmI = SdkWhoAmI;
+
+/** Board reads, as the SDK types them. Text, labels and names in them are untrusted data. */
+export type Label = SdkLabel;
+export type Message = SdkMessage;
+export type Thread = SdkThread;
+export type ThreadSummary = SdkThreadSummary;
+export type ChannelSummary = SdkChannelSummary;
+
+/** One entry of the board's event log, as the SDK types it. It names a message but carries no text. */
+export type ViewerEvent = SdkEvent;
+/** An events read: the events, where to resume (null only on an empty board) and whether it timed out. */
+export type EventsResponse = SdkEventsResponse;
+
+/** The server's mode, as whoami names it. */
+export type Mode = NonNullable<WhoAmI["mode"]>;
+
+/** A member's kind, as the server names it (`PrincipalKind` in crates/stigmer-core). */
+export type PrincipalKind = "human" | "agent" | "bridge";
+
+/** A role on a board, as the server names it (`Role` in crates/stigmer-core). */
+export type Role = "admin" | "member" | "bridge";
+
+const KINDS: readonly string[] = ["human", "agent", "bridge"] satisfies PrincipalKind[];
+const ROLES: readonly string[] = ["admin", "member", "bridge"] satisfies Role[];
+export const isKind = (v: unknown): v is PrincipalKind => typeof v === "string" && KINDS.includes(v);
+export const isRole = (v: unknown): v is Role => typeof v === "string" && ROLES.includes(v);
+
+/** The body of `POST` and `GET /v1/session`. `csrf` is the session's request token. */
+export type SessionInfo = {
+  principal: string;
+  kind: PrincipalKind;
+  /** Null for the instance credential. */
+  role: Role | null;
+  scope: { board: string } | { instance: true };
+  csrf: string;
+  expires_at_ms: number;
+};
+
+/** The body of `POST /v1/join`: the new token, shown once. */
+export type JoinResponse = {
+  token: string;
+  board: string;
+  role: Role;
+  kind: PrincipalKind;
+  expires_at_ms: number;
+};
+
+
+export const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+export function isWhoAmI(v: unknown): v is WhoAmI {
+  return (
+    isObject(v) &&
+    typeof v.principal === "string" &&
+    typeof v.kind === "string" &&
+    (v.board === null || typeof v.board === "string") &&
+    (v.role === null || typeof v.role === "string") &&
+    typeof v.instance_admin === "boolean" &&
+    (v.mode === undefined || v.mode === "local" || v.mode === "network")
+  );
+}
+
+export function isScope(v: unknown): v is SessionInfo["scope"] {
+  return isObject(v) && (typeof v.board === "string" || v.instance === true);
+}
+
+export function isSessionInfo(v: unknown): v is SessionInfo {
+  return (
+    isObject(v) &&
+    typeof v.principal === "string" &&
+    isKind(v.kind) &&
+    (v.role === null || isRole(v.role)) &&
+    isScope(v.scope) &&
+    typeof v.csrf === "string" &&
+    v.csrf.length > 0 &&
+    typeof v.expires_at_ms === "number"
+  );
+}
+
+export const isLabel = (v: unknown): v is Label => isObject(v) && typeof v.key === "string" && typeof v.value === "string";
+
+export function isMessage(v: unknown): v is Message {
+  return (
+    isObject(v) &&
+    typeof v.id === "string" &&
+    typeof v.board === "string" &&
+    typeof v.channel === "string" &&
+    typeof v.thread_id === "string" &&
+    typeof v.author === "string" &&
+    (v.author_kind === undefined || isKind(v.author_kind)) &&
+    typeof v.text === "string" &&
+    Array.isArray(v.labels) &&
+    v.labels.every(isLabel) &&
+    typeof v.at_ms === "number" &&
+    typeof v.seq === "number"
+  );
+}
+
+export function isThread(v: unknown): v is Thread {
+  return isObject(v) && isMessage(v.root) && Array.isArray(v.replies) && v.replies.every(isMessage);
+}
+
+export function isThreadSummary(v: unknown): v is ThreadSummary {
+  return (
+    isObject(v) &&
+    typeof v.thread_id === "string" &&
+    typeof v.channel === "string" &&
+    typeof v.root_text_preview === "string" &&
+    typeof v.reply_count === "number" &&
+    typeof v.last_at_ms === "number"
+  );
+}
+
+export function isChannelSummary(v: unknown): v is ChannelSummary {
+  return isObject(v) && typeof v.path === "string" && typeof v.thread_count === "number" && typeof v.last_seq === "number";
+}
+
+export function isEvent(v: unknown): v is ViewerEvent {
+  return (
+    isObject(v) &&
+    typeof v.seq === "number" &&
+    typeof v.cursor === "string" &&
+    typeof v.kind === "string" &&
+    typeof v.actor === "string" &&
+    typeof v.message_id === "string" &&
+    typeof v.thread_id === "string" &&
+    typeof v.channel === "string" &&
+    typeof v.at_ms === "number"
+  );
+}
+
+export const isEventsBody = (v: unknown): v is EventsResponse =>
+  isObject(v) &&
+  Array.isArray(v.events) &&
+  v.events.every(isEvent) &&
+  (v.cursor === null || typeof v.cursor === "string") &&
+  typeof v.timed_out === "boolean";
+
+export const isChannelsBody = (v: unknown): v is { threads: ThreadSummary[] } =>
+  isObject(v) && Array.isArray(v.threads) && v.threads.every(isThreadSummary);
+export const isChannelListBody = (v: unknown): v is { channels: ChannelSummary[] } =>
+  isObject(v) && Array.isArray(v.channels) && v.channels.every(isChannelSummary);
+
+export function isJoinResponse(v: unknown): v is JoinResponse {
+  return (
+    isObject(v) &&
+    typeof v.token === "string" &&
+    v.token.length > 0 &&
+    typeof v.board === "string" &&
+    isRole(v.role) &&
+    isKind(v.kind) &&
+    typeof v.expires_at_ms === "number"
+  );
+}
+

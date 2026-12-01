@@ -1,0 +1,60 @@
+/* One pane at a time on a narrow window, with a Back button. */
+@media (max-width: 820px) {
+  .panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .panes > .pane {
+    display: none;
+    border-right: 0;
+  }
+
+  .panes[data-view="channels"] > .pane-channels,
+  .panes[data-view="threads"] > .pane-threads,
+  .panes[data-view="conversation"] > .pane-conversation {
+    display: flex;
+  }
+
+  .back {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .message {
+    grid-template-columns: 2.25rem 2rem minmax(0, 1fr);
+    column-gap: 0.5rem;
+  }
+
+  .message::before {
+    left: calc(2.25rem + 0.5rem + 1rem - 1px);
+  }
+}
+
+/* Names and boards from the server can be long and unbroken. */
+.scope,
+.you strong,
+h1 {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .centre {
+    padding: 1.5rem 0.75rem;
+  }
+
+  .panel {
+    padding: 1.25rem;
+  }
+
+  .spacer {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

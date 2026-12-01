@@ -37,7 +37,18 @@ export async function buildInto(viewerDir, outDir) {
     logLevel: "warning",
   });
   await copyFile(join(viewerDir, "src", "index.html"), join(outDir, "index.html"));
-  await copyFile(join(viewerDir, "src", "app.css"), join(outDir, "app.css"));
+  // The stylesheet's parts (src/css) are bundled into one file: the page loads one stylesheet.
+  await build({
+    absWorkingDir: viewerDir,
+    entryPoints: ["src/app.css"],
+    outfile: join(outDir, "app.css"),
+    bundle: true,
+    charset: "utf8",
+    legalComments: "none",
+    minify: false,
+    sourcemap: false,
+    logLevel: "warning",
+  });
 }
 
 /**

@@ -1,8 +1,4 @@
-// src/api.ts
-var KINDS = ["human", "agent", "bridge"];
-var ROLES = ["admin", "member", "bridge"];
-var isKind = (v) => typeof v === "string" && KINDS.includes(v);
-var isRole = (v) => typeof v === "string" && ROLES.includes(v);
+// src/api-errors.ts
 var ApiError = class extends Error {
   constructor(kind, status) {
     super(status === 0 ? kind : `${kind} (HTTP ${status})`);
@@ -72,6 +68,12 @@ function errorFor(status) {
       return status >= 400 && status < 500 ? new BadRequest(status) : new ApiError("bad_response", status);
   }
 }
+
+// src/api-wire.ts
+var KINDS = ["human", "agent", "bridge"];
+var ROLES = ["admin", "member", "bridge"];
+var isKind = (v) => typeof v === "string" && KINDS.includes(v);
+var isRole = (v) => typeof v === "string" && ROLES.includes(v);
 var isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 function isWhoAmI(v) {
   return isObject(v) && typeof v.principal === "string" && typeof v.kind === "string" && (v.board === null || typeof v.board === "string") && (v.role === null || typeof v.role === "string") && typeof v.instance_admin === "boolean" && (v.mode === void 0 || v.mode === "local" || v.mode === "network");
@@ -99,6 +101,13 @@ function isEvent(v) {
   return isObject(v) && typeof v.seq === "number" && typeof v.cursor === "string" && typeof v.kind === "string" && typeof v.actor === "string" && typeof v.message_id === "string" && typeof v.thread_id === "string" && typeof v.channel === "string" && typeof v.at_ms === "number";
 }
 var isEventsBody = (v) => isObject(v) && Array.isArray(v.events) && v.events.every(isEvent) && (v.cursor === null || typeof v.cursor === "string") && typeof v.timed_out === "boolean";
+var isChannelsBody = (v) => isObject(v) && Array.isArray(v.threads) && v.threads.every(isThreadSummary);
+var isChannelListBody = (v) => isObject(v) && Array.isArray(v.channels) && v.channels.every(isChannelSummary);
+function isJoinResponse(v) {
+  return isObject(v) && typeof v.token === "string" && v.token.length > 0 && typeof v.board === "string" && isRole(v.role) && isKind(v.kind) && typeof v.expires_at_ms === "number";
+}
+
+// src/api.ts
 function retryAfter(response) {
   const raw = response.headers.get("retry-after");
   return raw !== null && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : null;
@@ -111,8 +120,6 @@ async function errorCode(response) {
     return null;
   }
 }
-var isChannelsBody = (v) => isObject(v) && Array.isArray(v.threads) && v.threads.every(isThreadSummary);
-var isChannelListBody = (v) => isObject(v) && Array.isArray(v.channels) && v.channels.every(isChannelSummary);
 function query(params) {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== void 0) q.set(k, String(v));
@@ -120,9 +127,6 @@ function query(params) {
   return s === "" ? "" : `?${s}`;
 }
 var boardPath = (board) => `/v1/boards/${encodeURIComponent(board)}`;
-function isJoinResponse(v) {
-  return isObject(v) && typeof v.token === "string" && v.token.length > 0 && typeof v.board === "string" && isRole(v.role) && isKind(v.kind) && typeof v.expires_at_ms === "number";
-}
 var Api = class {
   #base;
   #fetch;
