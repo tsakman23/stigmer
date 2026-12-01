@@ -33,13 +33,30 @@ var RateLimited = class extends ApiError {
   retryAfterS;
 };
 var Conflict = class extends ApiError {
+  constructor(kind = "conflict") {
+    super(kind, 409);
+  }
+};
+var BoardArchived = class extends Conflict {
   constructor() {
-    super("conflict", 409);
+    super("board_archived");
   }
 };
 var BadRequest = class extends ApiError {
-  constructor(status) {
-    super("bad_request", status);
+  constructor(status, kind = "bad_request") {
+    super(kind, status);
+  }
+};
+var InvalidInput = class extends BadRequest {
+  constructor(detail) {
+    super(400, "invalid_input");
+    this.detail = detail;
+  }
+  detail;
+};
+var TooLarge = class extends BadRequest {
+  constructor() {
+    super(413, "too_large");
   }
 };
 var InvalidCursor = class extends ApiError {
@@ -62,6 +79,8 @@ function errorFor(status) {
       return new NotFound();
     case 409:
       return new Conflict();
+    case 413:
+      return new TooLarge();
     case 429:
       return new RateLimited();
     default:
@@ -100,6 +119,8 @@ function isChannelSummary(v) {
 function isEvent(v) {
   return isObject(v) && typeof v.seq === "number" && typeof v.cursor === "string" && typeof v.kind === "string" && typeof v.actor === "string" && typeof v.message_id === "string" && typeof v.thread_id === "string" && typeof v.channel === "string" && typeof v.at_ms === "number";
 }
+var isPosted = (v) => isObject(v) && isMessage(v.message) && isEvent(v.event) && typeof v.replayed === "boolean";
+var isBoardInfo = (v) => isObject(v) && typeof v.id === "string" && typeof v.archived === "boolean" && typeof v.created_at_ms === "number";
 var isEventsBody = (v) => isObject(v) && Array.isArray(v.events) && v.events.every(isEvent) && (v.cursor === null || typeof v.cursor === "string") && typeof v.timed_out === "boolean";
 var isChannelsBody = (v) => isObject(v) && Array.isArray(v.threads) && v.threads.every(isThreadSummary);
 var isChannelListBody = (v) => isObject(v) && Array.isArray(v.channels) && v.channels.every(isChannelSummary);
@@ -112,13 +133,26 @@ function retryAfter(response) {
   const raw = response.headers.get("retry-after");
   return raw !== null && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : null;
 }
-async function errorCode(response) {
+async function errorDetail(response) {
   try {
     const body = await response.json();
-    return isObject(body) && isObject(body.error) && typeof body.error.code === "string" ? body.error.code : null;
+    const error = isObject(body) && isObject(body.error) ? body.error : null;
+    return {
+      code: error !== null && typeof error.code === "string" ? error.code : null,
+      message: error !== null && typeof error.message === "string" ? error.message : null
+    };
   } catch {
-    return null;
+    return { code: null, message: null };
   }
+}
+async function refusal(response) {
+  const { status } = response;
+  if (status === 429) return new RateLimited(retryAfter(response));
+  const { code, message } = await errorDetail(response);
+  if (status === 400 && code === "invalid_cursor") return new InvalidCursor();
+  if (status === 400 && code === "invalid_input" && message !== null) return new InvalidInput(message);
+  if (status === 409 && code === "board_archived") return new BoardArchived();
+  return errorFor(status);
 }
 function query(params) {
   const q = new URLSearchParams();
@@ -144,17 +178,17 @@ var Api = class {
   }
   /** Who the caller is. A 401 means network mode with no session. */
   async whoami() {
-    return this.#call("GET", "/v1/whoami", void 0, isWhoAmI);
+    return this.#call("GET", "/v1/whoami", isWhoAmI);
   }
   /** Trades `token` for a session cookie (set by the server) and keeps the request token. */
   async startSession(token) {
-    const info = await this.#call("POST", "/v1/session", { token }, isSessionInfo);
+    const info = await this.#call("POST", "/v1/session", isSessionInfo, { body: { token } });
     this.#csrf = info.csrf;
     return info;
   }
   /** The current session, with a fresh request token, which is kept for later writes. */
   async session() {
-    const info = await this.#call("GET", "/v1/session", void 0, isSessionInfo);
+    const info = await this.#call("GET", "/v1/session", isSessionInfo);
     this.#csrf = info.csrf;
     return info;
   }
@@ -164,17 +198,17 @@ var Api = class {
    * answer, a 5xx) it is kept, so a retry and any other write still send it.
    */
   async endSession() {
-    await this.#call("DELETE", "/v1/session", void 0, null);
+    await this.#call("DELETE", "/v1/session", null);
     this.#csrf = null;
   }
   /** Redeems an invite for a new member called `name` and a token, returned once. */
   async join(invite, name) {
-    return this.#call("POST", "/v1/join", { invite, name }, isJoinResponse);
+    return this.#call("POST", "/v1/join", isJoinResponse, { body: { invite, name } });
   }
   /** The channels of `board` that hold a thread, in the server's order. */
   async channelList(board, options = {}) {
     const path = `${boardPath(board)}/channel-list${query({ prefix: options.prefix, limit: options.limit })}`;
-    return (await this.#call("GET", path, void 0, isChannelListBody)).channels;
+    return (await this.#call("GET", path, isChannelListBody)).channels;
   }
   /**
    * The threads of every channel under `prefix` (whole path segments), most recent first.
@@ -182,11 +216,29 @@ var Api = class {
    */
   async threads(board, prefix, options = {}) {
     const path = `${boardPath(board)}/channels${query({ prefix, limit: options.limit, before: options.before })}`;
-    return (await this.#call("GET", path, void 0, isChannelsBody)).threads;
+    return (await this.#call("GET", path, isChannelsBody)).threads;
   }
   /** One thread: its root and its replies in log order. */
   async thread(board, id) {
-    return this.#call("GET", `${boardPath(board)}/threads/${encodeURIComponent(id)}`, void 0, isThread);
+    return this.#call("GET", `${boardPath(board)}/threads/${encodeURIComponent(id)}`, isThread);
+  }
+  /** The board itself: whether it is archived (it then takes no posts; reads still work). */
+  async board(board) {
+    return this.#call("GET", boardPath(board), isBoardInfo);
+  }
+  /** Starts a new thread in `channel` (which need not exist yet: a channel exists once it has a thread). */
+  async post(board, content, options) {
+    return this.#send(board, { channel: content.channel, text: content.text, labels: content.labels }, options);
+  }
+  /** Replies in thread `thread`. */
+  async reply(board, content, options) {
+    return this.#send(board, { thread: content.thread, text: content.text, labels: content.labels }, options);
+  }
+  /** A post: 201 for a new message, 200 when the server replays an earlier one with the same key. */
+  async #send(board, body, options) {
+    const headers = { "idempotency-key": options.key };
+    if (options.as !== void 0 && options.as !== null) headers["x-stigmer-as"] = options.as;
+    return this.#call("POST", `${boardPath(board)}/messages`, isPosted, { body, headers });
   }
   /**
    * Board events after a position (ADR 0005): `after` a cursor, `fromNow` (after the head as
@@ -196,16 +248,16 @@ var Api = class {
    */
   async events(board, options) {
     const params = { after: options.after, from_now: options.fromNow === true ? "true" : void 0, timeout_s: options.timeoutS };
-    return this.#call("GET", `${boardPath(board)}/events${query(params)}`, void 0, isEventsBody, options.signal);
+    return this.#call("GET", `${boardPath(board)}/events${query(params)}`, isEventsBody, options.signal === void 0 ? {} : { signal: options.signal });
   }
-  async #call(method, path, body, check, signal) {
-    const headers = { accept: "application/json" };
+  async #call(method, path, check, options = {}) {
+    const headers = { accept: "application/json", ...options.headers };
     if (method !== "GET" && this.#csrf !== null) headers["x-stigmer-csrf"] = this.#csrf;
     const init = { method, headers, credentials: "same-origin", redirect: "error", cache: "no-store" };
-    if (signal !== void 0) init.signal = signal;
-    if (body !== void 0) {
+    if (options.signal !== void 0) init.signal = options.signal;
+    if (options.body !== void 0) {
       headers["content-type"] = "application/json";
-      init.body = JSON.stringify(body);
+      init.body = JSON.stringify(options.body);
     }
     let response;
     try {
@@ -217,9 +269,7 @@ var Api = class {
       this.#csrf = null;
       this.onSessionEnded?.();
     }
-    if (response.status === 400 && await errorCode(response) === "invalid_cursor") throw new InvalidCursor();
-    if (response.status === 429) throw new RateLimited(retryAfter(response));
-    if (!response.ok) throw errorFor(response.status);
+    if (!response.ok) throw await refusal(response);
     if (check === null) return void 0;
     let parsed;
     try {
