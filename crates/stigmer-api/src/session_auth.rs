@@ -142,8 +142,18 @@ async fn session_owner<S: Store + IdentityStore>(
 /// True when `secret` belongs to `found`. Exactly one hash comparison either way: an unknown
 /// session is compared against `UNKNOWN_SESSION_HASH`, so it costs what a wrong secret costs.
 fn secret_matches(found: Option<&Session>, secret: &str) -> bool {
+    secret_matches_with(found, secret, secrets_match)
+}
+
+/// `secret_matches` with the comparison passed in, so a test can count the comparisons and see
+/// the hash each one was against.
+fn secret_matches_with(
+    found: Option<&Session>,
+    secret: &str,
+    compare: impl FnOnce(&str, &[u8; 32]) -> bool,
+) -> bool {
     let stored = found.map_or(&UNKNOWN_SESSION_HASH, |s| &s.secret_hash);
-    black_box(secrets_match(secret, stored)) && found.is_some()
+    black_box(compare(secret, stored)) && found.is_some()
 }
 
 /// The caller and session a cookie value stands for, or `None` for any reason to refuse it.

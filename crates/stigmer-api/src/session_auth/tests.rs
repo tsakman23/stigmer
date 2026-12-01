@@ -89,6 +89,39 @@ fn an_unknown_session_never_matches_even_the_dummy_hash() {
 }
 
 #[test]
+fn an_unknown_session_costs_exactly_one_comparison_against_the_fixed_hash() {
+    let mut seen: Vec<(String, [u8; 32])> = Vec::new();
+    let matched = secret_matches_with(None, "a-secret", |secret, hash| {
+        seen.push((secret.to_owned(), *hash));
+        true
+    });
+    assert!(
+        !matched,
+        "even a comparison that says yes cannot admit an unknown id"
+    );
+    assert_eq!(seen, vec![("a-secret".to_owned(), UNKNOWN_SESSION_HASH)]);
+
+    // A known session: one comparison, against its own hash.
+    let s = generate_session_secret().unwrap();
+    let session = Session {
+        id: s.id,
+        secret_hash: s.hash,
+        credential_id: stigmer_core::TokenId::new("0123456789abcdef").unwrap(),
+        created_at_ms: NOW,
+        expires_at_ms: NOW + 1,
+        last_seen_ms: NOW,
+        revoked_at_ms: None,
+    };
+    let mut seen: Vec<[u8; 32]> = Vec::new();
+    let matched = secret_matches_with(Some(&session), "other", |_, hash| {
+        seen.push(*hash);
+        false
+    });
+    assert!(!matched);
+    assert_eq!(seen, vec![s.hash]);
+}
+
+#[test]
 fn cookie_requests_need_a_matching_origin_and_writes_the_request_token() {
     let session = cookie_session();
     let token = session.csrf.clone();
