@@ -57,6 +57,16 @@ describe("stylesheet contrast", () => {
     expect(pane?.[1]).toMatch(/overflow-anchor:\s*none;/);
   });
 
+  it("keeps the page itself from scrolling: the board's row is the window's, and panes contain their hidden status lines", async () => {
+    // A visually hidden status line is position: absolute; without a positioned pane it sits at
+    // its place in the scrolled content and makes the whole page scroll (seen in a real browser).
+    const css = await stylesheet();
+    const pane = /\n\.pane \{([^}]*)\}/.exec(css);
+    expect(pane?.[1]).toMatch(/position:\s*relative;/);
+    const panes = /\n\.panes \{([^}]*)\}/.exec(css);
+    expect(panes?.[1]).toMatch(/grid-template-rows:\s*minmax\(0, 1fr\);/);
+  });
+
   it("measures contrast correctly", () => {
     expect(contrast("#000000", "#ffffff")).toBeCloseTo(21, 5);
     expect(contrast("#d7dde4", "#ffffff")).toBeLessThan(3);

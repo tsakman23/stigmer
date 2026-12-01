@@ -378,8 +378,10 @@ input:focus-visible {
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(10rem, 14rem) minmax(14rem, 20rem) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 .pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
