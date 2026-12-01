@@ -26,6 +26,8 @@ export type View = "channels" | "threads" | "conversation";
 export type PanesOptions = {
   /** True when the window is narrow enough to show one pane at a time. */
   narrow?: () => boolean;
+  /** Called after Refresh asks the board to reload, so live updates can reconnect too. */
+  onRefresh?: () => void;
 };
 
 /** The browser's answer to the same width rule the stylesheet uses. */
@@ -132,16 +134,30 @@ export function panesView(state: BoardState, options: PanesOptions = {}): HTMLEl
   let view: View = "channels";
   let conversation: { id: string; view: ConversationView } | null = null;
 
-  const refresh = button("Refresh", () => void state.refresh(), "plain");
+  const refresh = button(
+    "Refresh",
+    () => {
+      void state.refresh();
+      options.onRefresh?.();
+    },
+    "plain",
+  );
   const channelsPane = makePane({ tag: "nav", label: "Channels", after: [refresh] });
   const threadsPane = makePane({ tag: "section", label: "Threads", before: [backButton("Back to channels", () => back())] });
   const conversationPane = makePane({ tag: "section", label: "Conversation", before: [backButton("Back to threads", () => back())] });
   const root = h("div", { class: "panes", "data-view": view }, channelsPane.root, threadsPane.root, conversationPane.root);
 
+  /** Tells the board whether its selected channel is in view, for the unread counts. */
+  const viewing = (): void => state.setViewing(!narrow() || view !== "channels");
+
   const show = (next: View): void => {
     view = next;
     setAttr(root, "data-view", view);
+    viewing();
   };
+  viewing();
+
+  conversationPane.root.addEventListener("scroll", () => conversation?.view.scrolled());
 
   /** One pane back (narrow layout), focus on the item that opened the pane left. */
   const back = (): void => {
@@ -207,11 +223,11 @@ export function panesView(state: BoardState, options: PanesOptions = {}): HTMLEl
     const words = { fallback: MESSAGES.channelsFailed };
     if (c.state === "ready" && c.refreshError !== undefined) showFailure(channelsPane, c.refreshError, words, () => state.loadChannels(), true);
     else if (c.state !== "failed") setLiveText(channelsPane.alert, "");
-    if (unchanged(channelsPane, [c.state, c.state === "ready" ? c.value : c, s.channel])) return;
+    if (unchanged(channelsPane, [c.state, c.state === "ready" ? c.value : c, s.channel, s.unread])) return;
     if (c.state === "failed") return showFailure(channelsPane, c.error, words, () => state.loadChannels());
     if (c.state === "loading") return redraw(channelsPane, []);
     if (c.value.length === 0) return redraw(channelsPane, [note(MESSAGES.noChannels)]);
-    const { list, buttons }: ItemList = channelList(c.value, s.channel, selectChannel);
+    const { list, buttons }: ItemList = channelList(c.value, s.channel, s.unread, selectChannel);
     redraw(channelsPane, [list], buttons);
   };
 

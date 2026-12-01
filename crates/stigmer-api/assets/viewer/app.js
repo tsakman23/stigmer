@@ -290,7 +290,11 @@ var MESSAGES = {
   threadNotFound: "This thread was not found, or you cannot see it.",
   boardForbidden: "You do not have permission to read this board.",
   slowDown: "Too many requests. Wait a moment and try again.",
-  unreachableRetry: "Could not reach the server. Check the connection and try again."
+  unreachableRetry: "Could not reach the server. Check the connection and try again.",
+  live: "live",
+  reconnecting: "reconnecting",
+  limited: "paused: too many open waits",
+  limitedHint: "The server is holding as many live connections as it allows. The board still works: Refresh shows new messages, and Retry tries live updates again."
 };
 
 // src/session.ts
@@ -694,9 +698,11 @@ function nameScreen(store, current) {
 
 // src/board.ts
 var THREAD_PAGE = 50;
+var COALESCE_MS = 200;
 var loading = { state: "loading" };
 function begin(previous, keep) {
-  return keep && previous?.state === "ready" ? { state: "ready", value: previous.value, refreshing: true } : loading;
+  if (keep === false || previous?.state !== "ready") return loading;
+  return keep === "quiet" ? previous : { state: "ready", value: previous.value, refreshing: true };
 }
 function failed(now, error) {
   return now?.state === "ready" ? { state: "ready", value: now.value, refreshing: false, refreshError: error } : { state: "failed", error };
@@ -716,9 +722,11 @@ function mergeThreads(listed, page) {
   return merged;
 }
 var BoardState = class {
-  constructor(api, board) {
+  constructor(api, board, options = {}) {
     this.api = api;
     this.board = board;
+    this.#me = options.me ?? null;
+    this.#timers = options.timers ?? null;
   }
   api;
   board;
@@ -730,12 +738,25 @@ var BoardState = class {
     more: { state: "idle" },
     threadId: null,
     threadChannel: null,
-    thread: null
+    thread: null,
+    unread: {}
   };
   #listeners = /* @__PURE__ */ new Set();
   #channelsGen = 0;
   #threadsGen = 0;
   #threadGen = 0;
+  /** Orders quiet thread-list reloads among themselves. */
+  #liveThreadsGen = 0;
+  /** The person's own name: their events are never unread. */
+  #me;
+  #timers;
+  /** The highest seq counted or seen per channel. */
+  #seen = /* @__PURE__ */ new Map();
+  /** Whether the selected channel's threads or the conversation are in view. */
+  #viewing = true;
+  #pending = { channels: false, threads: false, thread: false };
+  #flush = null;
+  #disposed = false;
   get snapshot() {
     return this.#s;
   }
@@ -780,11 +801,12 @@ var BoardState = class {
    */
   async selectChannel(path) {
     const open = this.#s.threadChannel;
+    const unread = this.#unreadSeenUnder(path);
     if (open !== null && !isUnder(open, path)) {
       this.#threadGen++;
-      this.#set({ channel: path, threadId: null, threadChannel: null, thread: null });
+      this.#set({ channel: path, threadId: null, threadChannel: null, thread: null, unread });
     } else {
-      this.#set({ channel: path });
+      this.#set({ channel: path, unread });
     }
     await this.loadThreads();
   }
@@ -812,8 +834,9 @@ var BoardState = class {
     try {
       const page = await this.api.threads(this.board, channel, { limit: THREAD_PAGE, before: last.thread_id });
       if (gen !== this.#threadsGen) return;
+      const now = this.#s.threads;
       this.#set({
-        threads: ready(mergeThreads(threads.value, page)),
+        threads: ready(mergeThreads(now?.state === "ready" ? now.value : threads.value, page)),
         moreThreads: page.length === THREAD_PAGE,
         more: { state: "idle" }
       });
@@ -843,6 +866,228 @@ var BoardState = class {
   async refresh() {
     await Promise.all([this.loadChannels(true), this.loadThreads(true), this.loadThread(true)]);
   }
+  /**
+   * Whether the selected channel's threads or the conversation are in view (the narrow layout
+   * shows one pane at a time). Coming into view marks the selected channel's events seen.
+   */
+  setViewing(viewing) {
+    if (this.#viewing === viewing) return;
+    this.#viewing = viewing;
+    const channel = this.#s.channel;
+    if (viewing && channel !== null) this.#set({ unread: this.#unreadSeenUnder(channel) });
+  }
+  /** The unread counts with every channel under `path` cleared. */
+  #unreadSeenUnder(path) {
+    const next = {};
+    for (const [channel, n] of Object.entries(this.#s.unread)) if (!isUnder(channel, path)) next[channel] = n;
+    return next;
+  }
+  /** Takes in live events: counts unread ones and schedules the reloads they call for. */
+  applyEvents(events) {
+    if (this.#disposed) return;
+    const { channels, channel, threadId } = this.#s;
+    const listed = channels.state === "ready" ? new Set(channels.value.map((c) => c.path)) : null;
+    let unread = null;
+    for (const e of events) {
+      if (listed !== null && !listed.has(e.channel)) this.#pending.channels = true;
+      if (channels.state === "ready" && channel === null) this.#pending.channels = true;
+      if (channel !== null && isUnder(e.channel, channel)) this.#pending.threads = true;
+      if (threadId !== null && e.thread_id === threadId) this.#pending.thread = true;
+      if (e.seq <= (this.#seen.get(e.channel) ?? 0)) continue;
+      this.#seen.set(e.channel, e.seq);
+      const inView = this.#viewing && channel !== null && isUnder(e.channel, channel);
+      if (inView || e.actor === this.#me) continue;
+      unread ??= { ...this.#s.unread };
+      unread[e.channel] = (unread[e.channel] ?? 0) + 1;
+    }
+    if (unread !== null) this.#set({ unread });
+    const p = this.#pending;
+    if ((p.channels || p.threads || p.thread) && this.#flush === null) {
+      if (this.#timers === null) this.#reload();
+      else this.#flush = this.#timers.setTimeout(() => this.#reload(), COALESCE_MS);
+    }
+  }
+  /** Runs the reloads the last burst of events called for, once each. */
+  #reload() {
+    this.#flush = null;
+    if (this.#disposed) return;
+    const p = this.#pending;
+    this.#pending = { channels: false, threads: false, thread: false };
+    if (p.channels) void this.loadChannels("quiet");
+    if (p.threads) void this.#reloadThreads();
+    if (p.thread) void this.loadThread("quiet");
+  }
+  /**
+   * Reloads the first page of the selected channel's threads quietly and merges it by thread id
+   * with what is listed: the page's threads first (newest activity), then the rest as they were.
+   */
+  async #reloadThreads() {
+    const channel = this.#s.channel;
+    if (channel === null) return;
+    const gen = this.#threadsGen;
+    const live = ++this.#liveThreadsGen;
+    let page;
+    try {
+      page = await this.api.threads(this.board, channel, { limit: THREAD_PAGE });
+    } catch (error) {
+      if (gen === this.#threadsGen && live === this.#liveThreadsGen) this.#set({ threads: failed(this.#s.threads, error) });
+      return;
+    }
+    if (gen !== this.#threadsGen || live !== this.#liveThreadsGen || this.#disposed) return;
+    const now = this.#s.threads;
+    const fresh = new Set(page.map((t) => t.thread_id));
+    const rest = now?.state === "ready" ? now.value.filter((t) => !fresh.has(t.thread_id)) : [];
+    this.#set({ threads: ready([...page, ...rest]), moreThreads: this.#s.moreThreads || page.length === THREAD_PAGE });
+  }
+  /** Stops reacting: a pending reload is cancelled and later events are ignored. */
+  dispose() {
+    this.#disposed = true;
+    if (this.#flush !== null) this.#timers?.clearTimeout(this.#flush);
+    this.#flush = null;
+  }
+};
+
+// src/live.ts
+var CHUNK_SECONDS = 25;
+var BACKOFF = { minMs: 1e3, maxMs: 3e4 };
+var realTimers = {
+  setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+  clearTimeout: (id) => globalThis.clearTimeout(id)
+};
+var Live = class {
+  constructor(api, board, handlers, options = {}) {
+    this.api = api;
+    this.board = board;
+    this.handlers = handlers;
+    this.#chunkSeconds = options.chunkSeconds ?? CHUNK_SECONDS;
+    this.#backoff = options.backoff ?? BACKOFF;
+    this.#timers = options.timers ?? realTimers;
+    this.#visibility = options.visibility ?? null;
+    this.#delayMs = this.#backoff.minMs;
+  }
+  api;
+  board;
+  handlers;
+  #chunkSeconds;
+  #backoff;
+  #timers;
+  #visibility;
+  #start = { kind: "now" };
+  #running = false;
+  #stopped = false;
+  /** Hidden: nothing is in flight until the page is shown again. */
+  #paused = false;
+  #status = null;
+  #delayMs;
+  #request = null;
+  #timer = null;
+  #unsubscribe = null;
+  /** Bumped whenever what is in flight is abandoned; an answer for an older run is dropped. */
+  #run = 0;
+  /** The last status reported, or null before the first answer. */
+  get status() {
+    return this.#status;
+  }
+  /** Starts following the board. Calling it again, or after stop(), does nothing. */
+  start() {
+    if (this.#running || this.#stopped) return;
+    this.#running = true;
+    if (this.#visibility !== null) this.#unsubscribe = this.#visibility.subscribe(() => this.#visibilityChanged());
+    this.#connect();
+  }
+  /** Stops for good: aborts the pending request and cancels any retry. No handler is called after. */
+  stop() {
+    this.#stopped = true;
+    this.#running = false;
+    this.#halt();
+    this.#unsubscribe?.();
+    this.#unsubscribe = null;
+  }
+  /** Connects again now, from the last cursor: after "limited", or to skip a backoff delay. */
+  retry() {
+    if (!this.#running) return;
+    this.#delayMs = this.#backoff.minMs;
+    this.#connect();
+  }
+  /** Abandons what is in flight: the request is aborted and a pending retry cancelled. */
+  #halt() {
+    this.#run++;
+    this.#request?.abort();
+    this.#request = null;
+    if (this.#timer !== null) this.#timers.clearTimeout(this.#timer);
+    this.#timer = null;
+  }
+  #connect() {
+    this.#halt();
+    this.#paused = this.#visibility?.hidden() ?? false;
+    if (this.#paused) return;
+    void this.#loop(this.#run);
+  }
+  #visibilityChanged() {
+    if (!this.#running) return;
+    if (this.#visibility?.hidden() === true) {
+      this.#halt();
+      this.#paused = true;
+    } else if (this.#paused && this.#status !== "limited") {
+      this.#connect();
+    }
+  }
+  #setStatus(status) {
+    if (this.#status === status) return;
+    this.#status = status;
+    this.handlers.onStatus(status);
+  }
+  /** One read that does not wait, then waits, until `run` is abandoned or a request fails. */
+  async #loop(run) {
+    let timeoutS = 0;
+    for (; ; ) {
+      const start = this.#start;
+      const request = new AbortController();
+      this.#request = request;
+      let answer;
+      try {
+        answer = await this.api.events(this.board, {
+          ...start.kind === "after" ? { after: start.cursor } : {},
+          ...start.kind === "now" ? { fromNow: true } : {},
+          timeoutS,
+          signal: request.signal
+        });
+      } catch (err) {
+        if (run === this.#run) this.#failed(err);
+        return;
+      }
+      if (run !== this.#run) return;
+      if (answer.cursor !== null) this.#start = { kind: "after", cursor: answer.cursor };
+      else if (start.kind === "now") this.#start = { kind: "beginning" };
+      this.#delayMs = this.#backoff.minMs;
+      this.#setStatus("live");
+      if (run !== this.#run) return;
+      if (answer.events.length > 0) this.handlers.onEvents(answer.events);
+      if (run !== this.#run) return;
+      timeoutS = this.#chunkSeconds;
+    }
+  }
+  #failed(err) {
+    this.#request = null;
+    if (err instanceof Unauthorized) return;
+    if (err instanceof RateLimited) {
+      this.#setStatus("limited");
+      return;
+    }
+    if (err instanceof InvalidCursor) {
+      this.#start = { kind: "now" };
+      this.handlers.onResync();
+      if (this.#running) this.#connect();
+      return;
+    }
+    this.#setStatus("reconnecting");
+    const delay = this.#delayMs;
+    this.#delayMs = Math.min(delay * 2, this.#backoff.maxMs);
+    this.#timer = this.#timers.setTimeout(() => {
+      this.#timer = null;
+      this.#connect();
+    }, delay);
+  }
 };
 
 // src/text.ts
@@ -866,6 +1111,37 @@ function displayText(raw) {
     out.push(needsEscape(ch, cp) ? "\\u{" + cp.toString(16) + "}" : ch);
   }
   return out.join("");
+}
+
+// src/ui/live-status.ts
+function liveIndicator(onRetry, fallback) {
+  const text = h("span", { class: "live-text" });
+  const pill = h("span", { class: "live-pill", "data-state": "none" }, h("span", { class: "live-dot", "aria-hidden": "true" }), text);
+  const region = h("span", { class: "live-status", role: "status" }, pill);
+  const retry = button("Retry", onRetry, "plain");
+  setAttr(retry, "class", "button plain live-retry");
+  setAttr(retry, "aria-describedby", "live-hint");
+  const hint = h("span", { id: "live-hint", class: "visually-hidden" }, MESSAGES.limitedHint);
+  const root2 = h("span", { class: "live" }, region);
+  return {
+    root: root2,
+    set(status) {
+      setAttr(pill, "data-state", status);
+      const words = MESSAGES[status];
+      if (text.textContent !== words) text.textContent = words;
+      if (status === "limited") {
+        setAttr(pill, "title", MESSAGES.limitedHint);
+        if (!root2.contains(retry)) root2.append(retry, hint);
+      } else {
+        setAttr(pill, "title", "");
+        if (root2.contains(retry)) {
+          const focused = document.activeElement === retry;
+          root2.replaceChildren(region);
+          if (focused) fallback.focus();
+        }
+      }
+    }
+  };
 }
 
 // src/ui/format.ts
@@ -897,12 +1173,28 @@ function itemList(entries, spec) {
 }
 
 // src/ui/channels.ts
-function channelList(channels, selected, onSelect) {
+var badgeText = (n) => n > 99 ? "99+" : String(n);
+function badge(n, path) {
+  return h(
+    "span",
+    { class: "badge" },
+    h("span", { "aria-hidden": "true" }, badgeText(n)),
+    h("span", { class: "visually-hidden" }, `${n} unread in ${displayText(path)}`)
+  );
+}
+function channelList(channels, selected, unread, onSelect) {
   return itemList(channels, {
     key: (c) => c.path,
     current: selected,
     kind: "channel",
-    content: (c) => [h("span", { class: "path" }, displayText(c.path)), h("span", { class: "count" }, count(c.thread_count, "thread", "threads"))],
+    content: (c) => {
+      const parts = [h("span", { class: "path" }, displayText(c.path))];
+      const side = h("span", { class: "side" }, h("span", { class: "count" }, count(c.thread_count, "thread", "threads")));
+      const n = unread[c.path] ?? 0;
+      if (n > 0) side.append(badge(n, c.path));
+      parts.push(side);
+      return parts;
+    },
     onPick: (c) => onSelect(c.path)
   });
 }
@@ -948,13 +1240,28 @@ function messageItem(m) {
 
 // src/ui/conversation.ts
 var MESSAGE_PAGE = 200;
+var BOTTOM_SLACK_PX = 32;
+function atBottom(el) {
+  const { scrollTop, scrollHeight, clientHeight } = el;
+  if (typeof scrollTop !== "number" || typeof scrollHeight !== "number" || typeof clientHeight !== "number") return true;
+  return scrollHeight - scrollTop - clientHeight <= BOTTOM_SLACK_PX;
+}
+function toBottom(el) {
+  if (typeof el.scrollHeight === "number") el.scrollTop = el.scrollHeight;
+}
+var newMessages = (n) => `${n} new ${n === 1 ? "message" : "messages"}`;
 function conversationView(thread, scroller, heading2) {
+  const pane = scroller;
   let messages = [thread.root, ...thread.replies];
   let start = Math.max(0, messages.length - MESSAGE_PAGE);
+  let unseen = 0;
   const list = h("ol", { class: "messages" }, ...messages.slice(start).map(messageItem));
   const earlier = h("button", { type: "button", class: "button plain earlier" }, "Show earlier messages");
   const top = h("div", { class: "earlier-bar" });
-  const root2 = h("div", { class: "conversation" }, top, list);
+  const jump = h("button", { type: "button", class: "button primary jump" });
+  const bottom = h("div", { class: "new-bar" });
+  const said = h("p", { class: "visually-hidden", role: "status" });
+  const root2 = h("div", { class: "conversation" }, top, list, bottom, said);
   const mark = () => {
     setAttr(list, "class", start > 0 ? "messages has-earlier" : "messages");
     if (start > 0) {
@@ -963,6 +1270,14 @@ function conversationView(thread, scroller, heading2) {
     } else {
       top.replaceChildren();
     }
+  };
+  const markUnseen = () => {
+    if (unseen === 0) {
+      bottom.replaceChildren();
+      return;
+    }
+    jump.textContent = newMessages(unseen);
+    if (bottom.childNodes.length === 0) bottom.append(jump);
   };
   earlier.addEventListener("click", () => {
     const n = Math.min(MESSAGE_PAGE, start);
@@ -973,15 +1288,38 @@ function conversationView(thread, scroller, heading2) {
     if (typeof before === "number" && typeof scroller.scrollHeight === "number") scroller.scrollTop += scroller.scrollHeight - before;
     if (start === 0) heading2.focus({ preventScroll: true });
   });
+  jump.addEventListener("click", () => {
+    unseen = 0;
+    markUnseen();
+    toBottom(pane);
+    heading2.focus({ preventScroll: true });
+  });
   mark();
   return {
     root: root2,
     update(next) {
       const all = [next.root, ...next.replies];
       if (all.length < messages.length || messages.some((m, i) => all[i]?.id !== m.id)) return false;
+      const added = all.length - messages.length;
+      if (added === 0) return true;
+      const following = atBottom(pane);
       list.append(...all.slice(messages.length).map(messageItem));
       messages = all;
+      if (following) {
+        toBottom(pane);
+        said.textContent = `${newMessages(added)} in this thread`;
+      } else {
+        unseen += added;
+        markUnseen();
+        said.textContent = `${newMessages(unseen)} in this thread`;
+      }
       return true;
+    },
+    scrolled() {
+      if (unseen > 0 && atBottom(pane)) {
+        unseen = 0;
+        markUnseen();
+      }
     }
   };
 }
@@ -1065,15 +1403,26 @@ function panesView(state, options = {}) {
   const narrow = options.narrow ?? narrowWindow;
   let view = "channels";
   let conversation = null;
-  const refresh = button("Refresh", () => void state.refresh(), "plain");
+  const refresh = button(
+    "Refresh",
+    () => {
+      void state.refresh();
+      options.onRefresh?.();
+    },
+    "plain"
+  );
   const channelsPane = makePane({ tag: "nav", label: "Channels", after: [refresh] });
   const threadsPane = makePane({ tag: "section", label: "Threads", before: [backButton("Back to channels", () => back())] });
   const conversationPane = makePane({ tag: "section", label: "Conversation", before: [backButton("Back to threads", () => back())] });
   const root2 = h("div", { class: "panes", "data-view": view }, channelsPane.root, threadsPane.root, conversationPane.root);
+  const viewing = () => state.setViewing(!narrow() || view !== "channels");
   const show = (next) => {
     view = next;
     setAttr(root2, "data-view", view);
+    viewing();
   };
+  viewing();
+  conversationPane.root.addEventListener("scroll", () => conversation?.view.scrolled());
   const back = () => {
     const s = state.snapshot;
     if (view === "conversation") {
@@ -1127,11 +1476,11 @@ function panesView(state, options = {}) {
     const words = { fallback: MESSAGES.channelsFailed };
     if (c.state === "ready" && c.refreshError !== void 0) showFailure(channelsPane, c.refreshError, words, () => state.loadChannels(), true);
     else if (c.state !== "failed") setLiveText(channelsPane.alert, "");
-    if (unchanged(channelsPane, [c.state, c.state === "ready" ? c.value : c, s.channel])) return;
+    if (unchanged(channelsPane, [c.state, c.state === "ready" ? c.value : c, s.channel, s.unread])) return;
     if (c.state === "failed") return showFailure(channelsPane, c.error, words, () => state.loadChannels());
     if (c.state === "loading") return redraw(channelsPane, []);
     if (c.value.length === 0) return redraw(channelsPane, [note(MESSAGES.noChannels)]);
-    const { list, buttons } = channelList(c.value, s.channel, selectChannel);
+    const { list, buttons } = channelList(c.value, s.channel, s.unread, selectChannel);
     redraw(channelsPane, [list], buttons);
   };
   const drawThreads = (s) => {
@@ -1202,13 +1551,49 @@ function boardOf(state) {
   if (state.mode === "local") return "main";
   return state.me?.scope === "board" ? state.me.board ?? null : null;
 }
-function boardBody(store, state, options) {
+function boardBody(store, state, options, title) {
   const board = boardOf(state);
-  if (board === null) return h("p", { class: "placeholder" }, MESSAGES.boardsLater);
-  const boardState = new BoardState(store.api, board);
-  const view = panesView(boardState, options);
+  if (board === null) return { root: h("p", { class: "placeholder" }, MESSAGES.boardsLater), status: null, dispose: () => {
+  } };
+  const timers = options.timers;
+  const boardState = new BoardState(store.api, board, { me: state.me?.principal ?? null, ...timers ? { timers } : {} });
+  let live = null;
+  const indicator = liveIndicator(() => live?.retry(), title);
+  live = new Live(
+    store.api,
+    board,
+    {
+      onEvents: (events) => boardState.applyEvents(events),
+      onStatus: (status) => indicator.set(status),
+      onResync: () => void boardState.refresh()
+    },
+    {
+      ...options.live,
+      ...timers ? { timers } : {},
+      ...options.visibility ? { visibility: options.visibility } : {}
+    }
+  );
+  const unsubscribe = boardState.subscribe((s) => {
+    if (s.channels.state === "ready") live?.start();
+  });
+  const panesOptions = {
+    ...options.narrow ? { narrow: options.narrow } : {},
+    // Refresh reloads the lists; a feed that is not live reconnects now.
+    onRefresh: () => {
+      if (live !== null && live.status !== "live") live.retry();
+    }
+  };
+  const view = panesView(boardState, panesOptions);
   void boardState.loadChannels();
-  return view;
+  return {
+    root: view,
+    status: indicator.root,
+    dispose: () => {
+      live?.stop();
+      unsubscribe();
+      boardState.dispose();
+    }
+  };
 }
 function shellScreen(store, state, options = {}) {
   const error = alertLine();
@@ -1228,21 +1613,12 @@ function shellScreen(store, state, options = {}) {
     }),
     "plain"
   );
-  const root2 = h(
-    "div",
-    { class: "shell" },
-    h(
-      "header",
-      { class: "topbar" },
-      brand(),
-      title,
-      h("span", { class: "spacer" }),
-      who,
-      leave
-    ),
-    h("main", { class: "board" }, error, boardBody(store, state, options))
-  );
-  return { root: root2, focus: title };
+  const body = boardBody(store, state, options, title);
+  const bar = h("header", { class: "topbar" }, brand(), title);
+  if (body.status !== null) bar.append(body.status);
+  bar.append(h("span", { class: "spacer" }), who, leave);
+  const root2 = h("div", { class: "shell" }, bar, h("main", { class: "board" }, error, body.root));
+  return { root: root2, focus: title, dispose: body.dispose };
 }
 
 // src/ui/signin.ts
@@ -1287,6 +1663,16 @@ function signInScreen(store, notice, onJoin) {
 }
 
 // src/ui/app.ts
+function visibilityOf(events) {
+  return {
+    hidden: () => events.visibilityState === "hidden",
+    subscribe(fn) {
+      events.addEventListener("visibilitychange", fn);
+      return () => events.removeEventListener("visibilitychange", fn);
+    }
+  };
+}
+var sameSignIn = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 var ANNOUNCE_DELAY_MS = 100;
 function browserClipboard(text) {
   const clipboard = globalThis.navigator?.clipboard;
@@ -1296,7 +1682,12 @@ function centred(screen) {
   return { ...screen, root: h("main", { class: "centre" }, screen.root) };
 }
 function mount(root2, store, host) {
+  let current = null;
+  let shown = null;
   const show = (screen) => {
+    current?.dispose?.();
+    current = screen;
+    shown = null;
     root2.replaceChildren(screen.root);
     screen.focus?.focus();
     const message = screen.announce;
@@ -1336,7 +1727,16 @@ function mount(root2, store, host) {
         signedOut(phase.notice);
         return;
       case "signed-in":
-        show(shellScreen(store, phase.state, host.narrow === void 0 ? {} : { narrow: host.narrow }));
+        if (shown !== null && sameSignIn(shown, phase.state)) return;
+        show(
+          shellScreen(store, phase.state, {
+            ...host.narrow ? { narrow: host.narrow } : {},
+            ...host.timers ? { timers: host.timers } : {},
+            ...host.live ? { live: host.live } : {},
+            ...host.events ? { visibility: visibilityOf(host.events) } : {}
+          })
+        );
+        shown = phase.state;
         return;
     }
   };
@@ -1345,12 +1745,22 @@ function mount(root2, store, host) {
   host.events?.addEventListener("visibilitychange", () => {
     if (host.events?.visibilityState === "visible") void store.check();
   });
+  return {
+    dispose() {
+      current?.dispose?.();
+      current = null;
+      shown = null;
+    }
+  };
 }
 
 // src/main.ts
 var root = document.getElementById("app");
 if (root !== null) {
   const store = new SessionStore(new Api(""));
-  mount(root, store, { copy: browserClipboard, events: document });
+  const page = mount(root, store, { copy: browserClipboard, events: document });
+  globalThis.addEventListener("pagehide", (event) => {
+    if (!event.persisted) page.dispose();
+  });
   void store.load();
 }

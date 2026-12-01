@@ -8,6 +8,7 @@ import { SessionStore } from "../src/session";
 import { mount } from "../src/ui/app";
 import { AT, mid } from "./board-fixtures";
 import { FakeElement, fakeDocument, type FakeDocument } from "./fake-dom";
+import { FakeTimers } from "./timers";
 
 export type Call = { method: string; url: string; headers: Record<string, string>; body: string | null; init: RequestInit };
 export type Reply = { status: number; body?: unknown } | "unreachable";
@@ -257,12 +258,19 @@ export function harness(routes: Routes, saved: Record<string, string> = {}, opti
   }
   const feed = new FakeFeed();
   const { fetchFn, calls } = serverFetch(routes, feed);
+  const timers = new FakeTimers();
   const copied: string[] = [];
   const copy = vi.fn(async (text: string) => void copied.push(text));
   const root = doc.createElement("div");
   const store = new SessionStore(new Api("", fetchFn));
   const narrow = options.narrow ?? false;
-  mount(root as unknown as HTMLElement, store, { copy, events: doc as unknown as Document, announceDelayMs: 0, narrow: () => narrow });
+  const page = mount(root as unknown as HTMLElement, store, {
+    copy,
+    events: doc as unknown as Document,
+    announceDelayMs: 0,
+    narrow: () => narrow,
+    timers,
+  });
 
   return {
     doc,
@@ -279,6 +287,9 @@ export function harness(routes: Routes, saved: Record<string, string> = {}, opti
     copied,
     /** The board's event feed: push() posts, expire() ends a wait chunk, faults fail requests. */
     feed,
+    /** The page's timers (backoff, coalescing): advance() moves them. */
+    timers,
+    page,
     /** Loads the page and lets it settle. */
     async load() {
       await store.load();

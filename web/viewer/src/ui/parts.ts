@@ -9,7 +9,13 @@ import { MESSAGES } from "../messages";
  * its heading), and a message to announce once it is on the page. The message goes into an
  * alert line that was attached empty, which screen readers announce reliably.
  */
-export type Screen = { root: HTMLElement; focus?: HTMLElement; announce?: { line: HTMLElement; text: string } };
+export type Screen = {
+  root: HTMLElement;
+  focus?: HTMLElement;
+  announce?: { line: HTMLElement; text: string };
+  /** Called when the screen is replaced: stops what it started (live updates, timers). */
+  dispose?: () => void;
+};
 
 /** The brand: a mark drawn by the stylesheet and the name. */
 export function brand(): HTMLElement {
