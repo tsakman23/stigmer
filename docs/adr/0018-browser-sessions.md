@@ -102,9 +102,13 @@ headers are sent: the API is same-origin for browsers.
   cost what they did.
 - Sessions live in the database, so with Postgres every server sharing it accepts every session,
   and a sign-out or revocation on one server ends the session on all of them.
-- `Secure` cookies need HTTPS (or `localhost`). Behind a TLS-terminating proxy
-  ([0010](0010-tls-and-trusted-proxy.md)) the proxy must pass the original `Host`, as the Origin
-  check compares against it.
+- Behind a TLS-terminating proxy ([0010](0010-tls-and-trusted-proxy.md)) the proxy must forward
+  the original `Host`, as the Origin check compares against it: the host and port in a cookie
+  request's `Origin` must equal `Host` exactly (letter case aside), and default ports are not
+  normalised, so `Origin: https://x` with `Host: x:443` is refused.
+- The cookie is `Secure` with the `__Host-` prefix, so browsers keep it only over HTTPS (or on
+  `localhost`): a trusted-proxy deployment that browsers reach over plain HTTP on a real host name
+  will not keep it, and needs TLS at the proxy. Bearer clients are unaffected.
 - The viewer is the first client. Single sign-on (M5) can reuse the table, the cookie and the
   request token, and only change how a session is started and what it may span (today one
   credential, so one board or the instance).
