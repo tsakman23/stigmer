@@ -67,10 +67,3 @@ export function boardRoutes(extra: Routes = {}): Routes {
     ...extra,
   };
 }
-
-/** A promise you settle by hand, to hold a request open. */
-export function deferred<T>() {
-  let resolve!: (v: T) => void;
-  const promise = new Promise<T>((r) => (resolve = r));
-  return { promise, resolve };
-}

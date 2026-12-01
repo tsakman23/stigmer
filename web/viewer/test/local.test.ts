@@ -20,11 +20,8 @@ describe("local mode", () => {
     expect(h.doc.activeElement).toBe(h.root.byId("local-name"));
     h.type("local-name", "alice");
     await h.click("Continue");
-    const calls = h.calls.map((c) => `${c.method} ${c.url}`);
-    expect(calls[0]).toBe("GET /v1/whoami");
-    // Then only reads of board main.
-    expect(calls.slice(1).length).toBeGreaterThan(0);
-    expect(calls.slice(1).every((c) => c.startsWith("GET /v1/boards/main/"))).toBe(true);
+    // Then the board opens: board main's channel list (this fake server has none, so nothing more).
+    expect(h.calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET /v1/whoami", "GET /v1/boards/main/channel-list"]);
   });
 
   it("saves only a valid name, under its key, and nothing else", async () => {
@@ -67,7 +64,12 @@ describe("local mode", () => {
     h.type("local-name", "carol");
     await h.click("Continue");
     expect(h.text()).toContain("you: carol");
-    expect(h.calls.every((c) => c.method === "GET")).toBe(true);
+    // whoami, then the board opened once for bob and once for carol: no write, nothing else.
+    expect(h.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET /v1/whoami",
+      "GET /v1/boards/main/channel-list",
+      "GET /v1/boards/main/channel-list",
+    ]);
   });
 
   it("reads local mode from an older server without the mode field", async () => {

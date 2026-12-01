@@ -118,10 +118,12 @@ describe("network sign-in", () => {
     });
     await h.load();
     expect(h.text()).toContain("you: alice human");
-    const calls = h.calls.map((c) => `${c.method} ${c.url}`);
-    expect(calls.slice(0, 2)).toEqual(["GET /v1/whoami", "GET /v1/session"]);
-    // Everything after that reads the board.
-    expect(calls.slice(2).every((c) => c.startsWith("GET /v1/boards/main/"))).toBe(true);
+    // Then the board opens: its channel list (this fake server has none, so nothing more).
+    expect(h.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET /v1/whoami",
+      "GET /v1/session",
+      "GET /v1/boards/main/channel-list",
+    ]);
   });
 
   it("renders server-supplied names with markup as text", async () => {

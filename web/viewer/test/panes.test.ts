@@ -11,7 +11,6 @@ import {
   THREAD,
   boardRoutes,
   channelListUrl,
-  deferred,
   mid,
   ok,
   summary,
@@ -20,7 +19,7 @@ import {
 } from "./board-fixtures";
 import { SESSION_ALICE, WHOAMI_LOCAL } from "./fixtures";
 import type { FakeElement } from "./fake-dom";
-import { harness, type Harness, type Reply, type Routes } from "./harness";
+import { harness, held, type Harness, type Routes } from "./harness";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -135,12 +134,12 @@ describe("the panes", () => {
   });
 
   it("says Loading... politely while a list loads", async () => {
-    const pending = deferred<Reply>();
-    const h = await open(boardRoutes({ [channelListUrl]: () => pending.promise }));
+    const pending = held();
+    const h = await open(boardRoutes({ [channelListUrl]: pending }));
     const channels = pane(h, "Channels");
     const status = channels.descendants().find((e) => e.getAttribute("role") === "status");
     expect(status?.textContent).toBe("Loading...");
-    pending.resolve(ok({ channels: CHANNELS }));
+    pending.release(ok({ channels: CHANNELS }));
     await h.settle();
     expect(statusOf(channels)).toBe("");
     expect(items(channels)).toHaveLength(3);
@@ -211,13 +210,13 @@ describe("the panes", () => {
   });
 
   it("ignores an answer for a channel that is no longer selected", async () => {
-    const slow = deferred<Reply>();
-    const h = await open(boardRoutes({ [threadsUrl("ops/deploy")]: () => slow.promise }));
+    const slow = held();
+    const h = await open(boardRoutes({ [threadsUrl("ops/deploy")]: slow }));
     items(pane(h, "Channels"))[1]!.click();
     await h.settle();
     items(pane(h, "Channels"))[0]!.click();
     await h.settle();
-    slow.resolve(ok({ threads: [summary(9, { root_text_preview: "stale" })] }));
+    slow.release(ok({ threads: [summary(9, { root_text_preview: "stale" })] }));
     await h.settle();
     expect(pane(h, "Threads").textContent).not.toContain("stale");
     expect(current(pane(h, "Channels"))).toEqual(["research/tls2 threads"]);
