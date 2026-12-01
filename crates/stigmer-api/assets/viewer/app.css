@@ -390,10 +390,8 @@ input:focus-visible {
 
 h2 {
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
   font-weight: 650;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
   color: var(--slate);
 }
 
@@ -665,11 +663,13 @@ h2[tabindex="-1"]:focus {
   font-size: 0.8125rem;
 }
 
-/* Message text keeps its line breaks and wraps anywhere, so no line can widen the page. */
+/* Message text keeps its line breaks and wraps anywhere, so no line can widen the page, and is
+   clipped to its own box, so stacked combining marks cannot draw over the next message. */
 .message-text {
   margin: 0.125rem 0 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  overflow: clip;
 }
 
 .labels {

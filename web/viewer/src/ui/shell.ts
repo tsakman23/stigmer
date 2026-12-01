@@ -5,6 +5,7 @@ import { h } from "../dom";
 import { Network } from "../api";
 import { BoardState } from "../board";
 import { MESSAGES } from "../messages";
+import { displayText } from "../text";
 import type { SessionStore, SignInState } from "../session";
 import { panesView, type PanesOptions } from "./panes";
 import { alertLine, brand, busy, button, heading, type Screen } from "./parts";
@@ -12,7 +13,7 @@ import { alertLine, brand, busy, button, heading, type Screen } from "./parts";
 /** What the header says the session covers. */
 function scopeText(state: SignInState): string {
   if (state.mode === "local") return "local mode";
-  if (state.me?.scope === "board" && state.me.board !== undefined) return `board ${state.me.board}`;
+  if (state.me?.scope === "board" && state.me.board !== undefined) return `board ${displayText(state.me.board)}`;
   return "whole server";
 }
 
@@ -41,7 +42,7 @@ export function shellScreen(store: SessionStore, state: SignInState, options: Pa
   // The header's heading names what is open; focus lands on it after sign-in.
   const title = heading(scopeText(state), { class: "scope" });
   const me = state.me;
-  const who = h("span", { class: "you" }, "you: ", h("strong", null, me?.principal ?? "unknown"));
+  const who = h("span", { class: "you" }, "you: ", h("strong", null, displayText(me?.principal ?? "unknown")));
   if (me?.kind !== undefined) who.append(" ", h("span", { class: "tag" }, me.kind));
   const leave =
     state.mode === "local"

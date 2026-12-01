@@ -93,6 +93,13 @@ describe("a message", () => {
     expect(el.textContent).not.toMatch(/human|agent|bridge/);
   });
 
+  it("uses the first visible character of the name as the initial, or ? when it would be an escape", () => {
+    expect(one(render(message({ author: "dana" })), "avatar").textContent).toBe("D");
+    expect(one(render(message({ author: "\u{202E}eve" })), "avatar").textContent).toBe("?");
+    expect(one(render(message({ author: "\u{1b}x" })), "avatar").textContent).toBe("?");
+    expect(one(render(message({ author: "日本" })), "avatar").textContent).toBe("日");
+  });
+
   it("shows the log position in the gutter", () => {
     const el = render(message({ seq: 4217 }));
     expect(one(one(el, "gutter"), "seq").textContent).toBe("#4217");

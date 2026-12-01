@@ -818,6 +818,9 @@ var BoardState = class {
 
 // src/text.ts
 var FORMAT = /^\p{Cf}$/u;
+function isEscaped(ch) {
+  return needsEscape(ch, ch.codePointAt(0) ?? 0);
+}
 function needsEscape(ch, cp) {
   if (cp === 10 || cp === 9) return false;
   if (cp < 32 || cp >= 127 && cp <= 159) return true;
@@ -888,8 +891,8 @@ function avatarClass(kind) {
   }
 }
 function initial(name) {
-  const first = Array.from(displayText(name))[0] ?? "?";
-  return first.toUpperCase();
+  const first = Array.from(name)[0];
+  return first === void 0 || isEscaped(first) ? "?" : first.toUpperCase();
 }
 function messageItem(m) {
   const head = h("p", { class: "message-head" }, h("span", { class: "author" }, displayText(m.author)));
@@ -1163,7 +1166,7 @@ function panesView(state, options = {}) {
 // src/ui/shell.ts
 function scopeText(state) {
   if (state.mode === "local") return "local mode";
-  if (state.me?.scope === "board" && state.me.board !== void 0) return `board ${state.me.board}`;
+  if (state.me?.scope === "board" && state.me.board !== void 0) return `board ${displayText(state.me.board)}`;
   return "whole server";
 }
 function boardOf(state) {
@@ -1182,7 +1185,7 @@ function shellScreen(store, state, options = {}) {
   const error = alertLine();
   const title = heading(scopeText(state), { class: "scope" });
   const me = state.me;
-  const who = h("span", { class: "you" }, "you: ", h("strong", null, me?.principal ?? "unknown"));
+  const who = h("span", { class: "you" }, "you: ", h("strong", null, displayText(me?.principal ?? "unknown")));
   if (me?.kind !== void 0) who.append(" ", h("span", { class: "tag" }, me.kind));
   const leave = state.mode === "local" ? button("Change name", () => void store.signOut(), "plain") : button(
     "Sign out",

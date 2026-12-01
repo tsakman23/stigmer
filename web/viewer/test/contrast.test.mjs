@@ -1,7 +1,8 @@
 // Plain JavaScript so it can read the stylesheet without Node's type definitions.
 //
 // The borders that mark a control (inputs, plain buttons) and the accent (focus ring, primary
-// buttons, links) must keep 3:1 against every surface they sit on, light and dark (WCAG 1.4.11).
+// buttons, links, the selected item's bar) must keep 3:1 against every surface they sit on,
+// light and dark (WCAG 1.4.11), and text on the selected item's tint 4.5:1 (WCAG 1.4.3).
 import { readFile } from "node:fs/promises";
 
 import { describe, expect, it } from "vitest";
@@ -29,11 +30,13 @@ describe("stylesheet contrast", () => {
         if (m === null) throw new Error("no --" + name + " in " + theme);
         return m[1];
       };
-      for (const part of ["control", "accent"]) {
-        for (const surface of ["paper", "mist"]) {
+      for (const [part, surfaces] of [["control", ["paper", "mist"]], ["accent", ["paper", "mist", "selected"]]]) {
+        for (const surface of surfaces) {
           expect(contrast(colour(part), colour(surface)), theme + " " + part + " on " + surface).toBeGreaterThanOrEqual(3);
         }
       }
+      // Text on the selected item's tint: body text contrast.
+      expect(contrast(colour("ink"), colour("selected")), theme + " ink on selected").toBeGreaterThanOrEqual(4.5);
     }
   });
 

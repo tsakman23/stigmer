@@ -60,6 +60,20 @@ describe("network sign-in", () => {
     expect(h.text()).toContain("you: alice human");
   });
 
+  it("shows the board and the name in the header through the same safe text as messages", async () => {
+    const h = harness({
+      ...SIGNED_OUT,
+      "POST /v1/session": { status: 200, body: { ...SESSION_ALICE, principal: "al\u{202E}ice", scope: { board: "ma\u{200B}in" } } },
+    });
+    await h.load();
+    h.type("token", TOKEN);
+    await h.click("Sign in");
+    const header = h.root.descendants().find((e) => e.tagName === "header")!;
+    expect(header.textContent).toContain("board ma\\u{200b}in");
+    expect(header.textContent).toContain("you: al\\u{202e}ice");
+    expect(header.textContent).not.toContain("\u{202E}");
+  });
+
   it("names the whole server for the instance credential", async () => {
     const h = harness({
       ...SIGNED_OUT,

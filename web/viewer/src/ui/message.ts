@@ -4,7 +4,7 @@
 
 import type { Message, PrincipalKind } from "../api";
 import { h } from "../dom";
-import { displayText } from "../text";
+import { displayText, isEscaped } from "../text";
 import { timeLabel } from "./format";
 
 /**
@@ -24,10 +24,10 @@ function avatarClass(kind: PrincipalKind | undefined): string {
   }
 }
 
-/** The first letter of a name, upper-cased, for the avatar. */
+/** The first character of a name, upper-cased, for the avatar; "?" when it would show as an escape. */
 function initial(name: string): string {
-  const first = Array.from(displayText(name))[0] ?? "?";
-  return first.toUpperCase();
+  const first = Array.from(name)[0];
+  return first === undefined || isEscaped(first) ? "?" : first.toUpperCase();
 }
 
 /** A message as a list item: log number, avatar, author, kind, time, text and labels. */
