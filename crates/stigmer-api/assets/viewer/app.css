@@ -690,7 +690,8 @@ h2[tabindex="-1"]:focus {
   font-size: 0.75rem;
   color: var(--slate);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  /* Not a pill: a long value wraps over several lines. */
+  border-radius: 0.625rem;
   overflow-wrap: anywhere;
 }
 
