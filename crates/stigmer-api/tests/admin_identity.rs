@@ -449,3 +449,59 @@ async fn another_boards_credential_gets_404_on_identity_management() {
         2
     );
 }
+
+/// The viewer infers the server's mode from whoami (web/viewer/src/status.ts) until whoami carries
+/// the mode itself: local mode answers with no board and `instance_admin` false, and in network
+/// mode `instance_admin` is true only for the instance credential, whose board is absent.
+#[tokio::test]
+async fn whoami_fields_tell_local_mode_from_network_mode() {
+    let store = std::sync::Arc::new(
+        stigmer_store_sqlite::SqliteStore::open_memory()
+            .await
+            .unwrap(),
+    );
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let local = stigmer_api::router(
+        store,
+        stigmer_api::AllowAll,
+        rx,
+        stigmer_api::ApiConfig::local(),
+    );
+    for who in [None, Some("alice")] {
+        let mut req = request(Method::GET, "/v1/whoami", None, None);
+        if let Some(name) = who {
+            req.headers_mut()
+                .insert("x-stigmer-as", name.parse().unwrap());
+        }
+        let reply = send(&local, req).await;
+        assert_eq!(reply.status, StatusCode::OK, "{who:?}");
+        let body = reply.json();
+        assert_eq!(
+            body["board"],
+            serde_json::Value::Null,
+            "local {who:?}: no board"
+        );
+        assert_eq!(
+            body["instance_admin"], false,
+            "local {who:?}: never instance_admin"
+        );
+    }
+
+    let net = network().await;
+    let root = instance_token(&net.store).await;
+    let main = board("main");
+    let admin = member_token(&net.store, &main, "ann", Role::Admin).await;
+    let member = member_token(&net.store, &main, "bob", Role::Member).await;
+    let body = get(&net, "/v1/whoami", &root).await.json();
+    assert_eq!(body["instance_admin"], true, "the instance credential");
+    assert_eq!(
+        body["board"],
+        serde_json::Value::Null,
+        "the instance credential has no board"
+    );
+    for (token, name) in [(&admin, "ann"), (&member, "bob")] {
+        let body = get(&net, "/v1/whoami", token).await.json();
+        assert_eq!(body["instance_admin"], false, "{name}");
+        assert_eq!(body["board"], "main", "{name}");
+    }
+}

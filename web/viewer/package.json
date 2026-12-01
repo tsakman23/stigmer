@@ -1,0 +1,21 @@
+{
+  "name": "stigmer-viewer",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The board viewer stigmerd serves at /. Its built output is committed under crates/stigmer-api/assets/viewer.",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vitest": "4.1.12"
+  }
+}

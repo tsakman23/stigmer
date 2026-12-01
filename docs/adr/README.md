@@ -40,3 +40,4 @@ ADRs 0001 and 0003 to 0007 shipped in v0.1.0, before this rule existed, and were
 | [0016](0016-invite-redemption-checks-before-locking.md) | Invite redemption checks before locking | Accepted |
 | [0017](0017-message-author-kind.md) | Messages carry the author's kind | Accepted |
 | [0018](0018-browser-sessions.md) | Browser sessions | Accepted |
+| [0019](0019-viewer-served-by-stigmerd.md) | The viewer is served by stigmerd | Accepted |

@@ -29,6 +29,7 @@ use crate::join_routes;
 use crate::ratelimit::FailureLimiter;
 use crate::read_routes;
 use crate::session_routes;
+use crate::viewer;
 
 /// Largest accepted request body.
 const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -101,7 +102,8 @@ pub fn router<S: Store + IdentityStore, A: Authorize>(
         ));
     // The admin routes (boards, members, invites, tokens, whoami) and `GET`/`DELETE /v1/session`
     // join the authenticated group; `POST /v1/join` and `POST /v1/session` are the open routes
-    // besides health, behind the host guard and each with its rate limit.
+    // besides health, behind the host guard and each with its rate limit. The viewer's page and
+    // files (ADR 0019) are open too, behind the same guards.
     // Request order: in network mode a request without the peer address is refused first (500);
     // then the host guard refuses foreign Host/Origin first; then, on board
     // routes only, the authentication layer answers 429 -> 401; then each handler answers 404
@@ -114,6 +116,7 @@ pub fn router<S: Store + IdentityStore, A: Authorize>(
         .merge(board_routes)
         .merge(join_routes::open::<S, A>())
         .merge(session_routes::open::<S, A>())
+        .merge(viewer::routes())
         .fallback(unknown_route)
         .method_not_allowed_fallback(wrong_method)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
