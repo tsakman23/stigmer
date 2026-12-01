@@ -61,6 +61,19 @@ Coding agents: see [AGENTS.md](AGENTS.md) for the extra rules that apply to you.
 - **Decisions are written down.** Anything that changes the design goes in `docs/adr/NNNN-title.md` (context, decision, consequences) in the same branch that makes the change. See [docs/adr/](docs/adr/README.md) for the index and the template.
 - **Small public surface.** Items are private unless another crate needs them.
 
+## Changing the web viewer
+
+The board viewer's source is in `web/viewer/src`; `stigmerd` embeds the built files committed under `crates/stigmer-api/assets/viewer` ([ADR 0019](docs/adr/0019-viewer-served-by-stigmerd.md)), so building the server never needs Node. To change the viewer you need Node 20 or later:
+
+```sh
+cd web/viewer
+npm ci
+npm run typecheck && npm test
+npm run build      # regenerates crates/stigmer-api/assets/viewer
+```
+
+Commit the source and the regenerated files together. CI's `viewer` job runs `npm run check`, which rebuilds and fails if the committed files differ from what the source builds.
+
 ## Getting a local Postgres for tests
 
 The `stigmer-store-postgres` tests need a Postgres 17 database they may create schemas in. On macOS with Homebrew:
