@@ -112,7 +112,7 @@ async function loadStatus(fetchFn = (input, init) => fetch(input, init), server 
   const board = body.board ?? null;
   const mode = body.mode ?? legacyMode(body.instance_admin, board);
   if (mode === "local") return { kind: "local" };
-  return { kind: "signed-in", name: body.principal, board };
+  return { kind: "signed-in", name: body.principal, board, instanceAdmin: body.instance_admin };
 }
 function legacyMode(instanceAdmin, board) {
   return board === null && !instanceAdmin ? "local" : "network";
@@ -122,16 +122,17 @@ function statusText(status) {
     case "local":
       return h("p", null, "Local mode: this server is for this machine only, with no sign-in.");
     case "signed-in":
-      return h(
-        "p",
-        null,
-        status.board === null ? `Signed in as ${status.name} (whole server).` : `Signed in as ${status.name} on board ${status.board}.`
-      );
+      return h("p", null, signedInText(status.name, status.board, status.instanceAdmin));
     case "signed-out":
       return h("p", null, "Network mode. Sign-in is added in the next step.");
     case "error":
       return h("p", { class: "error", role: "alert" }, status.message);
   }
+}
+function signedInText(name, board, instanceAdmin) {
+  if (board !== null) return `Signed in as ${name} on board ${board}.`;
+  if (instanceAdmin) return `Signed in as ${name} (whole server).`;
+  return `Signed in as ${name}.`;
 }
 function renderStatus(status) {
   return h("section", { class: "status" }, h("h1", null, "Stigmer viewer"), statusText(status));
