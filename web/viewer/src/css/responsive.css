@@ -4,15 +4,21 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .panes > .pane {
+  .panes > .pane,
+  .panes > .conversation-column {
     display: none;
     border-right: 0;
   }
 
   .panes[data-view="channels"] > .pane-channels,
   .panes[data-view="threads"] > .pane-threads,
-  .panes[data-view="conversation"] > .pane-conversation {
+  .panes[data-view="conversation"] > .conversation-column {
     display: flex;
+  }
+
+  .composer {
+    max-height: 45%;
+    padding: 0.625rem 0.75rem;
   }
 
   .back {

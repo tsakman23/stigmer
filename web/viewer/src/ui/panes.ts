@@ -16,6 +16,7 @@ import { h, setAttr } from "../dom";
 import { MESSAGES } from "../messages";
 import { displayText } from "../text";
 import { channelList } from "./channels";
+import { composerView, type ComposeDeps } from "./composer";
 import { conversationView, type ConversationView } from "./conversation";
 import { count } from "./format";
 import type { ItemList } from "./list";
@@ -29,6 +30,8 @@ export type PanesOptions = {
   narrow: MediaWatch;
   /** Called after Refresh asks the board to reload, so live updates can reconnect too. */
   onRefresh?: () => void;
+  /** Posting: a composer under the conversation and "New thread" in the threads pane. */
+  compose?: ComposeDeps;
 };
 
 type Pane = {
@@ -139,10 +142,25 @@ export function panesView(state: BoardState, options: PanesOptions): { root: HTM
     },
     "plain",
   );
+  const composer =
+    options.compose === undefined
+      ? null
+      : composerView(state, options.compose, {
+          onNewThread: () => show("conversation"),
+          beforeReply: () => conversation?.view.follow(),
+        });
   const channelsPane = makePane({ tag: "nav", label: "Channels", after: [refresh] });
-  const threadsPane = makePane({ tag: "section", label: "Threads", before: [backButton("Back to channels", () => back())] });
+  const threadsPane = makePane({
+    tag: "section",
+    label: "Threads",
+    before: [backButton("Back to channels", () => back())],
+    after: composer === null ? [] : [composer.newThread],
+  });
   const conversationPane = makePane({ tag: "section", label: "Conversation", before: [backButton("Back to threads", () => back())] });
-  const root = h("div", { class: "panes", "data-view": view }, channelsPane.root, threadsPane.root, conversationPane.root);
+  // The composer sits under the conversation's scroller, not over it, so it never covers a message.
+  const column = h("div", { class: "conversation-column" }, conversationPane.root);
+  if (composer !== null) column.append(composer.root);
+  const root = h("div", { class: "panes", "data-view": view }, channelsPane.root, threadsPane.root, column);
 
   /** Tells the board whether its selected channel is in view, for the unread counts. */
   const viewing = (): void => state.setViewing(!narrow() || view !== "channels");
@@ -293,6 +311,7 @@ export function panesView(state: BoardState, options: PanesOptions): { root: HTM
     dispose(): void {
       stopWidth();
       stopDrawing();
+      composer?.dispose();
     },
   };
 }

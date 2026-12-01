@@ -132,13 +132,14 @@ describe("network sign-in", () => {
     });
     await h.load();
     expect(h.text()).toContain("you: alice human");
-    // Then the board opens: the feed's position, then its channel list (this fake server has
-    // none, so nothing more).
+    // Then the board opens: the feed's position, then its channel list and whether it is
+    // archived (this fake server has neither, so nothing more).
     expect(h.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       "GET /v1/whoami",
       "GET /v1/session",
       "GET /v1/boards/main/events?from_now=true&timeout_s=0",
       "GET /v1/boards/main/channel-list",
+      "GET /v1/boards/main",
     ]);
   });
 

@@ -5,6 +5,7 @@
 import { h } from "../dom";
 import { Network } from "../api";
 import { BoardState } from "../board";
+import { Drafts } from "../compose";
 import type { Env } from "../env";
 import { Live } from "../live";
 import { MESSAGES } from "../messages";
@@ -56,7 +57,19 @@ function boardBody(store: SessionStore, state: SignInState, env: Env, title: HTM
   const unsubscribe = boardState.subscribe((s) => {
     if (s.channels.state === "ready") live.start();
   });
+  // Drafts live as long as this board is open: signing out or changing name drops them.
+  const drafts = new Drafts();
+  // Local mode posts under the saved name (X-Stigmer-As); network mode never sends it.
+  const as = state.mode === "local" ? (state.me?.principal ?? null) : null;
+  const api = store.api;
   const view = panesView(boardState, {
+    compose: {
+      drafts,
+      send: (target, c, key) =>
+        target.kind === "reply"
+          ? api.reply(board, { thread: target.thread, text: c.text, labels: c.labels }, { key, as })
+          : api.post(board, { channel: c.channel, text: c.text, labels: c.labels }, { key, as }),
+    },
     narrow: env.narrow,
     // Refresh reloads the lists; a feed that is not live reconnects now.
     onRefresh: () => {
@@ -66,7 +79,9 @@ function boardBody(store: SessionStore, state: SignInState, env: Env, title: HTM
   // ADR 0005: read the feed's position first, then the board; the wait starts from that position.
   let gone = false;
   void live.pin().then(() => {
-    if (!gone) void boardState.loadChannels();
+    if (gone) return;
+    void boardState.loadChannels();
+    void boardState.loadInfo();
   });
   return {
     root: view.root,
@@ -77,6 +92,7 @@ function boardBody(store: SessionStore, state: SignInState, env: Env, title: HTM
       unsubscribe();
       boardState.dispose();
       view.dispose();
+      drafts.clear();
     },
   };
 }

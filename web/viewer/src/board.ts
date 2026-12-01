@@ -19,28 +19,27 @@
 // channel's threads when the event is under it, the open thread when it is that thread. These
 // reloads are quiet: what is shown stays, not marked as refreshing, until the answer replaces it.
 //
+// Posting (ui/composer.ts): the message the server returns is shown at once, the open thread
+// gains it (once, by id) or the new thread opens, and the lists it changes are reloaded quietly
+// once; its own live event then needs no reload. Whether the board is archived is read once
+// when it opens, and again from a post refused as archived.
+//
 // Unread counts, per channel and for this page only: an event counts once (its seq is above the
 // last one seen in its channel) unless the person wrote it or its channel is under the selected
 // one while the threads or the conversation are in view. Selecting a channel clears the counts
 // of the channels under it.
 
-import type { Api, ChannelSummary, Thread, ThreadSummary, ViewerEvent } from "./api";
+import type { Api, ChannelSummary, Message, Thread, ThreadSummary, ViewerEvent } from "./api";
+import { begin, failed, isUnder, loading, mergeThreads, nothingPending, ready, type Keep, type Loadable } from "./board-load";
 import { realTimers, type Timers } from "./env";
+
+export { isUnder, mergeThreads, type Keep, type Loadable } from "./board-load";
 
 /** How many threads one page asks for. */
 export const THREAD_PAGE = 50;
 
 /** Events this close together (ms) cause one reload of each thing they touch. */
 export const COALESCE_MS = 200;
-
-/**
- * Something being loaded: under way with nothing to show yet, there (and possibly being
- * refreshed, or with the error of a refresh that failed), or failed with nothing to show.
- */
-export type Loadable<T> =
-  | { state: "loading" }
-  | { state: "ready"; value: T; refreshing: boolean; refreshError?: unknown }
-  | { state: "failed"; error: unknown };
 
 export type BoardSnapshot = {
   channels: Loadable<ChannelSummary[]>;
@@ -58,58 +57,9 @@ export type BoardSnapshot = {
   thread: Loadable<Thread> | null;
   /** Unread events per channel path, seen live on this page; channels with none are absent. */
   unread: Readonly<Record<string, number>>;
+  /** True once the server says the board is archived: it takes no posts, reads still work. */
+  archived: boolean;
 };
-
-/**
- * How a list reloads: from scratch (false), keeping what is shown marked as refreshing (true),
- * or keeping what is shown unmarked (`"quiet"`, for live updates).
- */
-export type Keep = boolean | "quiet";
-
-const loading = { state: "loading" } as const;
-
-/** What a list shows while it loads: the old value, marked refreshing unless quiet, when `keep` and there is one. */
-function begin<T>(previous: Loadable<T> | null, keep: Keep): Loadable<T> {
-  if (keep === false || previous?.state !== "ready") return loading;
-  return keep === "quiet" ? previous : { state: "ready", value: previous.value, refreshing: true };
-}
-
-/**
- * What a list shows when its load failed: the old value with the error, if it was kept. A quiet
- * reload (one an event asked for) that fails keeps the old value as it was, with no error: the
- * live status and the next event say more than an alert would.
- */
-function failed<T>(now: Loadable<T> | null, error: unknown, keep: Keep = false): Loadable<T> {
-  if (now?.state === "ready" && keep === "quiet") return now;
-  return now?.state === "ready" ? { state: "ready", value: now.value, refreshing: false, refreshError: error } : { state: "failed", error };
-}
-
-/** What live events have asked to reload: nothing yet. */
-const nothingPending = () => ({ channels: false, threads: false, thread: false });
-
-const ready = <T>(value: T): Loadable<T> => ({ state: "ready", value, refreshing: false });
-
-/** True when `channel` is `path` or a channel below it. */
-export const isUnder = (channel: string, path: string): boolean => channel === path || channel.startsWith(`${path}/`);
-
-/**
- * `listed` with the next page added. The server pages by the current position of the thread the
- * page starts after, so a thread that became active between pages can come again: it is updated
- * in place with the newer data (reply count, last activity), never listed twice. Threads that
- * became active after the first page was read move to the top on Refresh.
- */
-export function mergeThreads(listed: ThreadSummary[], page: ThreadSummary[]): ThreadSummary[] {
-  const fresh = new Map(page.map((t) => [t.thread_id, t]));
-  const merged = listed.map((t) => fresh.get(t.thread_id) ?? t);
-  const seen = new Set(listed.map((t) => t.thread_id));
-  for (const t of page) {
-    if (!seen.has(t.thread_id)) {
-      seen.add(t.thread_id);
-      merged.push(t);
-    }
-  }
-  return merged;
-}
 
 export class BoardState {
   #s: BoardSnapshot = {
@@ -122,6 +72,7 @@ export class BoardState {
     threadChannel: null,
     thread: null,
     unread: {},
+    archived: false,
   };
   readonly #listeners = new Set<(s: BoardSnapshot) => void>();
   #channelsGen = 0;
@@ -134,6 +85,8 @@ export class BoardState {
   readonly #timers: Timers;
   /** The highest seq counted or seen per channel. */
   readonly #seen = new Map<string, number>();
+  /** Messages this page posted and has already shown: their events need no reload. */
+  readonly #known = new Set<string>();
   /** Whether the selected channel's threads or the conversation are in view. */
   #viewing = true;
   #pending = nothingPending();
@@ -264,6 +217,57 @@ export class BoardState {
     }
   }
 
+  /** Reads whether the board is archived. Never throws: when unknown, posting stays open and the server decides. */
+  async loadInfo(): Promise<void> {
+    try {
+      const info = await this.api.board(this.board);
+      if (!this.#disposed && info.archived !== this.#s.archived) this.#set({ archived: info.archived });
+    } catch {
+      // Unknown: a post refused as archived says so later.
+    }
+  }
+
+  /** A post was refused because the board is archived. */
+  markArchived(): void {
+    if (!this.#s.archived) this.#set({ archived: true });
+  }
+
+  /**
+   * Shows a reply this page posted: the open thread gains it at once (once: a message already
+   * there, from a replay or a live reload, is not added again), and the selected channel's
+   * threads reload quietly for the new reply count.
+   */
+  posted(message: Message): void {
+    this.#known.add(message.id);
+    const t = this.#s.thread;
+    if (this.#s.threadId === message.thread_id && t?.state === "ready") {
+      const all = [t.value.root, ...t.value.replies];
+      if (!all.some((m) => m.id === message.id)) {
+        const replies = [...t.value.replies, message].sort((x, y) => x.seq - y.seq);
+        this.#set({ thread: ready({ root: t.value.root, replies }) });
+      }
+    }
+    const channel = this.#s.channel;
+    if (channel !== null && isUnder(message.channel, channel)) void this.#reloadThreads();
+  }
+
+  /**
+   * Shows a new thread this page posted: it becomes the open thread at once, its channel is
+   * selected unless it is under the selected one, and a channel the list does not hold yet
+   * makes the channel list reload.
+   */
+  async postedThread(message: Message): Promise<void> {
+    this.#known.add(message.id);
+    this.#threadGen++;
+    this.#set({ threadId: message.id, threadChannel: message.channel, thread: ready({ root: message, replies: [] }) });
+    const { channels, channel } = this.#s;
+    const listed = channels.state === "ready" && channels.value.some((c) => c.path === message.channel);
+    const work: Promise<void>[] = [];
+    work.push(channel !== null && isUnder(message.channel, channel) ? this.#reloadThreads() : this.selectChannel(message.channel));
+    if (!listed) work.push(this.loadChannels("quiet"));
+    await Promise.all(work);
+  }
+
   /** Reloads the channel list, the selected channel's threads and the open thread, keeping what is shown meanwhile. */
   async refresh(): Promise<void> {
     await Promise.all([this.loadChannels(true), this.loadThreads(true), this.loadThread(true)]);
@@ -294,6 +298,11 @@ export class BoardState {
     const listed = channels.state === "ready" ? new Set(channels.value.map((c) => c.path)) : null;
     let unread: Record<string, number> | null = null;
     for (const e of events) {
+      // This page posted it and shows it already; it is the person's own, so never unread.
+      if (this.#known.has(e.message_id)) {
+        this.#seen.set(e.channel, Math.max(e.seq, this.#seen.get(e.channel) ?? 0));
+        continue;
+      }
       if (listed !== null && !listed.has(e.channel)) this.#pending.channels = true;
       // An empty board has no channel selected yet; the reloaded list selects one.
       if (channels.state === "ready" && channel === null) this.#pending.channels = true;

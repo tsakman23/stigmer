@@ -2,6 +2,9 @@
 // the same way. Plain, specific, sentence case; never a credential or a server's own words.
 
 import { MAX_NAME_CHARS } from "./local-name";
+import { LIMITS } from "./limits";
+
+const n = (x: number): string => x.toLocaleString("en-US");
 
 export const MESSAGES = {
   unreachable: "Could not reach the server.",
@@ -53,6 +56,47 @@ export const MESSAGES = {
   stoppedForbidden: "You no longer have permission to read this board.",
   stoppedNotFound: "This board was not found, or you cannot see it.",
   stoppedOther: "Live updates stopped. Try again.",
+  replyLabel: "Reply to this thread",
+  firstMessageLabel: "First message",
+  newThread: "New thread",
+  newThreadIn: "Start a new thread",
+  channelLabel: "Channel",
+  channelHint: `Lowercase letters, digits, . _ - and / between up to ${LIMITS.channelSegments} parts, at most ${LIMITS.channelChars} characters. A new name makes a new channel.`,
+  labelsLabel: "Labels",
+  labelsHint: "Press Enter to add. Labels are fixed once posted.",
+  sendHint: "Ctrl+Enter or Cmd+Enter sends; Enter starts a new line.",
+  send: "Send",
+  sending: "Sending...",
+  cancel: "Cancel",
+  posted: "Message posted",
+  archived: "This board is archived. You can still read it.",
+  counter: (used: number): string => `${n(used)} of ${n(LIMITS.textChars)}`,
+  counterNear: (used: number): string => `${n(used)} of ${n(LIMITS.textChars)} characters used.`,
+  counterOver: (used: number): string =>
+    `${n(used - LIMITS.textChars)} ${used - LIMITS.textChars === 1 ? "character" : "characters"} over the limit of ${n(LIMITS.textChars)}. Shorten the message to send it.`,
+
+  textEmpty: "Write a message first.",
+  textNul: "The message cannot contain a NUL character.",
+  channelEmpty: "Choose a channel first.",
+  channelTooLong: `A channel is at most ${LIMITS.channelChars} characters.`,
+  channelTooDeep: `A channel has at most ${LIMITS.channelSegments} parts separated by /.`,
+  channelEmptyPart: "A channel cannot start or end with /, or have // in it.",
+  channelChars: "A channel uses only lowercase letters, digits, dots, underscores, hyphens and /.",
+  labelShape: "Labels look like key=value.",
+  labelKey: `A label key uses only lowercase letters, digits, dots, underscores and hyphens, up to ${LIMITS.labelKeyChars} characters.`,
+  labelValue: `A label value is 1 to ${LIMITS.labelValueChars} characters.`,
+  labelNul: "A label cannot contain a NUL character.",
+  tooManyLabels: `A message can have at most ${LIMITS.labels} labels.`,
+
+  postUnreachable: "Could not reach the server. Your message was not lost: try again.",
+  postServerFailed: "The server could not post the message. Your message was not lost: try again.",
+  postForbidden: "You do not have permission to post here.",
+  postThreadNotFound: "This thread was not found.",
+  postTooLarge: `The message is too large. A message holds at most ${n(LIMITS.textChars)} characters and ${LIMITS.labels} labels.`,
+  postKeyReused: "The message changed while an earlier try was still unanswered. Send it again.",
+  postNotUnderstood: "The server's answer was not understood. Check the conversation before you send again.",
+  postRefused: (detail: string): string => `The server refused the message: ${detail}`,
+
   limitedHint:
     "The server is holding as many live connections as it allows. The board still works: Refresh shows new messages, and Retry tries live updates again.",
 } as const;

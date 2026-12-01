@@ -11,15 +11,20 @@ export class FakeText {
 
 type Listener = (event: FakeEvent) => void;
 
+export type KeyInit = { key?: string; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean };
+
 export type FakeEvent = {
   type: string;
   key?: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
   target: unknown;
   defaultPrevented: boolean;
   preventDefault(): void;
 };
 
-function event(type: string, target: unknown, init: { key?: string } = {}): FakeEvent {
+function event(type: string, target: unknown, init: KeyInit = {}): FakeEvent {
   return {
     type,
     ...init,
@@ -76,6 +81,11 @@ export class FakeElement {
     return this.attributes.has("readonly");
   }
 
+  set readOnly(on: boolean) {
+    if (on) this.attributes.set("readonly", "");
+    else this.attributes.delete("readonly");
+  }
+
   append(...nodes: (FakeElement | FakeText | string)[]): void {
     for (const node of nodes) {
       if (typeof node === "string") {
@@ -117,7 +127,7 @@ export class FakeElement {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
   }
 
-  dispatch(type: string, init: { key?: string } = {}): FakeEvent {
+  dispatch(type: string, init: KeyInit = {}): FakeEvent {
     const e = event(type, this, init);
     for (const fn of this.listeners.get(type) ?? []) fn(e);
     return e;
