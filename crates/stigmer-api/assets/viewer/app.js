@@ -806,7 +806,7 @@ function needsEscape(ch, cp) {
   return FORMAT.test(ch);
 }
 function displayText(raw) {
-  const text = raw.replace(/\r\n?/g, "\n");
+  const text = raw.replace(/\r\n/g, "\n");
   const out = [];
   for (const ch of text) {
     const cp = ch.codePointAt(0) ?? 0;

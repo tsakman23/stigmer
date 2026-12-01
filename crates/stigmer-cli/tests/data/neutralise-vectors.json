@@ -1,0 +1,26 @@
+{
+  "about": "Input and expected display text for the rules the CLI (crates/stigmer-cli/src/render.rs) and the viewer (web/viewer/src/text.ts) share (ADR 0006, ADR 0020). Both test suites load this file. Not here on purpose: U+2028 and U+2029, which the viewer escapes and the CLI does not, and unpaired surrogates, which a Rust string cannot hold. No input starts a line with the frame marker, which only the CLI handles.",
+  "vectors": [
+    { "name": "ordinary text", "input": "hello, world", "expected": "hello, world" },
+    { "name": "tab and newline kept", "input": "a\u0009b\u000ac", "expected": "a\u0009b\u000ac" },
+    { "name": "emoji", "input": "🦀 👍🏽 🇬🇧", "expected": "🦀 👍🏽 🇬🇧" },
+    { "name": "CJK and Hangul", "input": "日本語のテキスト 한국어", "expected": "日本語のテキスト 한국어" },
+    { "name": "markup is just text", "input": "<script>alert(1)</script><img src=x onerror=1>", "expected": "<script>alert(1)</script><img src=x onerror=1>" },
+    { "name": "right-to-left text is unchanged", "input": "שלום مرحبا", "expected": "שלום مرحبا" },
+    { "name": "CRLF becomes LF", "input": "a\u000d\u000ab\u000d\u000a", "expected": "a\u000ab\u000a" },
+    { "name": "lone CR is escaped", "input": "a\u000db", "expected": "a\\u{d}b" },
+    { "name": "NUL", "input": "\u0000", "expected": "\\u{0}" },
+    { "name": "terminal escape", "input": "x\u001b[2Jy", "expected": "x\\u{1b}[2Jy" },
+    { "name": "other C0", "input": "\u0007\u000b\u000c\u001f", "expected": "\\u{7}\\u{b}\\u{c}\\u{1f}" },
+    { "name": "DEL", "input": "\u007f", "expected": "\\u{7f}" },
+    { "name": "C1", "input": "\u0080\u0085\u009b\u009f", "expected": "\\u{80}\\u{85}\\u{9b}\\u{9f}" },
+    { "name": "soft hyphen and Arabic letter mark", "input": "a\u00adb\u061c", "expected": "a\\u{ad}b\\u{61c}" },
+    { "name": "zero-width characters", "input": "pay\u200bpal\u200c\u200d\u2060\ufeff", "expected": "pay\\u{200b}pal\\u{200c}\\u{200d}\\u{2060}\\u{feff}" },
+    { "name": "bidi marks, embeddings, overrides and isolates", "input": "\u200e\u200f\u202a\u202e\u2066\u2069", "expected": "\\u{200e}\\u{200f}\\u{202a}\\u{202e}\\u{2066}\\u{2069}" },
+    { "name": "override in context", "input": "invoice\u202egpj.exe", "expected": "invoice\\u{202e}gpj.exe" },
+    { "name": "interlinear annotation and astral format characters", "input": "\ufff9\ufffb\ud804\udcbd\ud834\udd73\ud82f\udca0", "expected": "\\u{fff9}\\u{fffb}\\u{110bd}\\u{1d173}\\u{1bca0}" },
+    { "name": "joiner inside an emoji sequence", "input": "👩\u200d💻", "expected": "👩\\u{200d}💻" },
+    { "name": "tag block", "input": "\udb40\udc00\udb40\udc01\udb40\udc41\udb40\udc7f", "expected": "\\u{e0000}\\u{e0001}\\u{e0041}\\u{e007f}" },
+    { "name": "past the tag block is unchanged", "input": "\udb40\udd00", "expected": "\udb40\udd00" }
+  ]
+}

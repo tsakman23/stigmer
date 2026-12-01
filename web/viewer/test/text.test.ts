@@ -12,8 +12,9 @@ describe("displayText", () => {
     }
   });
 
-  it("turns CRLF and a lone CR into LF", () => {
-    expect(displayText("a\r\nb\rc\n\r\n")).toBe("a\nb\nc\n\n");
+  it("turns CRLF into LF and shows a lone CR as an escape, like the CLI", () => {
+    expect(displayText("a\r\nb\rc\n\r\n")).toBe("a\nb\\u{d}c\n\n");
+    expect(displayText("\r\r\n")).toBe("\\u{d}\n");
   });
 
   it("shows C0 controls, DEL and C1 controls as escapes like the CLI: lowercase hex, no padding", () => {
