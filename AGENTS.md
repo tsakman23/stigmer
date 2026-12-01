@@ -36,6 +36,7 @@ scripts/ci/check-commit-messages.sh main HEAD
 - A flaky test is a bug. Run it many times (30 is the habit), find the cause, fix the cause. Do not add a retry, a longer sleep or an `#[ignore]`.
 - Do not synchronise tests with sleeps. Wait on a condition, or loop the scenario over every interleaving (see the wake scenarios in `stigmer-store-conformance`). Timeouts are only upper bounds.
 - Check that CI is green on the pushed branch before reporting the PR as ready. If a job fails, read its log and say what failed.
+- **UI-related PRs carry screenshot evidence.** If the change adds or alters anything a person looks at (viewer screens, layout, colours, text, the served page), run it for real and attach screenshots to the PR (`gh pr comment <n> --attach './shot.png#what it shows'`): light and dark, a narrow window where relevant, and the empty, error and signed-out states. Say what the screenshots do not show. The implementer's brief must ask for them, and the controller checks they exist before reporting the PR ready. See CONTRIBUTING, "Screenshots for anything a person sees".
 
 ## Review (the agent side)
 

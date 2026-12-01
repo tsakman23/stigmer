@@ -29,6 +29,10 @@ scripts/dev/tidy --apply                      # prune them
 
 Each task is pushed on its own branch and opened as its own small pull request; the next task starts when the previous PR is merged. A PR description says what the one task does, how it was tested, which rulings were made and the review result. A milestone's design and plan are not PRs of their own: they ride in the first task's PR. After a PR merges, run `scripts/dev/tidy --apply`.
 
+### Screenshots for anything a person sees
+
+A pull request that adds or changes something a person looks at (a screen of the web viewer, its layout, colours or text, or a changed page served by the server) must show it: attach screenshots to the pull request, as a comment or in the description. Show the real thing, not a drawing: build it, run it against a real server and capture the page (headless Chrome works: `--headless=new --screenshot=out.png --window-size=1000,700 <url>`). Show light and dark mode and a narrow window when the change affects them, and the empty, error and signed-out states when they exist. Say what the screenshot does not show (fake data, a stubbed state). Attach with `gh pr comment <number> --attach './shot.png#what it shows'`. A pull request with no visible change says so in one line. Changes to the output of the command-line tool are not screenshots; show the text output instead.
+
 ## Review and merge
 
 Every pull request must pass the CI checks before it merges. [.github/CODEOWNERS](.github/CODEOWNERS) names the reviewer for every file, and GitHub requests that review automatically. While the project has a single maintainer, no approving review is required; the maintainer may merge their own pull requests, and an independent review by another agent or person is still expected before one is opened. If outside contributors join, branch protection will start requiring one approval. The pull request template asks for what changed and why, how it was tested, and the rulings and review result.
