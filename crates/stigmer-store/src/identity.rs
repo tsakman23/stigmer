@@ -7,7 +7,9 @@
 use std::fmt;
 use std::future::Future;
 
-use stigmer_core::{BoardId, BoardInfo, Principal, PrincipalKind, Role, SessionId, TokenId};
+use stigmer_core::{
+    BoardId, BoardInfo, Principal, PrincipalKind, Role, ServerMode, SessionId, TokenId,
+};
 
 use crate::StoreError;
 
@@ -18,6 +20,16 @@ pub enum Mode {
     Local,
     /// Authentication on every route but health and join. One-way.
     Network,
+}
+
+/// The mode as whoami reports it. Exhaustive, so a new `Mode` cannot be left unmapped.
+impl From<Mode> for ServerMode {
+    fn from(mode: Mode) -> Self {
+        match mode {
+            Mode::Local => ServerMode::Local,
+            Mode::Network => ServerMode::Network,
+        }
+    }
 }
 
 /// What a credential authorizes: the whole instance (the instance admin) or one board.
@@ -573,6 +585,12 @@ mod tests {
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn mode_maps_to_the_wire_server_mode() {
+        assert_eq!(ServerMode::from(Mode::Local), ServerMode::Local);
+        assert_eq!(ServerMode::from(Mode::Network), ServerMode::Network);
     }
 
     #[test]

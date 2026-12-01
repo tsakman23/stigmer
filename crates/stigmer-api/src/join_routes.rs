@@ -6,8 +6,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use stigmer_core::{
-    generate_secret, hash_secret, parse_secret, JoinRequest, JoinResponse, SecretKind, ServerMode,
-    WhoAmI,
+    generate_secret, hash_secret, parse_secret, JoinRequest, JoinResponse, SecretKind, WhoAmI,
 };
 use stigmer_store::{CredentialScope, IdentityStore, Mode, NewJoinCredential, Store, StoreError};
 
@@ -108,9 +107,6 @@ async fn whoami<S: Store + IdentityStore, A: Authorize>(
         },
         role: who.role,
         instance_admin,
-        mode: Some(match state.config.mode {
-            Mode::Local => ServerMode::Local,
-            Mode::Network => ServerMode::Network,
-        }),
+        mode: Some(state.config.mode.into()),
     })
 }

@@ -251,9 +251,12 @@ pub struct WhoAmI {
     pub board: Option<BoardId>,
     pub role: Option<Role>,
     pub instance_admin: bool,
-    /// The server's mode. This server always sends it; it is optional so that a client still
-    /// reads the answer of an older server, which does not.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The server's mode. This server always sends it, and never as `null`; it is optional so
+    /// that a client still reads the answer of an older server, which leaves it out. This Rust
+    /// type reads a `null` as absent, while the TypeScript SDK and the viewer reject it as a
+    /// malformed answer: harmless, as no server sends it, and deliberate, as they accept only
+    /// the values a server can send.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<ServerMode>,
 }
 
@@ -528,6 +531,8 @@ mod tests {
         let parsed = serde_json::from_str::<WhoAmI>(old).unwrap();
         assert_eq!(parsed.mode, None);
         assert_eq!(serde_json::to_string(&parsed).unwrap(), old);
+        let null = old.replace('}', r#","mode":null}"#);
+        assert_eq!(serde_json::from_str::<WhoAmI>(&null).unwrap().mode, None);
         let bogus = old.replace('}', r#","mode":"both"}"#);
         assert!(serde_json::from_str::<WhoAmI>(&bogus).is_err());
     }
