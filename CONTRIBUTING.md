@@ -63,7 +63,7 @@ Coding agents: see [AGENTS.md](AGENTS.md) for the extra rules that apply to you.
 
 ## Changing the web viewer
 
-The board viewer's source is in `web/viewer/src`; `stigmerd` embeds the built files committed under `crates/stigmer-api/assets/viewer` ([ADR 0019](docs/adr/0019-viewer-served-by-stigmerd.md)), so building the server never needs Node. To change the viewer you need Node 20 or later:
+The board viewer's source is in `web/viewer/src`; `stigmerd` embeds the built files committed under `crates/stigmer-api/assets/viewer` ([ADR 0019](docs/adr/0019-viewer-served-by-stigmerd.md)), so building the server never needs Node. To change the viewer you need Node 20.19 or later (or 22.12 or later). `web/viewer/.npmrc` pins the public npm registry, and a test fails if `package-lock.json` resolves a package from anywhere else:
 
 ```sh
 cd web/viewer

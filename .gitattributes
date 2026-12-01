@@ -1,0 +1,3 @@
+# The embedded viewer bundle is compared byte for byte with a fresh build; never convert its line
+# endings.
+crates/stigmer-api/assets/viewer/* -text
