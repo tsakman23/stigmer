@@ -13,6 +13,8 @@ type WhoAmI = {
   principal: string;
   board: string | null;
   instance_admin: boolean;
+  /** Absent only from a server older than the field. */
+  mode?: "local" | "network";
 };
 
 function isWhoAmI(v: unknown): v is WhoAmI {
@@ -21,7 +23,8 @@ function isWhoAmI(v: unknown): v is WhoAmI {
   return (
     typeof o.principal === "string" &&
     (o.board === null || o.board === undefined || typeof o.board === "string") &&
-    typeof o.instance_admin === "boolean"
+    typeof o.instance_admin === "boolean" &&
+    (o.mode === undefined || o.mode === "local" || o.mode === "network")
   );
 }
 
@@ -56,15 +59,21 @@ export async function loadStatus(
   if (!isWhoAmI(body)) {
     return { kind: "error", message: "The server's answer was not understood." };
   }
-  // Inferred until whoami carries the mode itself (planned for task V2: an additive `mode` field,
-  // local or network, in the API and the SDK types). Pinned by a server test in
-  // crates/stigmer-api/tests/admin_identity.rs.
-  // A local server answers for every caller as the whole-server admin, yet never reports
-  // instance_admin (that flag is for network mode's instance credential); a network caller is
-  // either that credential or a board member, who has a board.
   const board = body.board ?? null;
-  if (board === null && !body.instance_admin) return { kind: "local" };
+  const mode = body.mode ?? legacyMode(body.instance_admin, board);
+  if (mode === "local") return { kind: "local" };
   return { kind: "signed-in", name: body.principal, board };
+}
+
+/**
+ * LEGACY FALLBACK, only for a server older than whoami's `mode` field: infers the mode from the
+ * other fields. A local server answers for every caller as the whole-server admin, yet never
+ * reports instance_admin (that flag is for network mode's instance credential); a network caller
+ * is either that credential or a board member, who has a board. The fields it relies on are
+ * pinned by a server test in crates/stigmer-api/tests/admin_identity.rs.
+ */
+function legacyMode(instanceAdmin: boolean, board: string | null): "local" | "network" {
+  return board === null && !instanceAdmin ? "local" : "network";
 }
 
 function statusText(status: Status): HTMLElement {

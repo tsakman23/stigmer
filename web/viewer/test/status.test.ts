@@ -31,6 +31,8 @@ function rendered(status: Status): FakeElement {
   return renderStatus(status) as unknown as FakeElement;
 }
 
+// The cases below without a `mode` field are what a server older than that field answers; the
+// page falls back to inferring the mode from the other fields for them.
 describe("loadStatus", () => {
   it("asks whoami on the same origin with the session cookie", async () => {
     const { fetch, calls } = fakeFetch(200, {
@@ -126,6 +128,69 @@ describe("loadStatus", () => {
     const { fetch } = fakeFetch(200, { principal: 7 });
     const status = await loadStatus(fetch);
     expect(status.kind).toBe("error");
+  });
+
+  it("reads local mode from whoami's mode field", async () => {
+    // instance_admin true would read as network mode under the legacy inference; mode wins.
+    const { fetch } = fakeFetch(200, {
+      principal: "anonymous",
+      kind: "agent",
+      board: null,
+      role: "admin",
+      instance_admin: true,
+      mode: "local",
+    });
+    const status = await loadStatus(fetch);
+    expect(status).toEqual({ kind: "local" });
+    expect(rendered(status).textContent).toContain(
+      "Local mode: this server is for this machine only, with no sign-in.",
+    );
+  });
+
+  it("reads network mode from whoami's mode field", async () => {
+    // No board and not instance_admin would read as local mode under the legacy inference.
+    const { fetch } = fakeFetch(200, {
+      principal: "carol",
+      kind: "human",
+      board: null,
+      role: null,
+      instance_admin: false,
+      mode: "network",
+    });
+    const status = await loadStatus(fetch);
+    expect(status).toEqual({ kind: "signed-in", name: "carol", board: null });
+    expect(rendered(status).textContent).toContain("Signed in as carol (whole server)");
+  });
+
+  it("shows the board of a network-mode member from whoami's mode field", async () => {
+    const { fetch } = fakeFetch(200, {
+      principal: "alice",
+      kind: "human",
+      board: "main",
+      role: "member",
+      instance_admin: false,
+      mode: "network",
+    });
+    const status = await loadStatus(fetch);
+    expect(status).toEqual({ kind: "signed-in", name: "alice", board: "main" });
+  });
+
+  it("treats an unknown mode as an error", async () => {
+    for (const mode of ["both", "LOCAL", null, 1]) {
+      const { fetch } = fakeFetch(200, {
+        principal: "alice",
+        kind: "human",
+        board: null,
+        role: null,
+        instance_admin: false,
+        mode,
+      });
+      const status = await loadStatus(fetch);
+      expect(status, String(mode)).toEqual({
+        kind: "error",
+        message: "The server's answer was not understood.",
+      });
+    }
   });
 
   it("renders a hostile name as plain text", async () => {

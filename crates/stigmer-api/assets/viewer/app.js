@@ -83,7 +83,7 @@ function h(tag, props = null, ...children) {
 function isWhoAmI(v) {
   if (typeof v !== "object" || v === null) return false;
   const o = v;
-  return typeof o.principal === "string" && (o.board === null || o.board === void 0 || typeof o.board === "string") && typeof o.instance_admin === "boolean";
+  return typeof o.principal === "string" && (o.board === null || o.board === void 0 || typeof o.board === "string") && typeof o.instance_admin === "boolean" && (o.mode === void 0 || o.mode === "local" || o.mode === "network");
 }
 async function loadStatus(fetchFn = (input, init) => fetch(input, init), server = "") {
   let response;
@@ -110,8 +110,12 @@ async function loadStatus(fetchFn = (input, init) => fetch(input, init), server 
     return { kind: "error", message: "The server's answer was not understood." };
   }
   const board = body.board ?? null;
-  if (board === null && !body.instance_admin) return { kind: "local" };
+  const mode = body.mode ?? legacyMode(body.instance_admin, board);
+  if (mode === "local") return { kind: "local" };
   return { kind: "signed-in", name: body.principal, board };
+}
+function legacyMode(instanceAdmin, board) {
+  return board === null && !instanceAdmin ? "local" : "network";
 }
 function statusText(status) {
   switch (status.kind) {
