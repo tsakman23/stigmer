@@ -107,5 +107,6 @@ async fn whoami<S: Store + IdentityStore, A: Authorize>(
         },
         role: who.role,
         instance_admin,
+        mode: Some(state.config.mode.into()),
     })
 }

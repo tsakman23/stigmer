@@ -170,3 +170,9 @@ test("unreachable_server_is_a_network_error", async () => {
   const dead = new Stigmer({ url: "http://127.0.0.1:1", as: "alice" });
   await assert.rejects(dead.events(), (e: unknown) => e instanceof StigmerError && e.code === "network" && e.cause !== undefined);
 });
+
+test("whoami_reports_local_mode", async () => {
+  const who = await as("alice").whoami();
+  assert.equal(who.mode, "local");
+  assert.equal(who.principal, "alice");
+});

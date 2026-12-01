@@ -357,3 +357,24 @@ test("no_runtime_dependencies", async () => {
   assert.equal(pkg.optionalDependencies, undefined);
   assert.deepEqual(Object.keys(pkg.devDependencies).sort(), ["@types/node", "typescript"]);
 });
+
+test("whoami_accepts_a_known_mode_or_none_and_rejects_any_other", async () => {
+  const base = { principal: "alice", kind: "agent", board: null, role: "admin", instance_admin: false };
+  const { fetch } = scriptedFetch([
+    json({ ...base, mode: "local" }),
+    json({ ...base, mode: "network" }),
+    json(base),
+    json({ ...base, mode: "both" }),
+    json({ ...base, mode: null }),
+    json({ ...base, mode: 1 }),
+  ]);
+  const c = client(fetch, { as: "alice" });
+  assert.equal((await c.whoami()).mode, "local");
+  assert.equal((await c.whoami()).mode, "network");
+  const old = await c.whoami();
+  assert.equal(old.mode, undefined, "an older server sends no mode");
+  assert.ok(!("mode" in old));
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(c.whoami(), (e: unknown) => e instanceof StigmerError && e.code === "bad_response" && e.status === 200);
+  }
+});

@@ -450,9 +450,11 @@ async fn another_boards_credential_gets_404_on_identity_management() {
     );
 }
 
-/// The viewer infers the server's mode from whoami (web/viewer/src/status.ts) until whoami carries
-/// the mode itself: local mode answers with no board and `instance_admin` false, and in network
-/// mode `instance_admin` is true only for the instance credential, whose board is absent.
+/// whoami names the server's mode, which the viewer reads (web/viewer/src/status.ts). The other
+/// fields are pinned too, because the viewer still infers the mode from them when talking to an
+/// older server that does not send `mode`: local mode answers with no board and `instance_admin`
+/// false, and in network mode `instance_admin` is true only for the instance credential, whose
+/// board is absent.
 #[tokio::test]
 async fn whoami_fields_tell_local_mode_from_network_mode() {
     let store = std::sync::Arc::new(
@@ -476,6 +478,7 @@ async fn whoami_fields_tell_local_mode_from_network_mode() {
         let reply = send(&local, req).await;
         assert_eq!(reply.status, StatusCode::OK, "{who:?}");
         let body = reply.json();
+        assert_eq!(body["mode"], "local", "local {who:?}: mode");
         assert_eq!(
             body["board"],
             serde_json::Value::Null,
@@ -493,6 +496,7 @@ async fn whoami_fields_tell_local_mode_from_network_mode() {
     let admin = member_token(&net.store, &main, "ann", Role::Admin).await;
     let member = member_token(&net.store, &main, "bob", Role::Member).await;
     let body = get(&net, "/v1/whoami", &root).await.json();
+    assert_eq!(body["mode"], "network", "the instance credential: mode");
     assert_eq!(body["instance_admin"], true, "the instance credential");
     assert_eq!(
         body["board"],
@@ -501,6 +505,7 @@ async fn whoami_fields_tell_local_mode_from_network_mode() {
     );
     for (token, name) in [(&admin, "ann"), (&member, "bob")] {
         let body = get(&net, "/v1/whoami", token).await.json();
+        assert_eq!(body["mode"], "network", "{name}: mode");
         assert_eq!(body["instance_admin"], false, "{name}");
         assert_eq!(body["board"], "main", "{name}");
     }

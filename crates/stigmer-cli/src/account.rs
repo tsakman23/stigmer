@@ -190,7 +190,7 @@ pub(crate) fn whoami(ctx: &Ctx) -> Result<Exit, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stigmer_core::Principal;
+    use stigmer_core::{Principal, ServerMode};
 
     #[test]
     fn describe_names_board_role_or_instance() {
@@ -200,6 +200,7 @@ mod tests {
             board: Some(BoardId::main()),
             role: Some(Role::Admin),
             instance_admin: false,
+            mode: Some(ServerMode::Network),
         };
         assert_eq!(describe(&who), "ann (human) on board main as admin");
         who.board = None;

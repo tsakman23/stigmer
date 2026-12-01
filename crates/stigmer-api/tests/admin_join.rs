@@ -36,7 +36,7 @@ async fn invite_join_roundtrip_returns_token_once_and_whoami_matches() {
     let who = get(&net, "/v1/whoami", &token).await;
     assert_eq!(
         who.json(),
-        json!({"principal": "bot-1", "kind": "agent", "board": "main", "role": "member", "instance_admin": false})
+        json!({"principal": "bot-1", "kind": "agent", "board": "main", "role": "member", "instance_admin": false, "mode": "network"})
     );
     // The invite is single use and the token is never shown again.
     let again = join_as(&net.app, &invite, "bot-2").await;
@@ -189,15 +189,15 @@ async fn whoami_matches_the_credential() {
     }
     assert_eq!(
         who(&net, admin).await,
-        json!({"principal": "ann", "kind": "human", "board": "main", "role": "admin", "instance_admin": false})
+        json!({"principal": "ann", "kind": "human", "board": "main", "role": "admin", "instance_admin": false, "mode": "network"})
     );
     assert_eq!(
         who(&net, bridge).await,
-        json!({"principal": "hook", "kind": "bridge", "board": "main", "role": "bridge", "instance_admin": false})
+        json!({"principal": "hook", "kind": "bridge", "board": "main", "role": "bridge", "instance_admin": false, "mode": "network"})
     );
     assert_eq!(
         who(&net, root).await,
-        json!({"principal": "root", "kind": "human", "board": null, "role": null, "instance_admin": true})
+        json!({"principal": "root", "kind": "human", "board": null, "role": null, "instance_admin": true, "mode": "network"})
     );
     let anon = send(&net.app, request(Method::GET, "/v1/whoami", None, None)).await;
     assert_eq!(anon.status, StatusCode::UNAUTHORIZED);

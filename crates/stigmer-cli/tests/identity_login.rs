@@ -79,6 +79,17 @@ fn whoami_prints_principal_board_and_role() {
 }
 
 #[test]
+fn whoami_json_names_network_mode() {
+    let server = Stigmerd::network();
+    let user = CliUser::new();
+    join(&user, &server, &main_invite(&server), "ann");
+    let json = user.run(&["--url", &server.url, "--json", "whoami"]);
+    assert_eq!(json.code, 0, "{json:?}");
+    let value: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(value["mode"], "network", "{value}");
+}
+
+#[test]
 fn unauthorized_maps_to_exit_6_with_next_hint_login() {
     let server = Stigmerd::network();
     let user = CliUser::new();

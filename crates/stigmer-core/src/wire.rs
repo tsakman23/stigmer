@@ -233,6 +233,15 @@ impl fmt::Debug for JoinResponse {
     }
 }
 
+/// The mode a server runs in, as whoami reports it: `local` (loopback, no sign-in) or
+/// `network` (every caller authenticates).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerMode {
+    Local,
+    Network,
+}
+
 /// Who the presented credential belongs to. `board` and `role` are absent for the
 /// instance-admin credential.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +251,13 @@ pub struct WhoAmI {
     pub board: Option<BoardId>,
     pub role: Option<Role>,
     pub instance_admin: bool,
+    /// The server's mode. This server always sends it, and never as `null`; it is optional so
+    /// that a client still reads the answer of an older server, which leaves it out. This Rust
+    /// type reads a `null` as absent, while the TypeScript SDK and the viewer reject it as a
+    /// malformed answer: harmless, as no server sends it, and deliberate, as they accept only
+    /// the values a server can send.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ServerMode>,
 }
 
 #[cfg(test)]
@@ -479,6 +495,7 @@ mod tests {
             board: Some(BoardId::main()),
             role: Some(Role::Admin),
             instance_admin: false,
+            mode: None,
         };
         let json = serde_json::to_string(&who).unwrap();
         assert_eq!(
@@ -486,5 +503,37 @@ mod tests {
             r#"{"principal":"ann","kind":"human","board":"main","role":"admin","instance_admin":false}"#
         );
         assert_eq!(serde_json::from_str::<WhoAmI>(&json).unwrap(), who);
+    }
+
+    #[test]
+    fn whoami_mode_is_lowercase_optional_and_closed() {
+        let mut who = WhoAmI {
+            principal: Principal::new("ann").unwrap(),
+            kind: PrincipalKind::Human,
+            board: None,
+            role: None,
+            instance_admin: true,
+            mode: Some(ServerMode::Network),
+        };
+        let json = serde_json::to_string(&who).unwrap();
+        assert_eq!(
+            json,
+            r#"{"principal":"ann","kind":"human","board":null,"role":null,"instance_admin":true,"mode":"network"}"#
+        );
+        assert_eq!(serde_json::from_str::<WhoAmI>(&json).unwrap(), who);
+        who.mode = Some(ServerMode::Local);
+        assert!(serde_json::to_string(&who)
+            .unwrap()
+            .ends_with(r#","mode":"local"}"#));
+        // An older server sends no mode: it still parses, and the field is not written back.
+        let old =
+            r#"{"principal":"ann","kind":"human","board":null,"role":null,"instance_admin":true}"#;
+        let parsed = serde_json::from_str::<WhoAmI>(old).unwrap();
+        assert_eq!(parsed.mode, None);
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), old);
+        let null = old.replace('}', r#","mode":null}"#);
+        assert_eq!(serde_json::from_str::<WhoAmI>(&null).unwrap().mode, None);
+        let bogus = old.replace('}', r#","mode":"both"}"#);
+        assert!(serde_json::from_str::<WhoAmI>(&bogus).is_err());
     }
 }
