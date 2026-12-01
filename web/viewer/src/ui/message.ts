@@ -5,15 +5,7 @@
 import type { Message, PrincipalKind } from "../api";
 import { h } from "../dom";
 import { displayText } from "../text";
-
-const FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
-/** A time in the viewer's locale, with the full ISO time as its title. */
-export function timeLabel(atMs: number): HTMLElement {
-  const date = new Date(atMs);
-  const valid = !Number.isNaN(date.getTime());
-  return h("span", { class: "time", title: valid ? date.toISOString() : "" }, valid ? FORMAT.format(date) : "unknown time");
-}
+import { timeLabel } from "./format";
 
 /**
  * The avatar's shape says who wrote the message: round for a person, square for an agent or a

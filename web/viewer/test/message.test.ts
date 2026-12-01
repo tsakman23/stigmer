@@ -4,9 +4,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "../src/api";
-import { conversation } from "../src/ui/conversation";
+import { conversationView } from "../src/ui/conversation";
 import { messageItem } from "../src/ui/message";
 import { threadList } from "../src/ui/threads";
+import { h } from "../src/dom";
 import { channelList } from "../src/ui/channels";
 import { AT, message, summary } from "./board-fixtures";
 import { FakeElement, FakeText, fakeDocument, type FakeDocument } from "./fake-dom";
@@ -124,10 +125,12 @@ describe("a message", () => {
 
 describe("a conversation", () => {
   it("lists the root first, then the replies in order", () => {
-    const ol = conversation({
-      root: message({ text: "root", seq: 2 }),
-      replies: [message({ text: "one", seq: 5 }), message({ text: "two", seq: 8 })],
-    }) as unknown as FakeElement;
+    const scroller = h("div") as HTMLElement;
+    const ol = conversationView(
+      { root: message({ text: "root", seq: 2 }), replies: [message({ text: "one", seq: 5 }), message({ text: "two", seq: 8 })] },
+      scroller,
+      scroller,
+    ).root as unknown as FakeElement;
     expect(byClass(ol, "message-text").map((e) => e.textContent)).toEqual(["root", "one", "two"]);
     expect(byClass(ol, "seq").map((e) => e.textContent)).toEqual(["#2", "#5", "#8"]);
   });

@@ -5,35 +5,25 @@
 import type { ThreadSummary } from "../api";
 import { h } from "../dom";
 import { displayText } from "../text";
-import { count, type ItemList } from "./channels";
-import { timeLabel } from "./message";
+import { count, timeLabel } from "./format";
+import { itemList, type ItemList } from "./list";
 
 export function threadList(
   threads: ThreadSummary[],
   channel: string | null,
   openId: string | null,
-  onOpen: (id: string) => void,
+  onOpen: (thread: ThreadSummary) => void,
 ): ItemList {
-  const buttons = new Map<string, HTMLButtonElement>();
-  const list = h(
-    "ul",
-    { class: "items" },
-    ...threads.map((t) => {
-      const props: Record<string, string> = { type: "button", class: "item thread" };
-      if (t.thread_id === openId) props["aria-current"] = "true";
+  return itemList(threads, {
+    key: (t) => t.thread_id,
+    current: openId,
+    kind: "thread",
+    content: (t) => {
       const meta = h("span", { class: "meta" });
       if (t.channel !== channel) meta.append(h("span", { class: "path" }, displayText(t.channel)));
       meta.append(h("span", null, count(t.reply_count, "reply", "replies")), timeLabel(t.last_at_ms));
-      const button = h(
-        "button",
-        props,
-        h("span", { class: "preview" }, displayText(t.root_text_preview)),
-        meta,
-      ) as HTMLButtonElement;
-      button.addEventListener("click", () => onOpen(t.thread_id));
-      buttons.set(t.thread_id, button);
-      return h("li", null, button);
-    }),
-  );
-  return { list, buttons };
+      return [h("span", { class: "preview" }, displayText(t.root_text_preview)), meta];
+    },
+    onPick: onOpen,
+  });
 }

@@ -2,18 +2,22 @@
 // at 820 px or less one pane shows at a time (channels, then threads, then the conversation)
 // with a Back button, and Escape goes back too.
 //
-// Each pane keeps its heading, a polite status line ("Loading...") and an alert line on the page
-// for its whole life, so screen readers announce changes to them; only the pane's body is
-// redrawn, and only when what it shows has changed. Keyboard focus is kept on the same item
-// across a redraw, moves to a pane's heading when the pane opens, and returns to the item that
-// opened it on Back.
+// Each pane keeps its heading, a polite status line ("Loading...", "Refreshing...") and an alert
+// line on the page for its whole life, so screen readers announce changes to them; only the
+// pane's body is redrawn, and only when what it shows has changed. While a pane reloads it keeps
+// its content and is marked aria-busy. Keyboard focus is kept on the same item across a redraw,
+// falls back to the pane's heading (never to the page) when its item is gone, moves to a pane's
+// heading when the pane opens, and returns to the item that opened it on Back.
 
-import type { BoardSnapshot, BoardState } from "../board";
+import type { ThreadSummary } from "../api";
+import type { BoardSnapshot, BoardState, Loadable } from "../board";
 import { h, setAttr } from "../dom";
 import { MESSAGES } from "../messages";
 import { displayText } from "../text";
-import { channelList, count } from "./channels";
-import { conversation } from "./conversation";
+import { channelList } from "./channels";
+import { conversationView, type ConversationView } from "./conversation";
+import { count } from "./format";
+import type { ItemList } from "./list";
 import { button, readError } from "./parts";
 import { threadList } from "./threads";
 
@@ -37,39 +41,81 @@ type Pane = {
   alert: HTMLElement;
   body: HTMLElement;
   /** The item buttons of the body as last drawn, by key. */
-  buttons: Map<string, HTMLButtonElement>;
+  items: Map<string, HTMLButtonElement>;
+  /** What the body was last drawn from, to skip a redraw that would change nothing. */
+  drawnFrom: unknown[] | null;
 };
 
-function makePane(tag: "nav" | "section", label: string, id: string, title: string, head: HTMLElement[] = [], tools: HTMLElement[] = []): Pane {
-  const heading = h("h2", { id, tabindex: "-1" }, title);
+type PaneSpec = {
+  tag: "nav" | "section";
+  /** The region's name, also its heading. */
+  label: string;
+  /** Controls before the heading (Back) and after it (Refresh). */
+  before?: HTMLElement[];
+  after?: HTMLElement[];
+};
+
+function makePane({ tag, label, before = [], after = [] }: PaneSpec): Pane {
+  const name = label.toLowerCase();
+  const heading = h("h2", { id: `${name}-title`, tabindex: "-1" }, label);
   const sub = h("p", { class: "pane-sub" });
   const status = h("p", { class: "status", role: "status" });
   const alert = h("p", { class: "error", role: "alert" });
   const body = h("div", { class: "pane-body" });
   const root = h(
     tag,
-    { class: `pane pane-${label.toLowerCase()}`, "aria-label": label },
-    h("div", { class: "pane-head" }, ...head, h("div", { class: "pane-title" }, heading, sub), ...tools),
+    { class: `pane pane-${name}`, "aria-label": label, "aria-busy": "false" },
+    h("div", { class: "pane-head" }, ...before, h("div", { class: "pane-title" }, heading, sub), ...after),
     status,
     alert,
     body,
   );
-  return { root, heading, sub, status, alert, body, buttons: new Map() };
+  return { root, heading, sub, status, alert, body, items: new Map(), drawnFrom: null };
 }
 
-/** Sets `el`'s text only when it changes, so a live region is not announced twice. */
-function say(el: HTMLElement, text: string): void {
+/** Sets a live region's text only when it changes, so it is not announced twice. */
+function setLiveText(el: HTMLElement, text: string): void {
   if (el.textContent !== text) el.textContent = text;
 }
 
-/** Redraws `pane`'s body, keeping keyboard focus on the item with the same key. */
-function redraw(pane: Pane, content: HTMLElement[], buttons: Map<string, HTMLButtonElement> = new Map()): void {
+/** True when `inputs` are the same values the pane was last drawn from. */
+function unchanged(pane: Pane, inputs: unknown[]): boolean {
+  const last = pane.drawnFrom;
+  if (last !== null && last.length === inputs.length && last.every((x, i) => x === inputs[i])) return true;
+  pane.drawnFrom = inputs;
+  return false;
+}
+
+/**
+ * Redraws `pane`'s body. Focus stays on the item with the same key; if the focused element was
+ * in the body and has no successor, it goes to the pane's heading rather than to the page.
+ */
+function redraw(pane: Pane, content: HTMLElement[], items: Map<string, HTMLButtonElement> = new Map()): void {
   const active = document.activeElement;
+  const hadFocus = active !== null && pane.body.contains(active);
   let focusedKey: string | null = null;
-  for (const [key, b] of pane.buttons) if (b === active) focusedKey = key;
+  for (const [key, b] of pane.items) if (b === active) focusedKey = key;
   pane.body.replaceChildren(...content);
-  pane.buttons = buttons;
-  if (focusedKey !== null) buttons.get(focusedKey)?.focus();
+  pane.items = items;
+  if (!hadFocus) return;
+  const next = focusedKey === null ? undefined : items.get(focusedKey);
+  if (next !== undefined) next.focus();
+  else pane.heading.focus();
+}
+
+/** The status line and aria-busy for `data`: loading, refreshing, or neither. */
+function showProgress(pane: Pane, data: Loadable<unknown> | null, extraLoading = false): void {
+  const refreshing = data?.state === "ready" && data.refreshing;
+  const loading = data?.state === "loading" || extraLoading;
+  setLiveText(pane.status, loading ? MESSAGES.loading : refreshing ? MESSAGES.refreshing : "");
+  setAttr(pane.root, "aria-busy", loading || refreshing ? "true" : "false");
+}
+
+/** Focuses the item with `key` in `pane`, or the pane's heading when it is not listed. */
+function focusItem(pane: Pane, key: string | null): void {
+  const item = key === null ? undefined : pane.items.get(key);
+  if (item === undefined) pane.heading.focus();
+  else item.focus();
 }
 
 /** A Back button: shown only in the narrow layout. */
@@ -79,30 +125,18 @@ function backButton(label: string, onClick: () => void): HTMLButtonElement {
   return el;
 }
 
-/** Focuses the item with `key` in `pane`, or the pane's heading when it is not listed. */
-function focusItem(pane: Pane, key: string | null): void {
-  const item = key === null ? undefined : pane.buttons.get(key);
-  if (item === undefined) pane.heading.focus();
-  else item.focus();
-}
-
-function emptyNote(text: string): HTMLElement {
-  return h("p", { class: "empty" }, text);
-}
+const note = (text: string): HTMLElement => h("p", { class: "empty" }, text);
 
 export function panesView(state: BoardState, options: PanesOptions = {}): HTMLElement {
   const narrow = options.narrow ?? narrowWindow;
   let view: View = "channels";
-  const drawn: { channels?: unknown[]; threads?: unknown[]; conversation?: unknown[] } = {};
+  let conversation: { id: string; view: ConversationView } | null = null;
 
   const refresh = button("Refresh", () => void state.refresh(), "plain");
-  const channels = makePane("nav", "Channels", "channels-title", "Channels", [], [refresh]);
-  const toChannels = backButton("Back to channels", () => back());
-  const threads = makePane("section", "Threads", "threads-title", "Threads", [toChannels]);
-  const toThreads = backButton("Back to threads", () => back());
-  const talk = makePane("section", "Conversation", "conversation-title", "Conversation", [toThreads]);
-
-  const root = h("div", { class: "panes", "data-view": view }, channels.root, threads.root, talk.root);
+  const channelsPane = makePane({ tag: "nav", label: "Channels", after: [refresh] });
+  const threadsPane = makePane({ tag: "section", label: "Threads", before: [backButton("Back to channels", () => back())] });
+  const conversationPane = makePane({ tag: "section", label: "Conversation", before: [backButton("Back to threads", () => back())] });
+  const root = h("div", { class: "panes", "data-view": view }, channelsPane.root, threadsPane.root, conversationPane.root);
 
   const show = (next: View): void => {
     view = next;
@@ -114,10 +148,10 @@ export function panesView(state: BoardState, options: PanesOptions = {}): HTMLEl
     const s = state.snapshot;
     if (view === "conversation") {
       show("threads");
-      focusItem(threads, s.threadId);
+      focusItem(threadsPane, s.threadId);
     } else if (view === "threads") {
       show("channels");
-      focusItem(channels, s.channel);
+      focusItem(channelsPane, s.channel);
     }
   };
 
@@ -132,105 +166,104 @@ export function panesView(state: BoardState, options: PanesOptions = {}): HTMLEl
     void state.selectChannel(path);
     if (narrow()) {
       show("threads");
-      threads.heading.focus();
+      threadsPane.heading.focus();
     }
   };
 
-  const openThread = (id: string): void => {
-    void state.openThread(id);
+  const openThread = (t: ThreadSummary): void => {
+    void state.openThread(t.thread_id, t.channel);
     show("conversation");
-    talk.heading.focus();
+    conversationPane.heading.focus();
   };
 
-  const retry = (pane: Pane, work: () => Promise<void>): HTMLButtonElement =>
-    button("Try again", () => {
+  /**
+   * Shows a failed load: its plain words in the alert line and, when trying again can help, a
+   * Try again button in the body. With `kept` the content stays and only the alert is set.
+   */
+  const showFailure = (pane: Pane, error: unknown, words: { fallback: string; notFound?: string }, retry: () => Promise<void>, kept = false): void => {
+    const e = readError(error, words.fallback, words.notFound);
+    setLiveText(pane.alert, e.text);
+    if (kept) return;
+    const again = button("Try again", () => {
       pane.heading.focus();
-      void work();
+      void retry();
     }, "plain");
+    redraw(pane, e.retry ? [again] : []);
+  };
 
   const loadMore = (): void => {
     const before = state.snapshot.threads;
     const n = before?.state === "ready" ? before.value.length : 0;
-    threads.heading.focus();
     void state.loadMoreThreads().then(() => {
       const after = state.snapshot.threads;
       const next = after?.state === "ready" ? after.value[n] : undefined;
-      if (next !== undefined) threads.buttons.get(next.thread_id)?.focus();
+      if (next !== undefined) threadsPane.items.get(next.thread_id)?.focus();
     });
   };
 
-  const same = (a: unknown[] | undefined, b: unknown[]): boolean => a !== undefined && a.length === b.length && a.every((x, i) => x === b[i]);
-
   const drawChannels = (s: BoardSnapshot): void => {
-    const inputs = [s.channels, s.channel];
-    if (same(drawn.channels, inputs)) return;
-    drawn.channels = inputs;
     const c = s.channels;
-    say(channels.status, c.state === "loading" ? MESSAGES.loading : "");
-    if (c.state === "failed") {
-      const e = readError(c.error, MESSAGES.channelsFailed);
-      say(channels.alert, e.text);
-      redraw(channels, e.retry ? [retry(channels, () => state.loadChannels())] : []);
-      return;
-    }
-    say(channels.alert, "");
-    if (c.state === "loading") return redraw(channels, []);
-    if (c.value.length === 0) return redraw(channels, [emptyNote(MESSAGES.noChannels)]);
-    const { list, buttons } = channelList(c.value, s.channel, selectChannel);
-    redraw(channels, [list], buttons);
+    showProgress(channelsPane, c);
+    const words = { fallback: MESSAGES.channelsFailed };
+    if (c.state === "ready" && c.refreshError !== undefined) showFailure(channelsPane, c.refreshError, words, () => state.loadChannels(), true);
+    else if (c.state !== "failed") setLiveText(channelsPane.alert, "");
+    if (unchanged(channelsPane, [c.state, c.state === "ready" ? c.value : c, s.channel])) return;
+    if (c.state === "failed") return showFailure(channelsPane, c.error, words, () => state.loadChannels());
+    if (c.state === "loading") return redraw(channelsPane, []);
+    if (c.value.length === 0) return redraw(channelsPane, [note(MESSAGES.noChannels)]);
+    const { list, buttons }: ItemList = channelList(c.value, s.channel, selectChannel);
+    redraw(channelsPane, [list], buttons);
   };
 
   const drawThreads = (s: BoardSnapshot): void => {
-    const inputs = [s.channel, s.threads, s.moreThreads, s.more, s.threadId];
-    if (same(drawn.threads, inputs)) return;
-    drawn.threads = inputs;
-    say(threads.sub, s.channel === null ? "" : displayText(s.channel));
+    setLiveText(threadsPane.sub, s.channel === null ? "" : displayText(s.channel));
     const t = s.threads;
-    say(threads.status, t?.state === "loading" || s.more.state === "loading" ? MESSAGES.loading : "");
-    if (t === null) {
-      say(threads.alert, "");
-      return redraw(threads, [emptyNote(MESSAGES.chooseChannel)]);
-    }
-    if (t.state === "failed") {
-      const e = readError(t.error, MESSAGES.threadsFailed);
-      say(threads.alert, e.text);
-      return redraw(threads, e.retry ? [retry(threads, () => state.reloadThreads())] : []);
-    }
-    say(threads.alert, s.more.state === "failed" ? MESSAGES.moreThreadsFailed : "");
-    if (t.state === "loading") return redraw(threads, []);
-    if (t.value.length === 0) return redraw(threads, [emptyNote(MESSAGES.noThreads)]);
+    showProgress(threadsPane, t, s.more.state === "loading");
+    const words = { fallback: MESSAGES.threadsFailed };
+    if (t?.state === "ready" && t.refreshError !== undefined) showFailure(threadsPane, t.refreshError, words, () => state.loadThreads(), true);
+    else if (t?.state === "ready" && s.more.state === "failed") setLiveText(threadsPane.alert, MESSAGES.moreThreadsFailed);
+    else if (t?.state !== "failed") setLiveText(threadsPane.alert, "");
+    if (unchanged(threadsPane, [s.channel, t?.state, t?.state === "ready" ? t.value : t, s.moreThreads, s.more.state, s.threadId])) return;
+    if (t === null) return redraw(threadsPane, [note(MESSAGES.chooseChannel)]);
+    if (t.state === "failed") return showFailure(threadsPane, t.error, words, () => state.loadThreads());
+    if (t.state === "loading") return redraw(threadsPane, []);
+    if (t.value.length === 0) return redraw(threadsPane, [note(MESSAGES.noThreads)]);
     const { list, buttons } = threadList(t.value, s.channel, s.threadId, openThread);
     const content = [list];
     if (s.moreThreads) {
       const more = button(s.more.state === "failed" ? "Try loading more again" : "Load more", loadMore, "plain");
       more.disabled = s.more.state === "loading";
-      buttons.set("more", more);
       content.push(h("div", { class: "more" }, more));
     }
-    redraw(threads, content, buttons);
+    redraw(threadsPane, content, buttons);
   };
 
   const drawConversation = (s: BoardSnapshot): void => {
-    const inputs = [s.threadId, s.thread];
-    if (same(drawn.conversation, inputs)) return;
-    drawn.conversation = inputs;
     const t = s.thread;
-    say(talk.status, t?.state === "loading" ? MESSAGES.loading : "");
-    if (t === null) {
-      say(talk.sub, "");
-      say(talk.alert, "");
-      return redraw(talk, [emptyNote(MESSAGES.chooseThread)]);
+    showProgress(conversationPane, t);
+    const words = { fallback: MESSAGES.threadFailed, notFound: MESSAGES.threadNotFound };
+    if (t?.state === "ready" && t.refreshError !== undefined) showFailure(conversationPane, t.refreshError, words, () => state.loadThread(), true);
+    else if (t?.state !== "failed") setLiveText(conversationPane.alert, "");
+    if (unchanged(conversationPane, [s.threadId, t?.state, t?.state === "ready" ? t.value : t])) return;
+    if (s.threadId === null) {
+      conversation = null;
+      setLiveText(conversationPane.sub, "");
+      return redraw(conversationPane, [note(MESSAGES.chooseThread)]);
+    }
+    if (t === null || t.state === "loading") {
+      conversation = null;
+      return redraw(conversationPane, []);
     }
     if (t.state === "failed") {
-      const e = readError(t.error, MESSAGES.threadFailed, MESSAGES.threadNotFound);
-      say(talk.alert, e.text);
-      return redraw(talk, e.retry ? [retry(talk, () => state.reloadThread())] : []);
+      conversation = null;
+      return showFailure(conversationPane, t.error, words, () => state.loadThread());
     }
-    say(talk.alert, "");
-    if (t.state === "loading") return redraw(talk, []);
     const thread = t.value;
-    say(talk.sub, `${displayText(thread.root.channel)} · ${count(thread.replies.length, "reply", "replies")}`);
-    redraw(talk, [conversation(thread)]);
+    setLiveText(conversationPane.sub, `${displayText(thread.root.channel)} · ${count(thread.replies.length, "reply", "replies")}`);
+    // The same thread with only new replies: append them, keeping everything drawn and the place.
+    if (conversation !== null && conversation.id === s.threadId && conversation.view.update(thread)) return;
+    conversation = { id: s.threadId, view: conversationView(thread, conversationPane.root, conversationPane.heading) };
+    redraw(conversationPane, [conversation.view.root]);
   };
 
   const draw = (s: BoardSnapshot): void => {

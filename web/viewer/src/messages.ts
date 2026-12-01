@@ -31,10 +31,11 @@ export const MESSAGES = {
   boardsLater: "Boards are chosen in a later step. Sign in with a board's token to read it.",
 
   loading: "Loading...",
+  refreshing: "Refreshing...",
   noChannels: "No channels yet. Messages posted to this board appear here.",
   noThreads: "No threads in this channel yet.",
-  chooseChannel: "Choose a channel to see its threads.",
-  chooseThread: "Choose a thread to read it.",
+  chooseChannel: "Select a channel to see its threads.",
+  chooseThread: "Select a thread to read it.",
   channelsFailed: "Could not load channels. Try again.",
   threadsFailed: "Could not load threads. Try again.",
   moreThreadsFailed: "Could not load more threads. Try again.",

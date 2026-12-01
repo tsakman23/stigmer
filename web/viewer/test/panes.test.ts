@@ -281,6 +281,141 @@ describe("the panes", () => {
   });
 });
 
+describe("Refresh keeps your place", () => {
+  it("keeps every pane's content while reloading, marked busy and Refreshing..., with focus on Refresh", async () => {
+    const h = await open();
+    items(pane(h, "Threads"))[0]!.click();
+    await h.settle();
+    const list = held();
+    const thread = held();
+    h.routes[channelListUrl] = list;
+    h.routes[threadUrl(mid(1))] = thread;
+    const refresh = h.root.button("Refresh");
+    refresh.focus();
+    refresh.click();
+    await h.settle();
+    const channels = pane(h, "Channels");
+    const talk = pane(h, "Conversation");
+    expect(items(channels)).toHaveLength(3);
+    expect(statusOf(channels)).toBe("Refreshing...");
+    expect(channels.getAttribute("aria-busy")).toBe("true");
+    expect(talk.textContent).toContain("Which TLS library?");
+    expect(talk.getAttribute("aria-busy")).toBe("true");
+    const drawn = talk.descendants().filter((e) => e.getAttribute("class") === "message");
+    list.release(ok({ channels: CHANNELS }));
+    thread.release(ok({ ...THREAD, replies: [...THREAD.replies, { ...THREAD.replies[0]!, id: mid(4), text: "late", seq: 12 }] }));
+    await h.settle();
+    expect(statusOf(channels)).toBe("");
+    expect(channels.getAttribute("aria-busy")).toBe("false");
+    expect(talk.getAttribute("aria-busy")).toBe("false");
+    // The new reply was appended; the messages already drawn are the same elements.
+    const now = talk.descendants().filter((e) => e.getAttribute("class") === "message");
+    expect(now).toHaveLength(4);
+    expect(now.slice(0, 3).every((e, i) => e === drawn[i])).toBe(true);
+    expect(h.doc.activeElement).toBe(refresh);
+  });
+
+  it("keeps the content and says so when a refresh fails", async () => {
+    const h = await open();
+    h.routes[channelListUrl] = "unreachable";
+    await h.click("Refresh");
+    const channels = pane(h, "Channels");
+    expect(items(channels)).toHaveLength(3);
+    expect(alertOf(channels)).toBe(MESSAGES.unreachableRetry);
+    expect(statusOf(channels)).toBe("");
+  });
+
+  it("moves focus to the pane heading, never the page, when the focused item is gone", async () => {
+    const h = await open();
+    items(pane(h, "Threads"))[1]!.focus();
+    h.routes[threadsUrl("research/tls")] = ok({ threads: [summary(1)] });
+    await h.click("Refresh");
+    expect(items(pane(h, "Threads"))).toHaveLength(1);
+    expect(h.doc.activeElement?.getAttribute("id")).toBe("threads-title");
+  });
+
+  it("ends showing the newest answer when Refresh lands during a load", async () => {
+    const first = held();
+    const h = await open(boardRoutes({ [threadsUrl("research/tls")]: first }));
+    h.routes[threadsUrl("research/tls")] = ok({ threads: [summary(5, { root_text_preview: "fresh" })] });
+    await h.click("Refresh");
+    first.release(ok({ threads: [summary(6, { root_text_preview: "stale" })] }));
+    await h.settle();
+    expect(previews(pane(h, "Threads"))).toEqual(["fresh"]);
+  });
+
+  it("shows only the last thread opened when threads are switched quickly", async () => {
+    const slow = held();
+    const h = await open(boardRoutes({ [threadUrl(mid(1))]: slow, [threadUrl(mid(2))]: ok({ ...THREAD, root: { ...THREAD.root, id: mid(2), text: "second" }, replies: [] }) }));
+    items(pane(h, "Threads"))[0]!.click();
+    items(pane(h, "Threads"))[1]!.click();
+    await h.settle();
+    slow.release(ok(THREAD));
+    await h.settle();
+    const talk = pane(h, "Conversation");
+    expect(talk.textContent).toContain("second");
+    expect(talk.textContent).not.toContain("Which TLS library?");
+    expect(current(pane(h, "Threads"))).toEqual([expect.stringContaining("thread 2")]);
+  });
+
+  it("shows the last channel and its thread when a channel and a thread are switched quickly", async () => {
+    const slow = held();
+    const h = await open(boardRoutes({ [threadsUrl("ops/deploy")]: slow, [threadUrl(mid(7))]: ok({ ...THREAD, root: { ...THREAD.root, id: mid(7), channel: "ops/deploy", text: "deploy" } }) }));
+    items(pane(h, "Channels"))[1]!.click();
+    items(pane(h, "Channels"))[0]!.click();
+    await h.settle();
+    items(pane(h, "Threads"))[0]!.click();
+    await h.settle();
+    slow.release(ok({ threads: [summary(7, { channel: "ops/deploy", root_text_preview: "deploy at 5" })] }));
+    await h.settle();
+    expect(current(pane(h, "Channels"))).toEqual(["research/tls2 threads"]);
+    expect(previews(pane(h, "Threads"))).toEqual(["thread 1", "thread 2"]);
+    expect(pane(h, "Conversation").textContent).toContain("Which TLS library?");
+  });
+
+  it("goes to sign-in on a 401 in the middle of a race, and a late answer changes nothing", async () => {
+    const slow = held();
+    const h = await open(boardRoutes({ [threadUrl(mid(1))]: slow }));
+    items(pane(h, "Threads"))[0]!.click();
+    h.routes[channelListUrl] = { status: 401, body: { error: { code: "unauthorized", message: "x" } } };
+    await h.click("Refresh");
+    expect(h.store.phase).toEqual({ kind: "signed-out", notice: MESSAGES.sessionEnded });
+    slow.release(ok(THREAD));
+    await h.settle();
+    expect(h.store.phase.kind).toBe("signed-out");
+    expect(h.root.byId("token")).toBeDefined();
+    expect(h.text()).not.toContain("Which TLS library?");
+  });
+});
+
+describe("a channel switch", () => {
+  it("clears a conversation that does not belong under the new channel", async () => {
+    const h = await open();
+    items(pane(h, "Threads"))[0]!.click();
+    await h.settle();
+    items(pane(h, "Channels"))[1]!.click();
+    await h.settle();
+    const talk = pane(h, "Conversation");
+    expect(talk.textContent).toContain("Select a thread to read it.");
+    expect(talk.textContent).not.toContain("Which TLS library?");
+  });
+
+  it("keeps a conversation from a channel below the one selected", async () => {
+    const parent = { path: "research", thread_count: 0, last_seq: 1 };
+    const h = await open(
+      boardRoutes({
+        [channelListUrl]: ok({ channels: [...CHANNELS, parent] }),
+        [threadsUrl("research")]: ok({ threads: [summary(1)] }),
+      }),
+    );
+    items(pane(h, "Threads"))[0]!.click();
+    await h.settle();
+    items(pane(h, "Channels"))[3]!.click();
+    await h.settle();
+    expect(pane(h, "Conversation").textContent).toContain("Which TLS library?");
+  });
+});
+
 describe("the narrow layout", () => {
   const viewOf = (h: Harness): string | null =>
     h.root.descendants().find((e) => e.getAttribute("class") === "panes")?.getAttribute("data-view") ?? null;

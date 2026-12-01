@@ -573,6 +573,25 @@ h2[tabindex="-1"]:focus {
   display: none;
 }
 
+/* Earlier messages exist above: the chain runs on up from the first one shown. */
+.messages.has-earlier > .message:first-child::before {
+  top: 0;
+}
+
+.messages.has-earlier > .message:only-child::before {
+  display: block;
+  bottom: auto;
+  height: 1.5rem;
+}
+
+.earlier-bar {
+  padding: 0.75rem 1rem 0;
+}
+
+.earlier-bar:empty {
+  display: none;
+}
+
 .gutter {
   padding-top: 0.375rem;
   text-align: right;
