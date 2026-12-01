@@ -5,9 +5,14 @@
 //! membership, then stamp the credential as seen. Every failure is the same 401. Nothing here
 //! logs, echoes or stores the presented token.
 //!
+//! A browser may instead send the session cookie of ADR 0018 (see `session_auth`); a request
+//! with both a bearer token and the cookie is refused. Cookie writes must also carry the
+//! session's request token.
+//!
 //! Failed authentications are limited per source address, checked before any credential is
 //! looked at, and written to the security log at most once a minute per source.
 
+use std::future::Future;
 use std::hint::black_box;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,9 +23,13 @@ use axum::http::header::AUTHORIZATION;
 use axum::http::HeaderMap;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use stigmer_core::{parse_secret, secrets_match, PrincipalKind, Role, SecretKind, TokenId};
+use stigmer_core::{
+    parse_secret, parse_session_secret, secrets_match, PrincipalKind, Role, SecretKind, SessionId,
+    TokenId,
+};
 use stigmer_store::{
-    Credential, CredentialScope, IdentityStore, Mode, SecurityEvent, SecurityEventKind, StoreError,
+    Credential, CredentialScope, IdentityStore, Mode, SecurityEvent, SecurityEventKind, Store,
+    StoreError,
 };
 
 use crate::authz::{Authenticated, Authorize};
@@ -29,6 +38,7 @@ use crate::error::ApiError;
 use crate::ipnet::IpNet;
 use crate::ratelimit::{Logged, Source};
 use crate::routes::{reader, AppState};
+use crate::session_auth::{check_cookie_request, session_caller, session_cookie, CookieSession};
 
 /// The address of the connection a request came in on, inserted by the server as a request
 /// extension. Network mode requires it: rate limiting and the security log are keyed by source,
@@ -73,28 +83,35 @@ pub(crate) async fn require_peer(
 /// secret.
 const DUMMY_HASH: [u8; 32] = [0x5a; 32];
 
-/// Middleware on the board routes: puts the caller's `Authenticated` in the request extensions,
-/// or answers 429 or 401 (network mode) or 400 (a malformed `X-Stigmer-As` in local mode).
-pub(crate) async fn authenticate<S: IdentityStore, A: Authorize>(
+/// Middleware on the board routes: puts the caller's `Authenticated` (and, for a cookie, its
+/// `CookieSession`) in the request extensions, or answers 429 or 401 (network mode), 403 (a
+/// cookie write without its request token or from another origin) or 400 (a malformed
+/// `X-Stigmer-As` in local mode).
+pub(crate) async fn authenticate<S: Store + IdentityStore, A: Authorize>(
     State(state): State<AppState<S, A>>,
     mut request: Request,
     next: Next,
 ) -> Response {
     let caller = match state.config.mode {
-        Mode::Local => local_caller(request.headers()),
+        Mode::Local => local_caller(request.headers()).map(|who| (who, None)),
         Mode::Network => {
             let peer = request.extensions().get::<PeerAddr>().map(|p| p.0);
             let source = client_source(peer, request.headers(), &state.config.trusted_proxies);
             network_caller(&state, source, request.headers()).await
         }
     };
-    match caller {
-        Ok(who) => {
-            request.extensions_mut().insert(who);
-            next.run(request).await
+    let (who, session) = match caller {
+        Ok(caller) => caller,
+        Err(err) => return err.into_response(),
+    };
+    if let Some(session) = session {
+        if let Err(err) = check_cookie_request(request.method(), request.headers(), &session) {
+            return err.into_response();
         }
-        Err(err) => err.into_response(),
+        request.extensions_mut().insert(session);
     }
+    request.extensions_mut().insert(who);
+    next.run(request).await
 }
 
 /// Local mode: the `X-Stigmer-As` principal (else `anonymous`), trusted as the instance admin.
@@ -108,16 +125,50 @@ fn local_caller(headers: &HeaderMap) -> Result<Authenticated, ApiError> {
     })
 }
 
-/// Network mode: 429 when the source has no failures left, else the verified
-/// caller (its reserved failure refunded), else 401 (the failure kept).
-async fn network_caller<S: IdentityStore, A: Authorize>(
+/// Network mode: the caller of a bearer token or a session cookie, limited as `limited` says.
+/// A request with both an `Authorization` header and the session cookie is refused like a bad
+/// token.
+async fn network_caller<S: Store + IdentityStore, A: Authorize>(
     state: &AppState<S, A>,
     source: Source,
     headers: &HeaderMap,
-) -> Result<Authenticated, ApiError> {
+) -> Result<(Authenticated, Option<CookieSession>), ApiError> {
     let now = (state.config.clock)();
     let parsed = bearer(headers).and_then(|raw| parse_secret(SecretKind::Token, raw).ok());
     let token = parsed.as_ref().map(|(id, _)| id.clone());
+    let cookie = session_cookie(headers);
+    let refused = match (&token, cookie) {
+        (None, Some(raw)) => {
+            let session = parse_session_secret(raw).ok().map(|(id, _)| id);
+            session_failed_event(now, source, session.as_ref())
+        }
+        _ => auth_failed_event(now, source, token.as_ref()),
+    };
+    let store = &*state.store;
+    let attempt = async {
+        let caller = match cookie {
+            None => verify(store, parsed, now).await?.map(|who| (who, None)),
+            Some(_) if headers.contains_key(AUTHORIZATION) => None,
+            Some(raw) => session_caller(store, &state.config, raw, now)
+                .await?
+                .map(|(who, session)| (who, Some(session))),
+        };
+        Ok(caller.ok_or(refused))
+    };
+    limited(state, source, now, attempt).await
+}
+
+/// Runs one authentication `attempt` under the failed-authentication limit: 429 when the source
+/// has no failures left (the attempt does not run), else the attempt's value (its reserved
+/// failure refunded), else 401 with the attempt's refusal row written to the security log at
+/// most once a minute per source (the failure kept). An error from the attempt keeps the
+/// failure too, conservatively.
+pub(crate) async fn limited<S: IdentityStore, A, T>(
+    state: &AppState<S, A>,
+    source: Source,
+    now: i64,
+    attempt: impl Future<Output = Result<Result<T, SecurityEvent>, ApiError>>,
+) -> Result<T, ApiError> {
     if let Err(retry_after) = state.auth_failures.reserve(source, now) {
         if state
             .auth_failures
@@ -130,26 +181,41 @@ async fn network_caller<S: IdentityStore, A: Authorize>(
         return Err(ApiError::rate_limited(retry_after));
     }
     // The reservation is kept by a failure (and by a storage error, conservatively).
-    if let Some(who) = verify(&*state.store, parsed, now).await? {
-        state.auth_failures.refund(source, now);
-        return Ok(who);
-    }
+    let refused = match attempt.await? {
+        Ok(value) => {
+            state.auth_failures.refund(source, now);
+            return Ok(value);
+        }
+        Err(refused) => refused,
+    };
     if state
         .auth_failures
         .should_log(source, Logged::AuthFailed, now)
     {
-        state
-            .audit_best_effort(auth_failed_event(now, source, token.as_ref()))
-            .await;
+        state.audit_best_effort(refused).await;
     }
     Err(ApiError::unauthorized())
 }
 
 /// A failed authentication: the source and, when the token parsed, its public id.
-fn auth_failed_event(at_ms: i64, source: Source, token: Option<&TokenId>) -> SecurityEvent {
+pub(crate) fn auth_failed_event(
+    at_ms: i64,
+    source: Source,
+    token: Option<&TokenId>,
+) -> SecurityEvent {
     let detail = match token {
         Some(id) => format!("source={source} token={id}"),
         None => format!("source={source}"),
+    };
+    security_event(at_ms, SecurityEventKind::AuthFailed, detail)
+}
+
+/// A failed authentication by session cookie: the source and, when the cookie parsed, the
+/// session's public id.
+fn session_failed_event(at_ms: i64, source: Source, session: Option<&SessionId>) -> SecurityEvent {
+    let detail = match session {
+        Some(id) => format!("source={source} session={id}"),
+        None => format!("source={source} session=-"),
     };
     security_event(at_ms, SecurityEventKind::AuthFailed, detail)
 }
@@ -236,38 +302,23 @@ pub(crate) async fn still_authenticated<S: IdentityStore>(
     let Some(id) = &who.credential else {
         return Ok(true);
     };
-    let Some(credential) = store.find_credential(id).await? else {
-        return Ok(false);
-    };
-    if !live(&credential, now_ms) {
-        return Ok(false);
-    }
-    match &credential.scope {
-        CredentialScope::Instance => Ok(true),
-        CredentialScope::Board(board) => match store.get_member(board, &credential.principal).await
-        {
-            Ok(member) => Ok(member.is_some()),
-            Err(StoreError::NotFound { .. }) => Ok(false),
-            Err(err) => Err(err),
-        },
+    match store.find_credential(id).await? {
+        Some(credential) => Ok(credential_caller(store, &credential, now_ms)
+            .await?
+            .is_some()),
+        None => Ok(false),
     }
 }
 
-/// The caller a parsed token stands for, or `None` for any reason to refuse it. Only storage
-/// failures are errors.
-async fn verify<S: IdentityStore>(
+/// The caller a stored credential stands for at `now_ms`, or `None` when it is revoked,
+/// expired or, for a board credential, its principal is no longer a member. Its secret is the
+/// caller's to check first. Only storage failures are errors.
+pub(crate) async fn credential_caller<S: IdentityStore>(
     store: &S,
-    parsed: Option<(TokenId, String)>,
+    credential: &Credential,
     now_ms: i64,
-) -> Result<Option<Authenticated>, ApiError> {
-    let Some((id, secret)) = parsed else {
-        return Ok(None);
-    };
-    let Some(credential) = store.find_credential(&id).await? else {
-        black_box(secrets_match(&secret, &DUMMY_HASH));
-        return Ok(None);
-    };
-    if !secrets_match(&secret, &credential.secret_hash) || !live(&credential, now_ms) {
+) -> Result<Option<Authenticated>, StoreError> {
+    if !live(credential, now_ms) {
         return Ok(None);
     }
     let (kind, role) = match &credential.scope {
@@ -277,109 +328,52 @@ async fn verify<S: IdentityStore>(
             match store.get_member(board, &credential.principal).await {
                 Ok(Some(member)) => (member.kind, Some(member.role)),
                 Ok(None) | Err(StoreError::NotFound { .. }) => return Ok(None),
-                Err(err) => return Err(err.into()),
+                Err(err) => return Err(err),
             }
         }
     };
-    store.touch_credential(&id, now_ms).await?;
     Ok(Some(Authenticated {
-        principal: credential.principal,
+        principal: credential.principal.clone(),
         kind,
-        scope: credential.scope,
+        scope: credential.scope.clone(),
         role,
-        credential: Some(id),
+        credential: Some(credential.id.clone()),
     }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::http::HeaderValue;
-
-    fn with_auth(value: &str) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        headers.insert(AUTHORIZATION, HeaderValue::from_str(value).unwrap());
-        headers
-    }
-
-    fn ip(s: &str) -> IpAddr {
-        s.parse().unwrap()
-    }
-
-    fn xff(lines: &[&str]) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        for line in lines {
-            headers.append("x-forwarded-for", HeaderValue::from_str(line).unwrap());
-        }
-        headers
-    }
-
-    #[test]
-    fn client_source_believes_forwarding_only_from_trusted_proxies() {
-        let trusted: Vec<IpNet> = vec!["10.0.0.0/8".parse().unwrap()];
-        let at =
-            |peer: Option<&str>, lines: &[&str]| client_source(peer.map(ip), &xff(lines), &trusted);
-        let src = |s: &str| Source::Ip(ip(s));
-        assert_eq!(at(None, &["192.0.2.1"]), Source::Unknown);
-        assert_eq!(
-            at(Some("198.51.100.1"), &["192.0.2.1"]),
-            src("198.51.100.1")
-        );
-        assert_eq!(at(Some("10.0.0.1"), &[]), src("10.0.0.1"));
-        assert_eq!(at(Some("10.0.0.1"), &["192.0.2.1"]), src("192.0.2.1"));
-        assert_eq!(
-            at(Some("10.0.0.1"), &["203.0.113.9, 192.0.2.1, 10.0.0.2"]),
-            src("192.0.2.1")
-        );
-        // Several header lines are one list, in order.
-        assert_eq!(
-            at(Some("10.0.0.1"), &["203.0.113.9, 192.0.2.1", "10.0.0.2"]),
-            src("192.0.2.1")
-        );
-        // Every hop trusted: the leftmost is as far as the walk can see.
-        assert_eq!(
-            at(Some("10.0.0.1"), &["10.0.0.3, 10.0.0.2"]),
-            src("10.0.0.3")
-        );
-        // Garbage stops the walk at the last trusted hop.
-        assert_eq!(
-            at(Some("10.0.0.1"), &["192.0.2.1, nonsense"]),
-            src("10.0.0.1")
-        );
-        assert_eq!(
-            at(Some("10.0.0.1"), &["192.0.2.1, unknown, 10.0.0.2"]),
-            src("10.0.0.2")
-        );
-        // IPv4-mapped peers are the IPv4 address.
-        assert_eq!(at(Some("::ffff:198.51.100.1"), &[]), src("198.51.100.1"));
-        assert_eq!(
-            at(Some("::ffff:10.0.0.1"), &["192.0.2.1"]),
-            src("192.0.2.1")
-        );
-    }
-
-    #[test]
-    fn security_events_name_the_source_and_token_id_only() {
-        let id = TokenId::new("0123456789abcdef").unwrap();
-        let failed = auth_failed_event(5, Source::Ip(ip("192.0.2.1")), Some(&id));
-        assert_eq!(failed.kind, SecurityEventKind::AuthFailed);
-        assert_eq!(failed.detail, "source=192.0.2.1 token=0123456789abcdef");
-        assert_eq!(failed.at_ms, 5);
-        let anonymous = auth_failed_event(5, Source::Unknown, None);
-        assert_eq!(anonymous.detail, "source=unknown");
-        let limited = rate_limited_event(6, Source::Ip(ip("::1")));
-        assert_eq!(limited.kind, SecurityEventKind::RateLimited);
-        assert_eq!(limited.detail, "source=::1");
-    }
-
-    #[test]
-    fn bearer_accepts_any_case_scheme_and_refuses_others() {
-        assert_eq!(bearer(&with_auth("Bearer abc")), Some("abc"));
-        assert_eq!(bearer(&with_auth("bearer  abc ")), Some("abc"));
-        assert_eq!(bearer(&with_auth("BEARER abc")), Some("abc"));
-        assert_eq!(bearer(&with_auth("Basic abc")), None);
-        assert_eq!(bearer(&with_auth("Bearer")), None);
-        assert_eq!(bearer(&with_auth("Bearer ")), None);
-        assert_eq!(bearer(&HeaderMap::new()), None);
-    }
+/// The stored credential a parsed token names when its secret matches, compared in constant
+/// time; an unknown id is compared against `DUMMY_HASH` so it costs the same. Says nothing
+/// about expiry, revocation or membership.
+pub(crate) async fn token_credential<S: IdentityStore>(
+    store: &S,
+    parsed: Option<(TokenId, String)>,
+) -> Result<Option<Credential>, StoreError> {
+    let Some((id, secret)) = parsed else {
+        return Ok(None);
+    };
+    let Some(credential) = store.find_credential(&id).await? else {
+        black_box(secrets_match(&secret, &DUMMY_HASH));
+        return Ok(None);
+    };
+    Ok(secrets_match(&secret, &credential.secret_hash).then_some(credential))
 }
+
+/// The caller a parsed token stands for, or `None` for any reason to refuse it; stamps the
+/// credential as seen. Only storage failures are errors.
+async fn verify<S: IdentityStore>(
+    store: &S,
+    parsed: Option<(TokenId, String)>,
+    now_ms: i64,
+) -> Result<Option<Authenticated>, ApiError> {
+    let Some(credential) = token_credential(store, parsed).await? else {
+        return Ok(None);
+    };
+    let Some(who) = credential_caller(store, &credential, now_ms).await? else {
+        return Ok(None);
+    };
+    store.touch_credential(&credential.id, now_ms).await?;
+    Ok(Some(who))
+}
+
+#[cfg(test)]
+mod tests;

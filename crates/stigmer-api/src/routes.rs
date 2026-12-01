@@ -28,6 +28,7 @@ use crate::host_guard::{require_allowed_host, AllowedHosts};
 use crate::join_routes;
 use crate::ratelimit::FailureLimiter;
 use crate::read_routes;
+use crate::session_routes;
 
 /// Largest accepted request body.
 const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -92,14 +93,15 @@ pub fn router<S: Store + IdentityStore, A: Authorize>(
         .merge(admin_routes::authenticated::<S, A>())
         .merge(join_routes::authenticated::<S, A>())
         .merge(read_routes::authenticated::<S, A>())
+        .merge(session_routes::authenticated::<S, A>())
         .route("/v1/boards/{board}/messages", post(post_message::<S, A>))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             authenticate::<S, A>,
         ));
-    // The admin routes (boards, members, invites, tokens, whoami) join the authenticated group;
-    // `POST /v1/join` is the one open route besides health, behind the host guard and its own
-    // rate limit.
+    // The admin routes (boards, members, invites, tokens, whoami) and `GET`/`DELETE /v1/session`
+    // join the authenticated group; `POST /v1/join` and `POST /v1/session` are the open routes
+    // besides health, behind the host guard and each with its rate limit.
     // Request order: in network mode a request without the peer address is refused first (500);
     // then the host guard refuses foreign Host/Origin first; then, on board
     // routes only, the authentication layer answers 429 -> 401; then each handler answers 404
@@ -111,6 +113,7 @@ pub fn router<S: Store + IdentityStore, A: Authorize>(
         .route("/readyz", get(readyz::<S, A>))
         .merge(board_routes)
         .merge(join_routes::open::<S, A>())
+        .merge(session_routes::open::<S, A>())
         .fallback(unknown_route)
         .method_not_allowed_fallback(wrong_method)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))

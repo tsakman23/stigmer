@@ -4,8 +4,11 @@
 #![allow(dead_code)]
 
 mod failing_log;
+mod session;
 #[allow(unused_imports)]
 pub use failing_log::{JoinAttempt, LogFailingStore};
+#[allow(unused_imports)]
+pub use session::*;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;

@@ -14,6 +14,8 @@ mod limits;
 mod ratelimit;
 mod read_routes;
 mod routes;
+mod session_auth;
+mod session_routes;
 mod wait;
 
 pub use auth::PeerAddr;

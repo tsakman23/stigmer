@@ -4,9 +4,10 @@
 //! Details carry public ids, names and the source address only. A secret, a secret hash or a
 //! full token never reaches these constructors.
 
-use stigmer_core::{BoardId, Principal, PrincipalKind, Role, TokenId};
-use stigmer_store::{SecurityEvent, SecurityEventKind};
+use stigmer_core::{BoardId, Principal, PrincipalKind, Role, SessionId, TokenId};
+use stigmer_store::{CredentialScope, SecurityEvent, SecurityEventKind};
 
+use crate::authz::Authenticated;
 use crate::ratelimit::Source;
 
 /// Who did something, when, and from where; each method builds one row about a board.
@@ -69,6 +70,35 @@ impl Audit<'_> {
             board,
             format!("member={member}"),
         )
+    }
+}
+
+/// A browser session of `who` started (`started`) or ended, at `at_ms`: its board (none for the
+/// instance credential), principal, source, and the public ids of the session and its token.
+pub(crate) fn session_event(
+    who: &Authenticated,
+    session: &SessionId,
+    at_ms: i64,
+    source: Source,
+    started: bool,
+) -> SecurityEvent {
+    let token = who
+        .credential
+        .as_ref()
+        .map_or_else(|| "-".to_owned(), ToString::to_string);
+    SecurityEvent {
+        at_ms,
+        kind: if started {
+            SecurityEventKind::SessionStarted
+        } else {
+            SecurityEventKind::SessionEnded
+        },
+        board: match &who.scope {
+            CredentialScope::Board(board) => Some(board.clone()),
+            CredentialScope::Instance => None,
+        },
+        principal: Some(who.principal.to_string()),
+        detail: format!("source={source} session={session} token={token}"),
     }
 }
 
