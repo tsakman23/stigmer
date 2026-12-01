@@ -255,6 +255,68 @@ describe("live updates in the board", () => {
     expect(messages(h)).toHaveLength(8);
   });
 
+  it("coalesce a burst with the browser's own timers too, as in production", async () => {
+    const real = globalThis.setTimeout;
+    const windows: (() => void)[] = [];
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms === COALESCE_MS) {
+        windows.push(fn);
+        return 0;
+      }
+      return real(fn, ms);
+    }) as typeof setTimeout);
+    const h = harness(boardRoutes(), {}, { browserTimers: true });
+    h.feed.push({});
+    await h.load();
+    await openThread(h);
+    const before = h.calls.length;
+    h.routes[threadUrl(mid(1))] = ok(longer(5));
+    for (let i = 0; i < 5; i++) {
+      h.feed.push({ thread_id: mid(1) });
+      await h.settle();
+    }
+    expect(reads(h, before)).toEqual([]);
+    expect(windows).toHaveLength(1);
+    windows[0]!();
+    await h.settle();
+    expect(reads(h, before)).toEqual([threadsUrl("research/tls"), threadUrl(mid(1))]);
+    h.page.dispose();
+  });
+
+  it("follow the window width for the unread rule: a narrow window showing channels counts the selected channel", async () => {
+    const h = await open();
+    h.feed.push({ channel: "research/tls" });
+    await burstEnds(h);
+    expect(badges(h)).toEqual([]);
+    h.media.set(true);
+    h.feed.push({ channel: "research/tls" });
+    await burstEnds(h);
+    expect(badges(h)).toEqual(["11 unread in research/tls"]);
+    // Wide again: the threads are in view, so the channel's events are seen.
+    h.media.set(false);
+    await h.settle();
+    expect(badges(h)).toEqual([]);
+  });
+
+  it("keep the threads in view when a wide window with a selected channel becomes narrow", async () => {
+    const h = await open();
+    items(pane(h, "Channels"))[1]!.click();
+    await h.settle();
+    h.media.set(true);
+    expect(h.root.descendants().find((e) => e.getAttribute("class") === "panes")?.getAttribute("data-view")).toBe("threads");
+    h.feed.push({ channel: "ops/deploy", thread_id: mid(7) });
+    await burstEnds(h);
+    expect(badges(h)).toEqual([]);
+  });
+
+  it("stop listening to the window width when the board goes", async () => {
+    const h = await open();
+    expect(h.media.listeners).toBe(1);
+    h.routes["DELETE /v1/session"] = { status: 204 };
+    await h.click("Sign out");
+    expect(h.media.listeners).toBe(0);
+  });
+
   it("reload the selected channel's threads quietly, merged by id, keeping later pages", async () => {
     const first = Array.from({ length: 50 }, (_, i) => ({ thread_id: mid(i + 1), channel: "research/tls", root_text_preview: `thread ${i + 1}`, reply_count: 0, last_at_ms: 1 }));
     const h = await open(

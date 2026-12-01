@@ -69,13 +69,14 @@ function boardBody(store: SessionStore, state: SignInState, env: Env, title: HTM
     if (!gone) void boardState.loadChannels();
   });
   return {
-    root: view,
+    root: view.root,
     status: indicator.root,
     dispose: () => {
       gone = true;
       live.stop();
       unsubscribe();
       boardState.dispose();
+      view.dispose();
     },
   };
 }

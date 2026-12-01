@@ -125,7 +125,8 @@ function backButton(label: string, onClick: () => void): HTMLButtonElement {
 
 const note = (text: string): HTMLElement => h("p", { class: "empty" }, text);
 
-export function panesView(state: BoardState, options: PanesOptions): HTMLElement {
+/** The panes and a dispose() that stops following the window width and the board. */
+export function panesView(state: BoardState, options: PanesOptions): { root: HTMLElement; dispose(): void } {
   const narrow = (): boolean => options.narrow.matches();
   let view: View = "channels";
   let conversation: { id: string; view: ConversationView } | null = null;
@@ -176,10 +177,10 @@ export function panesView(state: BoardState, options: PanesOptions): HTMLElement
 
   const selectChannel = (path: string): void => {
     void state.selectChannel(path);
-    if (narrow()) {
-      show("threads");
-      threadsPane.heading.focus();
-    }
+    // The threads are the pane in use now, in either layout, so a window that becomes narrow
+    // shows them.
+    show("threads");
+    if (narrow()) threadsPane.heading.focus();
   };
 
   const openThread = (t: ThreadSummary): void => {
@@ -283,7 +284,15 @@ export function panesView(state: BoardState, options: PanesOptions): HTMLElement
     drawThreads(s);
     drawConversation(s);
   };
-  state.subscribe(draw);
+  const stopDrawing = state.subscribe(draw);
   draw(state.snapshot);
-  return root;
+  // The unread rule depends on what is in view, which changes with the window's width.
+  const stopWidth = options.narrow.subscribe(viewing);
+  return {
+    root,
+    dispose(): void {
+      stopWidth();
+      stopDrawing();
+    },
+  };
 }

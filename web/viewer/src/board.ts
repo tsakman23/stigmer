@@ -25,7 +25,7 @@
 // of the channels under it.
 
 import type { Api, ChannelSummary, Thread, ThreadSummary, ViewerEvent } from "./api";
-import type { Timers } from "./env";
+import { realTimers, type Timers } from "./env";
 
 /** How many threads one page asks for. */
 export const THREAD_PAGE = 50;
@@ -126,7 +126,7 @@ export class BoardState {
   #liveThreadsGen = 0;
   /** The person's own name: their events are never unread. */
   readonly #me: string | null;
-  readonly #timers: Timers | null;
+  readonly #timers: Timers;
   /** The highest seq counted or seen per channel. */
   readonly #seen = new Map<string, number>();
   /** Whether the selected channel's threads or the conversation are in view. */
@@ -141,7 +141,7 @@ export class BoardState {
     options: { me?: string | null; timers?: Timers } = {},
   ) {
     this.#me = options.me ?? null;
-    this.#timers = options.timers ?? null;
+    this.#timers = options.timers ?? realTimers;
   }
 
   get snapshot(): BoardSnapshot {
@@ -304,8 +304,7 @@ export class BoardState {
     if (unread !== null) this.#set({ unread });
     const p = this.#pending;
     if ((p.channels || p.threads || p.thread) && this.#flush === null) {
-      if (this.#timers === null) this.#reload();
-      else this.#flush = this.#timers.setTimeout(() => this.#reload(), COALESCE_MS);
+      this.#flush = this.#timers.setTimeout(() => this.#reload(), COALESCE_MS);
     }
   }
 
@@ -346,7 +345,7 @@ export class BoardState {
   /** Stops reacting: a pending reload is cancelled and later events are ignored. */
   dispose(): void {
     this.#disposed = true;
-    if (this.#flush !== null) this.#timers?.clearTimeout(this.#flush);
+    if (this.#flush !== null) this.#timers.clearTimeout(this.#flush);
     this.#flush = null;
   }
 }

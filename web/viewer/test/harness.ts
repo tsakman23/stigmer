@@ -237,7 +237,11 @@ export const settle = async (): Promise<void> => {
   throw new Error("settle: the page was still busy after 200 turns");
 };
 
-export function harness(routes: Routes, saved: Record<string, string> = {}, options: { narrow?: boolean } = {}) {
+/**
+ * `narrow`: start with a narrow window. `browserTimers`: give the page no timers, so it uses the
+ * browser's own, as in production.
+ */
+export function harness(routes: Routes, saved: Record<string, string> = {}, options: { narrow?: boolean; browserTimers?: boolean } = {}) {
   const doc: FakeDocument = fakeDocument();
   vi.stubGlobal("document", doc);
   const local = fakeStorage(saved);
@@ -264,7 +268,7 @@ export function harness(routes: Routes, saved: Record<string, string> = {}, opti
     copy,
     events: doc as unknown as Document,
     announceDelayMs: 0,
-    env: { timers, narrow: media },
+    env: options.browserTimers === true ? { narrow: media } : { timers, narrow: media },
   });
 
   return {

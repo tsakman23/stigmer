@@ -776,7 +776,7 @@ var BoardState = class {
     this.api = api;
     this.board = board;
     this.#me = options.me ?? null;
-    this.#timers = options.timers ?? null;
+    this.#timers = options.timers ?? realTimers;
   }
   api;
   board;
@@ -953,8 +953,7 @@ var BoardState = class {
     if (unread !== null) this.#set({ unread });
     const p = this.#pending;
     if ((p.channels || p.threads || p.thread) && this.#flush === null) {
-      if (this.#timers === null) this.#reload();
-      else this.#flush = this.#timers.setTimeout(() => this.#reload(), COALESCE_MS);
+      this.#flush = this.#timers.setTimeout(() => this.#reload(), COALESCE_MS);
     }
   }
   /** Runs the reloads the last burst of events called for, once each. */
@@ -992,7 +991,7 @@ var BoardState = class {
   /** Stops reacting: a pending reload is cancelled and later events are ignored. */
   dispose() {
     this.#disposed = true;
-    if (this.#flush !== null) this.#timers?.clearTimeout(this.#flush);
+    if (this.#flush !== null) this.#timers.clearTimeout(this.#flush);
     this.#flush = null;
   }
 };
@@ -1574,10 +1573,8 @@ function panesView(state, options) {
   });
   const selectChannel = (path) => {
     void state.selectChannel(path);
-    if (narrow()) {
-      show("threads");
-      threadsPane.heading.focus();
-    }
+    show("threads");
+    if (narrow()) threadsPane.heading.focus();
   };
   const openThread = (t) => {
     void state.openThread(t.thread_id, t.channel);
@@ -1669,9 +1666,16 @@ function panesView(state, options) {
     drawThreads(s);
     drawConversation(s);
   };
-  state.subscribe(draw);
+  const stopDrawing = state.subscribe(draw);
   draw(state.snapshot);
-  return root2;
+  const stopWidth = options.narrow.subscribe(viewing);
+  return {
+    root: root2,
+    dispose() {
+      stopWidth();
+      stopDrawing();
+    }
+  };
 }
 
 // src/ui/shell.ts
@@ -1715,13 +1719,14 @@ function boardBody(store, state, env, title) {
     if (!gone) void boardState.loadChannels();
   });
   return {
-    root: view,
+    root: view.root,
     status: indicator.root,
     dispose: () => {
       gone = true;
       live.stop();
       unsubscribe();
       boardState.dispose();
+      view.dispose();
     }
   };
 }
