@@ -45,4 +45,14 @@ export const MESSAGES = {
   boardForbidden: "You do not have permission to read this board.",
   slowDown: "Too many requests. Wait a moment and try again.",
   unreachableRetry: "Could not reach the server. Check the connection and try again.",
+
+  live: "live",
+  reconnecting: "reconnecting",
+  limited: "paused: too many open waits",
+  stopped: "Live updates stopped",
+  stoppedForbidden: "You no longer have permission to read this board.",
+  stoppedNotFound: "This board was not found, or you cannot see it.",
+  stoppedOther: "Live updates stopped. Try again.",
+  limitedHint:
+    "The server is holding as many live connections as it allows. The board still works: Refresh shows new messages, and Retry tries live updates again.",
 } as const;

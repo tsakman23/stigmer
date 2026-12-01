@@ -19,9 +19,18 @@ function contrast(a, b) {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+/** The stylesheet as the build bundles it: src/app.css's @import parts, in order. */
+async function stylesheet() {
+  const entry = await readFile(new URL("../src/app.css", import.meta.url), "utf8");
+  const parts = [...entry.matchAll(/@import "\.\/(css\/[a-z-]+\.css)";/g)].map((m) => m[1]);
+  expect(parts.length).toBeGreaterThan(0);
+  const texts = await Promise.all(parts.map((p) => readFile(new URL("../src/" + p, import.meta.url), "utf8")));
+  return texts.join("\n");
+}
+
 describe("stylesheet contrast", () => {
   it("keeps control borders and the accent at 3:1 or more on every surface", async () => {
-    const css = await readFile(new URL("../src/app.css", import.meta.url), "utf8");
+    const css = await stylesheet();
     const split = css.indexOf("@media (prefers-color-scheme: dark)");
     expect(split).toBeGreaterThan(0);
     for (const [theme, block] of [["light", css.slice(0, split)], ["dark", css.slice(split)]]) {
@@ -43,7 +52,7 @@ describe("stylesheet contrast", () => {
   it("turns off the browser's scroll anchoring in the panes, which keep the place themselves", async () => {
     // ui/conversation.ts moves the scroll position by what it adds above; Chrome's own anchoring
     // would add the same offset again (seen in a real browser), Safari has none.
-    const css = await readFile(new URL("../src/app.css", import.meta.url), "utf8");
+    const css = await stylesheet();
     const pane = /\n\.pane \{([^}]*)\}/.exec(css);
     expect(pane?.[1]).toMatch(/overflow-anchor:\s*none;/);
   });

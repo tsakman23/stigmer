@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { Api, ApiError, BadRequest, Conflict, Forbidden, Network, NotFound, RateLimited, Unauthorized, errorFor } from "../src/api";
+import { Api, ApiError, BadRequest, Conflict, Forbidden, InvalidCursor, Network, NotFound, RateLimited, Unauthorized, errorFor } from "../src/api";
 import { CSRF, INVITE, JOINED, SESSION_ALICE, TOKEN, holdsSecret, isSecret } from "./fixtures";
 
 type Seen = { url: string; init: RequestInit };
@@ -161,5 +161,45 @@ describe("Api", () => {
   it("refuses a session answer without a request token", async () => {
     const s = server(() => json(200, { ...SESSION_ALICE, csrf: "" }));
     await expect(new Api("", s.fetchFn).session()).rejects.toMatchObject({ kind: "bad_response" });
+  });
+});
+
+describe("Api.events", () => {
+  const event = { seq: 3, cursor: "ev_x", kind: "message.replied", actor: "a", message_id: "m", thread_id: "t", channel: "c", at_ms: 1, hash: "h" };
+
+  it("asks from_now, after or neither, with the wait time and the abort signal", async () => {
+    const s = server(() => json(200, { events: [event], cursor: "ev_x", timed_out: false }));
+    const api = new Api("", s.fetchFn);
+    const signal = new AbortController().signal;
+    expect(await api.events("my board", { fromNow: true, timeoutS: 0 })).toEqual({ events: [event], cursor: "ev_x", timed_out: false });
+    await api.events("main", { after: "ev_a+b/c=", timeoutS: 25, signal });
+    await api.events("main", { timeoutS: 25 });
+    expect(s.seen.map((x) => x.url)).toEqual([
+      "/v1/boards/my%20board/events?from_now=true&timeout_s=0",
+      "/v1/boards/main/events?after=ev_a%2Bb%2Fc%3D&timeout_s=25",
+      "/v1/boards/main/events?timeout_s=25",
+    ]);
+    expect(s.seen[1]?.init.signal).toBe(signal);
+  });
+
+  it("maps a 400 invalid_cursor to InvalidCursor and any other 400 to BadRequest", async () => {
+    const bad = (code: string) => server(() => json(400, { error: { code, message: "x" } }));
+    await expect(new Api("", bad("invalid_cursor").fetchFn).events("main", { after: "x", timeoutS: 0 })).rejects.toBeInstanceOf(InvalidCursor);
+    await expect(new Api("", bad("invalid_input").fetchFn).events("main", { after: "x", timeoutS: 0 })).rejects.toBeInstanceOf(BadRequest);
+    const notJson = server(() => new Response("no", { status: 400 }));
+    await expect(new Api("", notJson.fetchFn).events("main", { timeoutS: 0 })).rejects.toBeInstanceOf(BadRequest);
+    const refused = server(() => json(429, { error: { code: "rate_limited", message: "x" } }));
+    await expect(new Api("", refused.fetchFn).events("main", { timeoutS: 25 })).rejects.toMatchObject({ kind: "rate_limited", retryAfterS: null });
+    const later = server(() => new Response("{}", { status: 429, headers: { "retry-after": "7" } }));
+    const err = await new Api("", later.fetchFn).events("main", { timeoutS: 0 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RateLimited);
+    expect((err as RateLimited).retryAfterS).toBe(7);
+  });
+
+  it("refuses an answer that is not an events body", async () => {
+    for (const body of [{ events: [{ ...event, seq: "3" }], cursor: null, timed_out: false }, { events: [], cursor: 1, timed_out: false }, { events: [] }]) {
+      const s = server(() => json(200, body));
+      await expect(new Api("", s.fetchFn).events("main", { timeoutS: 0 })).rejects.toMatchObject({ kind: "bad_response" });
+    }
   });
 });

@@ -202,6 +202,13 @@ export class FakeDocument {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
   }
 
+  removeEventListener(type: string, fn: Listener): void {
+    this.listeners.set(
+      type,
+      (this.listeners.get(type) ?? []).filter((f) => f !== fn),
+    );
+  }
+
   dispatch(type: string): void {
     for (const fn of this.listeners.get(type) ?? []) fn(event(type, this));
   }

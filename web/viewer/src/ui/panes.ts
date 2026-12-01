@@ -11,6 +11,7 @@
 
 import type { ThreadSummary } from "../api";
 import type { BoardSnapshot, BoardState, Loadable } from "../board";
+import type { MediaWatch } from "../env";
 import { h, setAttr } from "../dom";
 import { MESSAGES } from "../messages";
 import { displayText } from "../text";
@@ -24,14 +25,11 @@ import { threadList } from "./threads";
 export type View = "channels" | "threads" | "conversation";
 
 export type PanesOptions = {
-  /** True when the window is narrow enough to show one pane at a time. */
-  narrow?: () => boolean;
+  /** Whether the window is narrow enough to show one pane at a time. */
+  narrow: MediaWatch;
+  /** Called after Refresh asks the board to reload, so live updates can reconnect too. */
+  onRefresh?: () => void;
 };
-
-/** The browser's answer to the same width rule the stylesheet uses. */
-export function narrowWindow(): boolean {
-  return globalThis.matchMedia?.("(max-width: 820px)").matches ?? false;
-}
 
 type Pane = {
   root: HTMLElement;
@@ -127,21 +125,36 @@ function backButton(label: string, onClick: () => void): HTMLButtonElement {
 
 const note = (text: string): HTMLElement => h("p", { class: "empty" }, text);
 
-export function panesView(state: BoardState, options: PanesOptions = {}): HTMLElement {
-  const narrow = options.narrow ?? narrowWindow;
+/** The panes and a dispose() that stops following the window width and the board. */
+export function panesView(state: BoardState, options: PanesOptions): { root: HTMLElement; dispose(): void } {
+  const narrow = (): boolean => options.narrow.matches();
   let view: View = "channels";
   let conversation: { id: string; view: ConversationView } | null = null;
 
-  const refresh = button("Refresh", () => void state.refresh(), "plain");
+  const refresh = button(
+    "Refresh",
+    () => {
+      void state.refresh();
+      options.onRefresh?.();
+    },
+    "plain",
+  );
   const channelsPane = makePane({ tag: "nav", label: "Channels", after: [refresh] });
   const threadsPane = makePane({ tag: "section", label: "Threads", before: [backButton("Back to channels", () => back())] });
   const conversationPane = makePane({ tag: "section", label: "Conversation", before: [backButton("Back to threads", () => back())] });
   const root = h("div", { class: "panes", "data-view": view }, channelsPane.root, threadsPane.root, conversationPane.root);
 
+  /** Tells the board whether its selected channel is in view, for the unread counts. */
+  const viewing = (): void => state.setViewing(!narrow() || view !== "channels");
+
   const show = (next: View): void => {
     view = next;
     setAttr(root, "data-view", view);
+    viewing();
   };
+  viewing();
+
+  conversationPane.root.addEventListener("scroll", () => conversation?.view.scrolled());
 
   /** One pane back (narrow layout), focus on the item that opened the pane left. */
   const back = (): void => {
@@ -164,10 +177,10 @@ export function panesView(state: BoardState, options: PanesOptions = {}): HTMLEl
 
   const selectChannel = (path: string): void => {
     void state.selectChannel(path);
-    if (narrow()) {
-      show("threads");
-      threadsPane.heading.focus();
-    }
+    // The threads are the pane in use now, in either layout, so a window that becomes narrow
+    // shows them.
+    show("threads");
+    if (narrow()) threadsPane.heading.focus();
   };
 
   const openThread = (t: ThreadSummary): void => {
@@ -207,11 +220,11 @@ export function panesView(state: BoardState, options: PanesOptions = {}): HTMLEl
     const words = { fallback: MESSAGES.channelsFailed };
     if (c.state === "ready" && c.refreshError !== undefined) showFailure(channelsPane, c.refreshError, words, () => state.loadChannels(), true);
     else if (c.state !== "failed") setLiveText(channelsPane.alert, "");
-    if (unchanged(channelsPane, [c.state, c.state === "ready" ? c.value : c, s.channel])) return;
+    if (unchanged(channelsPane, [c.state, c.state === "ready" ? c.value : c, s.channel, s.unread])) return;
     if (c.state === "failed") return showFailure(channelsPane, c.error, words, () => state.loadChannels());
     if (c.state === "loading") return redraw(channelsPane, []);
     if (c.value.length === 0) return redraw(channelsPane, [note(MESSAGES.noChannels)]);
-    const { list, buttons }: ItemList = channelList(c.value, s.channel, selectChannel);
+    const { list, buttons }: ItemList = channelList(c.value, s.channel, s.unread, selectChannel);
     redraw(channelsPane, [list], buttons);
   };
 
@@ -271,7 +284,15 @@ export function panesView(state: BoardState, options: PanesOptions = {}): HTMLEl
     drawThreads(s);
     drawConversation(s);
   };
-  state.subscribe(draw);
+  const stopDrawing = state.subscribe(draw);
   draw(state.snapshot);
-  return root;
+  // The unread rule depends on what is in view, which changes with the window's width.
+  const stopWidth = options.narrow.subscribe(viewing);
+  return {
+    root,
+    dispose(): void {
+      stopWidth();
+      stopDrawing();
+    },
+  };
 }

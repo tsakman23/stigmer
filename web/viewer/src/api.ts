@@ -1,5 +1,5 @@
-// The viewer's client for the server's web API: whoami, browser sessions (ADR 0018), join and the
-// board reads (channel list, threads, a thread).
+// The viewer's client for the server's web API: whoami, browser sessions (ADR 0018), join, the
+// board reads (channel list, threads, a thread) and the board's event feed (ADR 0005).
 //
 // The page never holds a credential after sign-in: the server keeps the session in an HttpOnly
 // cookie the browser sends by itself (`credentials: "same-origin"`), and the page only keeps the
@@ -18,212 +18,63 @@
 // the page: the session cookie is `__Host-` and `SameSite=Strict`, and the content security
 // policy allows connections to 'self' only (ADR 0018, ADR 0019). Talking to another origin needs
 // a later, explicit decision on both sides.
+//
+// The wire types and their checks are in api-wire.ts, the typed errors in api-errors.ts; both are
+// re-exported here, so the rest of the page imports from this module only.
 
-import type {
-  ChannelSummary as SdkChannelSummary,
-  Label as SdkLabel,
-  Message as SdkMessage,
-  Thread as SdkThread,
-  ThreadSummary as SdkThreadSummary,
-  WhoAmI as SdkWhoAmI,
-} from "../../../sdk/typescript/src/types";
+import { ApiError, InvalidCursor, Network, RateLimited, errorFor } from "./api-errors";
+import {
+  isObject,
+  isWhoAmI,
+  isSessionInfo,
+  isThread,
+  isEventsBody,
+  isChannelsBody,
+  isChannelListBody,
+  isJoinResponse,
+  type WhoAmI,
+  type Thread,
+  type ThreadSummary,
+  type ChannelSummary,
+  type EventsResponse,
+  type SessionInfo,
+  type JoinResponse,
+} from "./api-wire";
 
-/** `GET /v1/whoami`, as the SDK types it. */
-export type WhoAmI = SdkWhoAmI;
-
-/** Board reads, as the SDK types them. Text, labels and names in them are untrusted data. */
-export type Label = SdkLabel;
-export type Message = SdkMessage;
-export type Thread = SdkThread;
-export type ThreadSummary = SdkThreadSummary;
-export type ChannelSummary = SdkChannelSummary;
-
-/** The server's mode, as whoami names it. */
-export type Mode = NonNullable<WhoAmI["mode"]>;
-
-/** A member's kind, as the server names it (`PrincipalKind` in crates/stigmer-core). */
-export type PrincipalKind = "human" | "agent" | "bridge";
-
-/** A role on a board, as the server names it (`Role` in crates/stigmer-core). */
-export type Role = "admin" | "member" | "bridge";
-
-const KINDS: readonly string[] = ["human", "agent", "bridge"] satisfies PrincipalKind[];
-const ROLES: readonly string[] = ["admin", "member", "bridge"] satisfies Role[];
-const isKind = (v: unknown): v is PrincipalKind => typeof v === "string" && KINDS.includes(v);
-const isRole = (v: unknown): v is Role => typeof v === "string" && ROLES.includes(v);
-
-/** The body of `POST` and `GET /v1/session`. `csrf` is the session's request token. */
-export type SessionInfo = {
-  principal: string;
-  kind: PrincipalKind;
-  /** Null for the instance credential. */
-  role: Role | null;
-  scope: { board: string } | { instance: true };
-  csrf: string;
-  expires_at_ms: number;
-};
-
-/** The body of `POST /v1/join`: the new token, shown once. */
-export type JoinResponse = {
-  token: string;
-  board: string;
-  role: Role;
-  kind: PrincipalKind;
-  expires_at_ms: number;
-};
-
-/** What went wrong with a call, by kind. Messages never hold a credential or a server body. */
-export type ErrorKind =
-  | "unauthorized"
-  | "forbidden"
-  | "not_found"
-  | "rate_limited"
-  | "conflict"
-  | "bad_request"
-  | "network"
-  | "bad_response";
-
-/** An error from a call. `status` is the HTTP status, or 0 when there was no usable answer. */
-export class ApiError extends Error {
-  constructor(
-    readonly kind: ErrorKind,
-    readonly status: number,
-  ) {
-    super(status === 0 ? kind : `${kind} (HTTP ${status})`);
-    this.name = "ApiError";
-  }
-}
-
-export class Unauthorized extends ApiError {
-  constructor() {
-    super("unauthorized", 401);
-  }
-}
-export class Forbidden extends ApiError {
-  constructor() {
-    super("forbidden", 403);
-  }
-}
-export class NotFound extends ApiError {
-  constructor() {
-    super("not_found", 404);
-  }
-}
-export class RateLimited extends ApiError {
-  constructor() {
-    super("rate_limited", 429);
-  }
-}
-export class Conflict extends ApiError {
-  constructor() {
-    super("conflict", 409);
-  }
-}
-export class BadRequest extends ApiError {
-  constructor(status: number) {
-    super("bad_request", status);
-  }
-}
-export class Network extends ApiError {
-  constructor() {
-    super("network", 0);
-  }
-}
-
-/** The typed error for a refused answer with `status`. */
-export function errorFor(status: number): ApiError {
-  switch (status) {
-    case 401:
-      return new Unauthorized();
-    case 403:
-      return new Forbidden();
-    case 404:
-      return new NotFound();
-    case 409:
-      return new Conflict();
-    case 429:
-      return new RateLimited();
-    default:
-      return status >= 400 && status < 500 ? new BadRequest(status) : new ApiError("bad_response", status);
-  }
-}
+export * from "./api-errors";
+export type {
+  ChannelSummary,
+  EventsResponse,
+  JoinResponse,
+  Label,
+  Message,
+  Mode,
+  PrincipalKind,
+  Role,
+  SessionInfo,
+  Thread,
+  ThreadSummary,
+  ViewerEvent,
+  WhoAmI,
+} from "./api-wire";
 
 type Method = "GET" | "POST" | "DELETE";
 
-const isObject = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
-function isWhoAmI(v: unknown): v is WhoAmI {
-  return (
-    isObject(v) &&
-    typeof v.principal === "string" &&
-    typeof v.kind === "string" &&
-    (v.board === null || typeof v.board === "string") &&
-    (v.role === null || typeof v.role === "string") &&
-    typeof v.instance_admin === "boolean" &&
-    (v.mode === undefined || v.mode === "local" || v.mode === "network")
-  );
+/** The Retry-After header in whole seconds, if it is one. */
+function retryAfter(response: Response): number | null {
+  const raw = response.headers.get("retry-after");
+  return raw !== null && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : null;
 }
 
-function isScope(v: unknown): v is SessionInfo["scope"] {
-  return isObject(v) && (typeof v.board === "string" || v.instance === true);
+/** The error code of an error body, if it has one. */
+async function errorCode(response: Response): Promise<string | null> {
+  try {
+    const body: unknown = await response.json();
+    return isObject(body) && isObject(body.error) && typeof body.error.code === "string" ? body.error.code : null;
+  } catch {
+    return null;
+  }
 }
-
-function isSessionInfo(v: unknown): v is SessionInfo {
-  return (
-    isObject(v) &&
-    typeof v.principal === "string" &&
-    isKind(v.kind) &&
-    (v.role === null || isRole(v.role)) &&
-    isScope(v.scope) &&
-    typeof v.csrf === "string" &&
-    v.csrf.length > 0 &&
-    typeof v.expires_at_ms === "number"
-  );
-}
-
-const isLabel = (v: unknown): v is Label => isObject(v) && typeof v.key === "string" && typeof v.value === "string";
-
-function isMessage(v: unknown): v is Message {
-  return (
-    isObject(v) &&
-    typeof v.id === "string" &&
-    typeof v.board === "string" &&
-    typeof v.channel === "string" &&
-    typeof v.thread_id === "string" &&
-    typeof v.author === "string" &&
-    (v.author_kind === undefined || isKind(v.author_kind)) &&
-    typeof v.text === "string" &&
-    Array.isArray(v.labels) &&
-    v.labels.every(isLabel) &&
-    typeof v.at_ms === "number" &&
-    typeof v.seq === "number"
-  );
-}
-
-function isThread(v: unknown): v is Thread {
-  return isObject(v) && isMessage(v.root) && Array.isArray(v.replies) && v.replies.every(isMessage);
-}
-
-function isThreadSummary(v: unknown): v is ThreadSummary {
-  return (
-    isObject(v) &&
-    typeof v.thread_id === "string" &&
-    typeof v.channel === "string" &&
-    typeof v.root_text_preview === "string" &&
-    typeof v.reply_count === "number" &&
-    typeof v.last_at_ms === "number"
-  );
-}
-
-function isChannelSummary(v: unknown): v is ChannelSummary {
-  return isObject(v) && typeof v.path === "string" && typeof v.thread_count === "number" && typeof v.last_seq === "number";
-}
-
-const isChannelsBody = (v: unknown): v is { threads: ThreadSummary[] } =>
-  isObject(v) && Array.isArray(v.threads) && v.threads.every(isThreadSummary);
-const isChannelListBody = (v: unknown): v is { channels: ChannelSummary[] } =>
-  isObject(v) && Array.isArray(v.channels) && v.channels.every(isChannelSummary);
 
 /** A query string from the parameters that are set, with a leading "?" when there are any. */
 function query(params: Record<string, string | number | undefined>): string {
@@ -234,18 +85,6 @@ function query(params: Record<string, string | number | undefined>): string {
 }
 
 const boardPath = (board: string): string => `/v1/boards/${encodeURIComponent(board)}`;
-
-function isJoinResponse(v: unknown): v is JoinResponse {
-  return (
-    isObject(v) &&
-    typeof v.token === "string" &&
-    v.token.length > 0 &&
-    typeof v.board === "string" &&
-    isRole(v.role) &&
-    isKind(v.kind) &&
-    typeof v.expires_at_ms === "number"
-  );
-}
 
 /**
  * A client for one server. `base` is the server address setting: empty (the default) means the
@@ -322,15 +161,31 @@ export class Api {
     return this.#call("GET", `${boardPath(board)}/threads/${encodeURIComponent(id)}`, undefined, isThread);
   }
 
+  /**
+   * Board events after a position (ADR 0005): `after` a cursor, `fromNow` (after the head as
+   * the server reads it when the request arrives), or neither (from the beginning). With
+   * `timeoutS` above zero the server holds the request until an event lands or the time is up;
+   * such a request takes one of the server's wait slots, and a 429 means they are all taken.
+   */
+  async events(
+    board: string,
+    options: { after?: string; fromNow?: boolean; timeoutS: number; signal?: AbortSignal },
+  ): Promise<EventsResponse> {
+    const params = { after: options.after, from_now: options.fromNow === true ? "true" : undefined, timeout_s: options.timeoutS };
+    return this.#call("GET", `${boardPath(board)}/events${query(params)}`, undefined, isEventsBody, options.signal);
+  }
+
   async #call<T>(
     method: Method,
     path: string,
     body: unknown,
     check: ((v: unknown) => v is T) | null,
+    signal?: AbortSignal,
   ): Promise<T> {
     const headers: Record<string, string> = { accept: "application/json" };
     if (method !== "GET" && this.#csrf !== null) headers["x-stigmer-csrf"] = this.#csrf;
     const init: RequestInit = { method, headers, credentials: "same-origin", redirect: "error", cache: "no-store" };
+    if (signal !== undefined) init.signal = signal;
     if (body !== undefined) {
       headers["content-type"] = "application/json";
       init.body = JSON.stringify(body);
@@ -345,6 +200,8 @@ export class Api {
       this.#csrf = null;
       this.onSessionEnded?.();
     }
+    if (response.status === 400 && (await errorCode(response)) === "invalid_cursor") throw new InvalidCursor();
+    if (response.status === 429) throw new RateLimited(retryAfter(response));
     if (!response.ok) throw errorFor(response.status);
     if (check === null) return undefined as T;
     let parsed: unknown;

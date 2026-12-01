@@ -156,8 +156,14 @@ describe("lists", () => {
     // A thread from a channel below the selected one names it.
     expect(one(el, "path").textContent).toBe("research/tls/x");
     expect(el.descendants().some((e) => e.tagName === "i")).toBe(false);
-    const channels = channelList([{ path: "a\u{202E}b", thread_count: 1, last_seq: 1 }], null, () => {}).list as unknown as FakeElement;
+    const channels = channelList([{ path: "a\u{202E}b", thread_count: 1, last_seq: 1 }], null, {}, () => {}).list as unknown as FakeElement;
     expect(one(channels, "path").textContent).toBe("a\\u{202e}b");
     expect(one(channels, "count").textContent).toBe("1 thread");
+    // An unread badge names the channel through the same safe text, as text, never an attribute.
+    const markup = "<img src=x onerror=alert(1)>\u{202E}";
+    const badged = channelList([{ path: markup, thread_count: 1, last_seq: 1 }], null, { [markup]: 120 }, () => {}).list as unknown as FakeElement;
+    expect(one(badged, "badge").textContent).toBe("99+120 unread in <img src=x onerror=alert(1)>\\u{202e}");
+    expect(badged.descendants().some((e) => e.tagName === "img")).toBe(false);
+    expect(badged.descendants().every((e) => [...e.attributes.values()].every((v) => !v.includes("img")))).toBe(true);
   });
 });

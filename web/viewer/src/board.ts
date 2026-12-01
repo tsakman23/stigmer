@@ -1,6 +1,6 @@
 // The open board: its channel list, the selected channel and its threads (paged), and the open
 // thread. Plain state with listeners; the panes (ui/panes.ts) draw it. Each list is loaded when
-// it is needed and again on Refresh; live updates come later (Task V3b).
+// it is needed, again on Refresh, and again when live events (live.ts) say it changed.
 //
 // Channels: the left pane lists the paths the channel list returns, in the server's order. There
 // is no "all channels" entry: a board-wide thread list would need one read per top-level segment
@@ -12,11 +12,26 @@
 // stays there, marked as refreshing, until the new answer replaces it. Every list has its own
 // request counter, and an answer is used only if nothing newer was asked for since, so quick
 // clicks and a Refresh in the middle of a load always end showing the last thing asked for.
+//
+// Live events (ADR 0021) carry no text, so the state reacts to what each names, coalescing a
+// burst (COALESCE_MS) into one reload of each thing it touched: the channel list only when an
+// event names a channel it does not list (it is never reloaded per event), the selected
+// channel's threads when the event is under it, the open thread when it is that thread. These
+// reloads are quiet: what is shown stays, not marked as refreshing, until the answer replaces it.
+//
+// Unread counts, per channel and for this page only: an event counts once (its seq is above the
+// last one seen in its channel) unless the person wrote it or its channel is under the selected
+// one while the threads or the conversation are in view. Selecting a channel clears the counts
+// of the channels under it.
 
-import type { Api, ChannelSummary, Thread, ThreadSummary } from "./api";
+import type { Api, ChannelSummary, Thread, ThreadSummary, ViewerEvent } from "./api";
+import { realTimers, type Timers } from "./env";
 
 /** How many threads one page asks for. */
 export const THREAD_PAGE = 50;
+
+/** Events this close together (ms) cause one reload of each thing they touch. */
+export const COALESCE_MS = 200;
 
 /**
  * Something being loaded: under way with nothing to show yet, there (and possibly being
@@ -41,19 +56,36 @@ export type BoardSnapshot = {
   threadId: string | null;
   threadChannel: string | null;
   thread: Loadable<Thread> | null;
+  /** Unread events per channel path, seen live on this page; channels with none are absent. */
+  unread: Readonly<Record<string, number>>;
 };
+
+/**
+ * How a list reloads: from scratch (false), keeping what is shown marked as refreshing (true),
+ * or keeping what is shown unmarked (`"quiet"`, for live updates).
+ */
+export type Keep = boolean | "quiet";
 
 const loading = { state: "loading" } as const;
 
-/** What a list shows while it loads: the old value, marked refreshing, when `keep` and there is one. */
-function begin<T>(previous: Loadable<T> | null, keep: boolean): Loadable<T> {
-  return keep && previous?.state === "ready" ? { state: "ready", value: previous.value, refreshing: true } : loading;
+/** What a list shows while it loads: the old value, marked refreshing unless quiet, when `keep` and there is one. */
+function begin<T>(previous: Loadable<T> | null, keep: Keep): Loadable<T> {
+  if (keep === false || previous?.state !== "ready") return loading;
+  return keep === "quiet" ? previous : { state: "ready", value: previous.value, refreshing: true };
 }
 
-/** What a list shows when its load failed: the old value with the error, if it was kept. */
-function failed<T>(now: Loadable<T> | null, error: unknown): Loadable<T> {
+/**
+ * What a list shows when its load failed: the old value with the error, if it was kept. A quiet
+ * reload (one an event asked for) that fails keeps the old value as it was, with no error: the
+ * live status and the next event say more than an alert would.
+ */
+function failed<T>(now: Loadable<T> | null, error: unknown, keep: Keep = false): Loadable<T> {
+  if (now?.state === "ready" && keep === "quiet") return now;
   return now?.state === "ready" ? { state: "ready", value: now.value, refreshing: false, refreshError: error } : { state: "failed", error };
 }
+
+/** What live events have asked to reload: nothing yet. */
+const nothingPending = () => ({ channels: false, threads: false, thread: false });
 
 const ready = <T>(value: T): Loadable<T> => ({ state: "ready", value, refreshing: false });
 
@@ -89,16 +121,33 @@ export class BoardState {
     threadId: null,
     threadChannel: null,
     thread: null,
+    unread: {},
   };
   readonly #listeners = new Set<(s: BoardSnapshot) => void>();
   #channelsGen = 0;
   #threadsGen = 0;
   #threadGen = 0;
+  /** Orders quiet thread-list reloads among themselves. */
+  #liveThreadsGen = 0;
+  /** The person's own name: their events are never unread. */
+  readonly #me: string | null;
+  readonly #timers: Timers;
+  /** The highest seq counted or seen per channel. */
+  readonly #seen = new Map<string, number>();
+  /** Whether the selected channel's threads or the conversation are in view. */
+  #viewing = true;
+  #pending = nothingPending();
+  #flush: unknown = null;
+  #disposed = false;
 
   constructor(
     readonly api: Api,
     readonly board: string,
-  ) {}
+    options: { me?: string | null; timers?: Timers } = {},
+  ) {
+    this.#me = options.me ?? null;
+    this.#timers = options.timers ?? realTimers;
+  }
 
   get snapshot(): BoardSnapshot {
     return this.#s;
@@ -119,14 +168,14 @@ export class BoardState {
    * Loads the channel list (`keep`: showing the old one meanwhile). The selected channel stays
    * when it is still listed; otherwise the first channel is selected. Never throws.
    */
-  async loadChannels(keep = false): Promise<void> {
+  async loadChannels(keep: Keep = false): Promise<void> {
     const gen = ++this.#channelsGen;
     this.#set({ channels: begin(this.#s.channels, keep) });
     let channels: ChannelSummary[];
     try {
       channels = await this.api.channelList(this.board);
     } catch (error) {
-      if (gen === this.#channelsGen) this.#set({ channels: failed(this.#s.channels, error) });
+      if (gen === this.#channelsGen) this.#set({ channels: failed(this.#s.channels, error, keep) });
       return;
     }
     if (gen !== this.#channelsGen) return;
@@ -148,17 +197,18 @@ export class BoardState {
    */
   async selectChannel(path: string): Promise<void> {
     const open = this.#s.threadChannel;
+    const unread = this.#unreadSeenUnder(path);
     if (open !== null && !isUnder(open, path)) {
       this.#threadGen++;
-      this.#set({ channel: path, threadId: null, threadChannel: null, thread: null });
+      this.#set({ channel: path, threadId: null, threadChannel: null, thread: null, unread });
     } else {
-      this.#set({ channel: path });
+      this.#set({ channel: path, unread });
     }
     await this.loadThreads();
   }
 
   /** Loads the first page of the selected channel's threads (`keep`: showing the old ones meanwhile). */
-  async loadThreads(keep = false): Promise<void> {
+  async loadThreads(keep: Keep = false): Promise<void> {
     const channel = this.#s.channel;
     if (channel === null) return;
     const gen = ++this.#threadsGen;
@@ -167,7 +217,7 @@ export class BoardState {
       const threads = await this.api.threads(this.board, channel, { limit: THREAD_PAGE });
       if (gen === this.#threadsGen) this.#set({ threads: ready(threads), moreThreads: threads.length === THREAD_PAGE });
     } catch (error) {
-      if (gen === this.#threadsGen) this.#set({ threads: failed(this.#s.threads, error) });
+      if (gen === this.#threadsGen) this.#set({ threads: failed(this.#s.threads, error, keep) });
     }
   }
 
@@ -182,8 +232,10 @@ export class BoardState {
     try {
       const page = await this.api.threads(this.board, channel, { limit: THREAD_PAGE, before: last.thread_id });
       if (gen !== this.#threadsGen) return;
+      // A live reload may have landed meanwhile: add the page to what is shown now.
+      const now = this.#s.threads;
       this.#set({
-        threads: ready(mergeThreads(threads.value, page)),
+        threads: ready(mergeThreads(now?.state === "ready" ? now.value : threads.value, page)),
         moreThreads: page.length === THREAD_PAGE,
         more: { state: "idle" },
       });
@@ -199,7 +251,7 @@ export class BoardState {
   }
 
   /** Loads the open thread (`keep`: showing the old one meanwhile). */
-  async loadThread(keep = false): Promise<void> {
+  async loadThread(keep: Keep = false): Promise<void> {
     const id = this.#s.threadId;
     if (id === null) return;
     const gen = ++this.#threadGen;
@@ -208,12 +260,97 @@ export class BoardState {
       const thread = await this.api.thread(this.board, id);
       if (gen === this.#threadGen) this.#set({ thread: ready(thread), threadChannel: thread.root.channel });
     } catch (error) {
-      if (gen === this.#threadGen) this.#set({ thread: failed(this.#s.thread, error) });
+      if (gen === this.#threadGen) this.#set({ thread: failed(this.#s.thread, error, keep) });
     }
   }
 
   /** Reloads the channel list, the selected channel's threads and the open thread, keeping what is shown meanwhile. */
   async refresh(): Promise<void> {
     await Promise.all([this.loadChannels(true), this.loadThreads(true), this.loadThread(true)]);
+  }
+
+  /**
+   * Whether the selected channel's threads or the conversation are in view (the narrow layout
+   * shows one pane at a time). Coming into view marks the selected channel's events seen.
+   */
+  setViewing(viewing: boolean): void {
+    if (this.#viewing === viewing) return;
+    this.#viewing = viewing;
+    const channel = this.#s.channel;
+    if (viewing && channel !== null) this.#set({ unread: this.#unreadSeenUnder(channel) });
+  }
+
+  /** The unread counts with every channel under `path` cleared. */
+  #unreadSeenUnder(path: string): Record<string, number> {
+    const next: Record<string, number> = {};
+    for (const [channel, n] of Object.entries(this.#s.unread)) if (!isUnder(channel, path)) next[channel] = n;
+    return next;
+  }
+
+  /** Takes in live events: counts unread ones and schedules the reloads they call for. */
+  applyEvents(events: ViewerEvent[]): void {
+    if (this.#disposed) return;
+    const { channels, channel, threadId } = this.#s;
+    const listed = channels.state === "ready" ? new Set(channels.value.map((c) => c.path)) : null;
+    let unread: Record<string, number> | null = null;
+    for (const e of events) {
+      if (listed !== null && !listed.has(e.channel)) this.#pending.channels = true;
+      // An empty board has no channel selected yet; the reloaded list selects one.
+      if (channels.state === "ready" && channel === null) this.#pending.channels = true;
+      if (channel !== null && isUnder(e.channel, channel)) this.#pending.threads = true;
+      if (threadId !== null && e.thread_id === threadId) this.#pending.thread = true;
+      if (e.seq <= (this.#seen.get(e.channel) ?? 0)) continue;
+      this.#seen.set(e.channel, e.seq);
+      const inView = this.#viewing && channel !== null && isUnder(e.channel, channel);
+      if (inView || e.actor === this.#me) continue;
+      unread ??= { ...this.#s.unread };
+      unread[e.channel] = (unread[e.channel] ?? 0) + 1;
+    }
+    if (unread !== null) this.#set({ unread });
+    const p = this.#pending;
+    if ((p.channels || p.threads || p.thread) && this.#flush === null) {
+      this.#flush = this.#timers.setTimeout(() => this.#reload(), COALESCE_MS);
+    }
+  }
+
+  /** Runs the reloads the last burst of events called for, once each. */
+  #reload(): void {
+    this.#flush = null;
+    if (this.#disposed) return;
+    const p = this.#pending;
+    this.#pending = nothingPending();
+    if (p.channels) void this.loadChannels("quiet");
+    if (p.threads) void this.#reloadThreads();
+    if (p.thread) void this.loadThread("quiet");
+  }
+
+  /**
+   * Reloads the first page of the selected channel's threads quietly and merges it by thread id
+   * with what is listed: the page's threads first (newest activity), then the rest as they were.
+   */
+  async #reloadThreads(): Promise<void> {
+    const channel = this.#s.channel;
+    if (channel === null) return;
+    const gen = this.#threadsGen;
+    const live = ++this.#liveThreadsGen;
+    let page: ThreadSummary[];
+    try {
+      page = await this.api.threads(this.board, channel, { limit: THREAD_PAGE });
+    } catch (error) {
+      if (gen === this.#threadsGen && live === this.#liveThreadsGen) this.#set({ threads: failed(this.#s.threads, error, "quiet") });
+      return;
+    }
+    if (gen !== this.#threadsGen || live !== this.#liveThreadsGen || this.#disposed) return;
+    const now = this.#s.threads;
+    const fresh = new Set(page.map((t) => t.thread_id));
+    const rest = now?.state === "ready" ? now.value.filter((t) => !fresh.has(t.thread_id)) : [];
+    this.#set({ threads: ready([...page, ...rest]), moreThreads: this.#s.moreThreads || page.length === THREAD_PAGE });
+  }
+
+  /** Stops reacting: a pending reload is cancelled and later events are ignored. */
+  dispose(): void {
+    this.#disposed = true;
+    if (this.#flush !== null) this.#timers.clearTimeout(this.#flush);
+    this.#flush = null;
   }
 }
