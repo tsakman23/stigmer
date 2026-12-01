@@ -1,17 +1,17 @@
-//! `IdentityStore` for SQLite: each method runs one call of `members` or `credentials` on the
-//! shared connection.
+//! `IdentityStore` for SQLite: each method runs one call of `members`, `credentials`, `invites`
+//! or `sessions` on the shared connection.
 
 use std::future::Future;
 
 use std::sync::Arc;
 
-use stigmer_core::{BoardId, BoardInfo, Principal, PrincipalKind, Role, TokenId};
+use stigmer_core::{BoardId, BoardInfo, Principal, PrincipalKind, Role, SessionId, TokenId};
 use stigmer_store::{
     Adoption, Consumed, Credential, EnableAudits, IdentityStore, Member, Mode, NewCredential,
-    NewInvite, NewJoinCredential, SecurityEvent, StoreError,
+    NewInvite, NewJoinCredential, SecurityEvent, Session, StoreError,
 };
 
-use crate::{boards, credentials, invites, members, SqliteStore};
+use crate::{boards, credentials, invites, members, sessions, SqliteStore};
 
 impl IdentityStore for SqliteStore {
     fn mode(&self) -> impl Future<Output = Result<Mode, StoreError>> + Send {
@@ -195,6 +195,47 @@ impl IdentityStore for SqliteStore {
         self.run(move |conn| {
             invites::consume_invite(conn, &id, &secret_hash, &name, now_ms, credential)
         })
+    }
+
+    fn create_session(
+        &self,
+        session: Session,
+        audit: SecurityEvent,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.run(move |conn| sessions::create(conn, &session, &audit))
+    }
+
+    fn find_session(
+        &self,
+        id: &SessionId,
+    ) -> impl Future<Output = Result<Option<Session>, StoreError>> + Send {
+        let id = id.clone();
+        self.run(move |conn| sessions::find(conn, &id))
+    }
+
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let id = id.clone();
+        self.run(move |conn| sessions::touch(conn, &id, now_ms))
+    }
+
+    fn revoke_session(
+        &self,
+        id: &SessionId,
+        audit: SecurityEvent,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let id = id.clone();
+        self.run(move |conn| sessions::revoke(conn, &id, &audit))
+    }
+
+    fn delete_expired_sessions(
+        &self,
+        before_ms: i64,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send {
+        self.run(move |conn| sessions::delete_expired(conn, before_ms))
     }
 
     fn log_security(

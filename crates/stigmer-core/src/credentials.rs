@@ -1,9 +1,9 @@
 //! Credential secrets: generation, parsing, hashing and constant-time comparison.
 //!
-//! A token is `stg1_<id>_<secret>` and an invite is `stgi1_<id>_<secret>`: `id` is 8 random
-//! bytes as 16 lowercase hex chars (a lookup key, not a secret) and `secret` is 32 random bytes
-//! as 43 base64url chars. Only `sha256(secret)` is ever stored. Nothing here logs, displays or
-//! echoes a secret.
+//! A token is `stg1_<id>_<secret>`, an invite is `stgi1_<id>_<secret>` and a browser session
+//! is `stgs1_<id>_<secret>`: `id` is 8 random bytes as 16 lowercase hex chars (a lookup key, not
+//! a secret) and `secret` is 32 random bytes as 43 base64url chars. Only `sha256(secret)` is
+//! ever stored. Nothing here logs, displays or echoes a secret.
 
 use std::fmt;
 
@@ -17,6 +17,8 @@ use crate::CoreError;
 pub const TOKEN_PREFIX: &str = "stg1_";
 /// What every invite starts with.
 pub const INVITE_PREFIX: &str = "stgi1_";
+/// What every browser session secret starts with.
+pub const SESSION_PREFIX: &str = "stgs1_";
 
 const ID_BYTES: usize = 8;
 const SECRET_BYTES: usize = 32;
@@ -59,11 +61,44 @@ impl<'de> Deserialize<'de> for TokenId {
     }
 }
 
+/// The public, non-secret id of a browser session: 16 lowercase hex chars, like a [`TokenId`]
+/// but its own type, so a session id is never looked up as a credential or the other way round.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct SessionId(String);
+
+impl SessionId {
+    /// Validates and wraps an id. The error never echoes the input.
+    pub fn new(raw: &str) -> Result<Self, CoreError> {
+        TokenId::new(raw).map(|id| Self(id.0))
+    }
+
+    /// The id as a string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        SessionId::new(&raw).map_err(|_| serde::de::Error::custom("invalid session id"))
+    }
+}
+
 /// Which kind of credential a secret string is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretKind {
     Token,
     Invite,
+    /// A browser session, handed to the browser in a cookie.
+    Session,
 }
 
 impl SecretKind {
@@ -71,6 +106,7 @@ impl SecretKind {
         match self {
             SecretKind::Token => TOKEN_PREFIX,
             SecretKind::Invite => INVITE_PREFIX,
+            SecretKind::Session => SESSION_PREFIX,
         }
     }
 }
@@ -130,6 +166,44 @@ pub fn parse_secret(kind: SecretKind, raw: &str) -> Result<(TokenId, String), Co
         return Err(CoreError::BadToken);
     }
     Ok((TokenId::new(id)?, secret.to_owned()))
+}
+
+/// A freshly generated browser session secret: [`generate_secret`] with
+/// [`SecretKind::Session`], its id typed as a [`SessionId`]. `full` is the only copy of the
+/// secret; the store keeps `id` and `hash`.
+#[derive(Clone)]
+pub struct NewSessionSecret {
+    pub id: SessionId,
+    pub full: String,
+    pub hash: [u8; 32],
+}
+
+impl fmt::Debug for NewSessionSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewSessionSecret")
+            .field("id", &self.id)
+            .field("full", &"<redacted>")
+            .field("hash", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Generates a browser session secret, `stgs1_<id>_<secret>`, from the OS RNG.
+pub fn generate_session_secret() -> Result<NewSessionSecret, CoreError> {
+    let NewSecret { id, full, hash } = generate_secret(SecretKind::Session)?;
+    Ok(NewSessionSecret {
+        id: SessionId(id.0),
+        full,
+        hash,
+    })
+}
+
+/// Splits a session secret into its id and secret part, as [`parse_secret`] with
+/// [`SecretKind::Session`]: a token, an invite or anything malformed is
+/// `CoreError::BadToken`, which never contains the input.
+pub fn parse_session_secret(raw: &str) -> Result<(SessionId, String), CoreError> {
+    let (id, secret) = parse_secret(SecretKind::Session, raw)?;
+    Ok((SessionId(id.0), secret))
 }
 
 /// sha256 of the secret part (not the prefix or id).
@@ -227,6 +301,103 @@ mod tests {
         let id: TokenId = serde_json::from_str("\"0123456789abcdef\"").unwrap();
         assert_eq!(id.to_string(), "0123456789abcdef");
         assert!(serde_json::from_str::<TokenId>("\"nope\"").is_err());
+    }
+
+    #[test]
+    fn session_secret_has_the_stgs1_shape_and_round_trips() {
+        let s = generate_session_secret().unwrap();
+        let rest = s.full.strip_prefix("stgs1_").unwrap();
+        assert_eq!(&rest[..16], s.id.as_str());
+        assert_eq!(rest.as_bytes()[16], b'_');
+        assert_eq!(rest.len(), 16 + 1 + 43);
+        let (id, secret) = parse_session_secret(&s.full).unwrap();
+        assert_eq!(id, s.id);
+        assert!(secrets_match(&secret, &s.hash));
+        let (generic, same) = parse_secret(SecretKind::Session, &s.full).unwrap();
+        assert_eq!(generic.as_str(), id.as_str());
+        assert!(same == secret, "the generic parse finds the same secret");
+        assert_ne!(
+            generate_session_secret().unwrap().id,
+            s.id,
+            "two sessions differ"
+        );
+    }
+
+    #[test]
+    fn session_secrets_and_tokens_and_invites_never_parse_as_each_other() {
+        // `matches!`, not `assert_eq!`: a failure must not print the parsed secret.
+        let refused = |result: Result<(SessionId, String), CoreError>| {
+            matches!(result, Err(CoreError::BadToken))
+        };
+        let refused_generic = |result: Result<(TokenId, String), CoreError>| {
+            matches!(result, Err(CoreError::BadToken))
+        };
+        let session = generate_session_secret().unwrap();
+        let token = generate_secret(SecretKind::Token).unwrap();
+        let invite = generate_secret(SecretKind::Invite).unwrap();
+        for (what, other) in [("token", &token.full), ("invite", &invite.full)] {
+            assert!(
+                refused(parse_session_secret(other)),
+                "a {what} as a session"
+            );
+            assert!(
+                refused_generic(parse_secret(SecretKind::Session, other)),
+                "a {what} as SecretKind::Session"
+            );
+        }
+        for kind in [SecretKind::Token, SecretKind::Invite] {
+            assert!(
+                refused_generic(parse_secret(kind, &session.full)),
+                "a session as {kind:?}"
+            );
+        }
+        // The same id and secret behind another prefix is still not a session.
+        let rest = session.full.strip_prefix("stgs1_").unwrap();
+        for prefix in ["stg1_", "stgi1_", "stgs_", "stgs1", "stgs2_", "STGS1_", ""] {
+            let shown = format!("{prefix}{rest}");
+            assert!(refused(parse_session_secret(&shown)), "prefix {prefix:?}");
+        }
+    }
+
+    #[test]
+    fn session_id_validates_never_echoes_and_round_trips_serde() {
+        let id = SessionId::new("0123456789abcdef").unwrap();
+        assert_eq!(id.to_string(), "0123456789abcdef");
+        assert_eq!(id.as_str(), "0123456789abcdef");
+        for bad in [
+            "",
+            "0123456789ABCDEF",
+            "0123456789abcde",
+            "0123456789abcdeg",
+            "stgs1_x",
+        ] {
+            let err = SessionId::new(bad).unwrap_err();
+            assert_eq!(err, CoreError::BadToken);
+            assert!(
+                bad.is_empty() || !format!("{err} {err:?}").contains(bad),
+                "{bad}"
+            );
+        }
+        let json = serde_json::to_string(&id).unwrap();
+        assert_eq!(json, "\"0123456789abcdef\"");
+        assert_eq!(serde_json::from_str::<SessionId>(&json).unwrap(), id);
+        let err = serde_json::from_str::<SessionId>("\"hunter2-secret\"").unwrap_err();
+        assert!(!err.to_string().contains("hunter2"), "{err}");
+    }
+
+    #[test]
+    fn new_session_secret_debug_redacts_the_secret_and_hash() {
+        let s = generate_session_secret().unwrap();
+        let shown = format!("{s:?}");
+        let (_, secret) = parse_session_secret(&s.full).unwrap();
+        // Fixed messages: a failure must not print the Debug text, which would hold the secret.
+        assert!(!shown.contains(&secret), "Debug shows the secret part");
+        assert!(!shown.contains(&s.full), "Debug shows the full secret");
+        assert!(
+            !shown.contains(&format!("{:?}", s.hash)),
+            "Debug shows the hash"
+        );
+        assert!(shown.contains(s.id.as_str()), "Debug omits the public id");
     }
 
     #[test]

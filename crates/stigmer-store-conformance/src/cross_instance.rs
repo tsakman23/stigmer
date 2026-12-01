@@ -46,6 +46,11 @@ where
     credential_issued_on_one_handle_is_valid_on_the_other_and_revocable_from_either(a, b).await;
     let (a, b) = pair(fixture).await;
     invite_redeemed_once_across_handles(a, b).await;
+    let (a, b) = pair(fixture).await;
+    crate::identity_sessions::session_started_on_one_handle_is_found_and_revoked_once_from_either(
+        a, b,
+    )
+    .await;
 }
 
 async fn pair<X: Fixture>(fixture: &X) -> (X::Store, X::Store) {

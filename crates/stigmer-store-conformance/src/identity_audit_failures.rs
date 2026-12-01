@@ -4,6 +4,7 @@ use stigmer_core::{BoardId, PrincipalKind, Role};
 use stigmer_store::{CredentialScope, IdentityStore, Store};
 
 use crate::identity::{credential, invite, join_credential, token_id, NOW};
+use crate::identity_sessions::{session, session_at, session_id, session_started};
 use crate::support::{
     board, board_archived, board_created, instance_token_issued, invite_created, log_of,
     member_removed, ok, principal, token_issued, token_revoked,
@@ -43,6 +44,12 @@ pub(crate) async fn failed_mutations_write_no_rows<S: Store + IdentityStore>(sto
         )
         .await;
     ok(added, SCENARIO);
+    ok(
+        store
+            .create_session(session(9, 9), session_started(NOW))
+            .await,
+        SCENARIO,
+    );
     let before = log_of(&store, SCENARIO).await;
     let at = NOW + 1;
 
@@ -166,6 +173,20 @@ pub(crate) async fn failed_mutations_write_no_rows<S: Store + IdentityStore>(sto
             .await
             .is_err(),
     ));
+    failures.push((
+        "create_session unknown credential",
+        store
+            .create_session(session_at(1, 77, at), session_started(at))
+            .await
+            .is_err(),
+    ));
+    failures.push((
+        "create_session taken id",
+        store
+            .create_session(session_at(9, 9, at), session_started(at))
+            .await
+            .is_err(),
+    ));
     for (what, failed) in failures {
         assert!(failed, "{SCENARIO}: {what} should fail");
     }
@@ -173,6 +194,11 @@ pub(crate) async fn failed_mutations_write_no_rows<S: Store + IdentityStore>(sto
         log_of(&store, SCENARIO).await,
         before,
         "{SCENARIO}: no failed mutation wrote a row"
+    );
+    assert_eq!(
+        store.find_session(&session_id(1)).await,
+        Ok(None),
+        "{SCENARIO}: session 1 not stored"
     );
     for n in [1, 2, 3, 4, 5] {
         assert_eq!(

@@ -7,7 +7,7 @@
 use std::fmt;
 use std::future::Future;
 
-use stigmer_core::{BoardId, BoardInfo, Principal, PrincipalKind, Role, TokenId};
+use stigmer_core::{BoardId, BoardInfo, Principal, PrincipalKind, Role, SessionId, TokenId};
 
 use crate::StoreError;
 
@@ -82,6 +82,34 @@ impl fmt::Debug for Credential {
             .field("expires_at_ms", &self.expires_at_ms)
             .field("revoked_at_ms", &self.revoked_at_ms)
             .field("last_seen_ms", &self.last_seen_ms)
+            .finish()
+    }
+}
+
+/// A browser session started from credential `credential`. Only the hash of its secret is kept;
+/// the caller compares it in constant time (`stigmer_core::hashes_match`) and checks expiry,
+/// revocation and the credential behind it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Session {
+    pub id: SessionId,
+    pub secret_hash: [u8; 32],
+    pub credential_id: TokenId,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
+    pub last_seen_ms: i64,
+    pub revoked_at_ms: Option<i64>,
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Session")
+            .field("id", &self.id)
+            .field("secret_hash", &REDACTED)
+            .field("credential_id", &self.credential_id)
+            .field("created_at_ms", &self.created_at_ms)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("last_seen_ms", &self.last_seen_ms)
+            .field("revoked_at_ms", &self.revoked_at_ms)
             .finish()
     }
 }
@@ -167,10 +195,14 @@ pub enum SecurityEventKind {
     MemberTokenIssued,
     /// Local (M0) authors were adopted as members of a board.
     PrincipalsAdopted,
+    /// A browser session was started from a credential.
+    SessionStarted,
+    /// A browser session was ended (signed out or ended by the server).
+    SessionEnded,
 }
 
 impl SecurityEventKind {
-    const ALL: [SecurityEventKind; 12] = [
+    const ALL: [SecurityEventKind; 14] = [
         SecurityEventKind::Join,
         SecurityEventKind::TokenRevoked,
         SecurityEventKind::MemberRemoved,
@@ -183,6 +215,8 @@ impl SecurityEventKind {
         SecurityEventKind::InstanceTokenIssued,
         SecurityEventKind::MemberTokenIssued,
         SecurityEventKind::PrincipalsAdopted,
+        SecurityEventKind::SessionStarted,
+        SecurityEventKind::SessionEnded,
     ];
 
     /// The stored name, in snake case.
@@ -200,6 +234,8 @@ impl SecurityEventKind {
             SecurityEventKind::InstanceTokenIssued => "instance_token_issued",
             SecurityEventKind::MemberTokenIssued => "member_token_issued",
             SecurityEventKind::PrincipalsAdopted => "principals_adopted",
+            SecurityEventKind::SessionStarted => "session_started",
+            SecurityEventKind::SessionEnded => "session_ended",
         }
     }
 
@@ -461,6 +497,50 @@ pub trait IdentityStore: Send + Sync + 'static {
         credential: NewJoinCredential,
     ) -> impl Future<Output = Result<Consumed, StoreError>> + Send;
 
+    /// Stores `session` and writes `audit` (a `SecurityEventKind::SessionStarted` row) in one
+    /// transaction. The session is created at `audit.at_ms`: `session.created_at_ms` must equal
+    /// it (checked in debug builds), so the two cannot disagree; its other times are stored as
+    /// given. A credential
+    /// `session.credential_id` that does not exist is `NotFound` with `Entity::Credential` and
+    /// stores nothing; whether the credential is still usable is the caller's check.
+    fn create_session(
+        &self,
+        session: Session,
+        audit: SecurityEvent,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// The session `id`, or `None`, whatever its expiry or revocation.
+    fn find_session(
+        &self,
+        id: &SessionId,
+    ) -> impl Future<Output = Result<Option<Session>, StoreError>> + Send;
+
+    /// Records that session `id` was used at `now_ms`. `last_seen_ms` never moves backwards: an
+    /// older `now_ms` (a slower request finishing late) leaves it as it is. Writes no log row.
+    /// An unknown id (one the janitor deleted meanwhile) is not an error and changes nothing.
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// Revokes session `id` at `audit.at_ms` and writes `audit` (a
+    /// `SecurityEventKind::SessionEnded` row) in one transaction. True when this call revoked it;
+    /// revoking a revoked or unknown session is `false`, keeps the first time and writes no row.
+    fn revoke_session(
+        &self,
+        id: &SessionId,
+        audit: SecurityEvent,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+
+    /// Deletes every session that expired before `before_ms` (`expires_at_ms < before_ms`) and
+    /// every session revoked before it (`revoked_at_ms < before_ms`). Returns the number
+    /// deleted. Writes no log row: each session's start and end are already logged.
+    fn delete_expired_sessions(
+        &self,
+        before_ms: i64,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send;
+
     /// Appends an entry to the security log on its own, for an event that is not part of a
     /// mutation (a failed authentication, a rate-limited request). Mutations write their rows
     /// themselves (see the trait documentation).
@@ -503,7 +583,14 @@ mod tests {
             ),
             (SecurityEventKind::MemberTokenIssued, "member_token_issued"),
             (SecurityEventKind::PrincipalsAdopted, "principals_adopted"),
+            (SecurityEventKind::SessionStarted, "session_started"),
+            (SecurityEventKind::SessionEnded, "session_ended"),
         ];
+        assert_eq!(
+            kinds.len(),
+            SecurityEventKind::ALL.len(),
+            "every kind is listed here"
+        );
         for (kind, name) in kinds {
             assert_eq!(kind.as_str(), name);
             assert_eq!(kind.to_string(), name);
@@ -544,10 +631,20 @@ mod tests {
             created_by: alice,
             expires_at_ms: 10,
         };
+        let session = Session {
+            id: stigmer_core::SessionId::new("0123456789abcdef").unwrap(),
+            secret_hash: hash,
+            credential_id: id.clone(),
+            created_at_ms: 1,
+            expires_at_ms: 10,
+            last_seen_ms: 2,
+            revoked_at_ms: None,
+        };
         for shown in [
             format!("{new_credential:?}"),
             format!("{credential:?}"),
             format!("{invite:?}"),
+            format!("{session:?}"),
         ] {
             assert!(shown.contains("0123456789abcdef"), "{shown}");
             assert!(shown.contains("<redacted>"), "{shown}");

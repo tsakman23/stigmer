@@ -13,6 +13,7 @@ mod posts;
 mod reads;
 mod schema;
 mod second_handle;
+mod sessions;
 mod threads;
 
 use std::fmt::Display;

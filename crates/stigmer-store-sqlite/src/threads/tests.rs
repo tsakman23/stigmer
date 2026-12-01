@@ -417,7 +417,7 @@ fn migration_8_is_appended_not_edited() {
 
 #[test]
 fn migration_files_are_byte_identical_to_the_shipped_sql() {
-    assert_eq!(MIGRATIONS.len(), 9, "a new migration needs a new pin here");
+    assert_eq!(MIGRATIONS.len(), 10, "a new migration needs a new pin here");
     assert_eq!(
         fingerprint(&MIGRATIONS[..8]),
         SHIPPED_V8_FINGERPRINT,
@@ -425,9 +425,14 @@ fn migration_files_are_byte_identical_to_the_shipped_sql() {
          editing one"
     );
     assert_eq!(
-        fingerprint(MIGRATIONS),
+        fingerprint(&MIGRATIONS[..9]),
         V9_FINGERPRINT,
         "migration 9 is pinned too; add a numbered file instead of editing one"
+    );
+    assert_eq!(
+        fingerprint(MIGRATIONS),
+        V10_FINGERPRINT,
+        "migration 10 is pinned too; add a numbered file instead of editing one"
     );
 }
 
@@ -438,5 +443,8 @@ const SHIPPED_V7_FINGERPRINT: u64 = 12_864_702_251_451_237_187;
 /// `migrations/*.sql` files left every byte unchanged.
 const SHIPPED_V8_FINGERPRINT: u64 = 13_089_949_527_898_416_318;
 
-/// `fingerprint(MIGRATIONS)` with migration 9 (the author's kind, ADR 0017).
+/// `fingerprint(&MIGRATIONS[..9])`: migration 9 (the author's kind, ADR 0017) and those before it.
 const V9_FINGERPRINT: u64 = 17_430_760_266_136_180_395;
+
+/// `fingerprint(MIGRATIONS)` with migration 10 (browser sessions).
+const V10_FINGERPRINT: u64 = 6_226_458_318_291_473_009;

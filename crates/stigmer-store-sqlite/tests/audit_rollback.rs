@@ -4,10 +4,10 @@
 use std::path::Path;
 
 use rusqlite::Connection;
-use stigmer_core::{BoardId, Principal, PrincipalKind, Role, TokenId};
+use stigmer_core::{BoardId, Principal, PrincipalKind, Role, SessionId, TokenId};
 use stigmer_store::{
     CredentialScope, EnableAudits, IdentityStore, Mode, NewCredential, NewInvite, SecurityEvent,
-    SecurityEventKind, Store, StoreError,
+    SecurityEventKind, Session, Store, StoreError,
 };
 use stigmer_store_sqlite::SqliteStore;
 
@@ -251,4 +251,75 @@ async fn a_failing_count_row_rolls_back_the_replacement_and_its_first_row() {
     assert_eq!(store.find_credential(&id(2)).await, Ok(None), "not stored");
     assert!(!revoked(&store, 1).await, "old instance credential kept");
     assert_eq!(count(&path, "security_log"), rows, "neither row written");
+}
+
+fn session(n: u8, from: u8) -> Session {
+    Session {
+        id: SessionId::new(&format!("{n:016x}")).unwrap(),
+        secret_hash: [n; 32],
+        credential_id: id(from),
+        created_at_ms: NOW,
+        expires_at_ms: NOW + 1_000_000,
+        last_seen_ms: NOW,
+        revoked_at_ms: None,
+    }
+}
+
+/// Starting and ending a session write their rows in the session's transaction (ADR 0014): a
+/// refused row leaves no session behind and a session still live.
+#[tokio::test]
+async fn a_failing_audit_write_rolls_back_starting_and_ending_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let store = SqliteStore::open(&path).await.unwrap();
+    let scope = CredentialScope::Board(BoardId::main());
+    store
+        .create_credential(
+            credential(1, scope, "ann"),
+            audit(SecurityEventKind::MemberTokenIssued),
+        )
+        .await
+        .unwrap();
+    let live = session(1, 1);
+    store
+        .create_session(live.clone(), audit(SecurityEventKind::SessionStarted))
+        .await
+        .unwrap();
+    let rows = count(&path, "security_log");
+    set_audit_trigger(&path, true);
+
+    is_backend(
+        store
+            .create_session(session(2, 1), audit(SecurityEventKind::SessionStarted))
+            .await,
+        "create_session",
+    );
+    assert_eq!(
+        store.find_session(&session(2, 1).id).await,
+        Ok(None),
+        "not stored"
+    );
+    is_backend(
+        store
+            .revoke_session(&live.id, audit(SecurityEventKind::SessionEnded))
+            .await,
+        "revoke_session",
+    );
+    assert_eq!(
+        store.find_session(&live.id).await,
+        Ok(Some(live.clone())),
+        "still live"
+    );
+    assert_eq!(count(&path, "security_log"), rows, "no row written");
+    assert_eq!(count(&path, "sessions"), 1, "only the first session");
+
+    set_audit_trigger(&path, false);
+    assert_eq!(
+        store
+            .revoke_session(&live.id, audit(SecurityEventKind::SessionEnded))
+            .await,
+        Ok(true),
+        "the retry revokes it: nothing was half-done"
+    );
+    assert_eq!(count(&path, "security_log"), rows + 1);
 }

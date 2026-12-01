@@ -50,6 +50,11 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     // the kind of the member of that name on that board when the member still exists; other
     // rows, and rows whose author is no longer a member, stay NULL.
     include_str!("../migrations/0009_author_principal_kind.sql"),
+    // 10: browser sessions (docs/superpowers/specs/2026-11-30-board-viewer-design.md, decision
+    // 5). Each is started from a credential, which it references; only the 32-byte sha256 of its
+    // secret is stored. The indexes serve ending every session of a credential and the janitor's
+    // sweep of expired ones. No backfill: an upgraded data directory has no sessions.
+    include_str!("../migrations/0010_sessions.sql"),
 ];
 
 /// Brings the database up to the latest schema and makes sure board `main` exists.
