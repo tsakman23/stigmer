@@ -64,7 +64,9 @@ headers are sent: the API is same-origin for browsers.
 - **`create_session` accepts a revoked or expired credential by design.** The store does not judge
   credentials ([0008](0008-board-isolation-and-credentials.md)); sign-in checks the credential just
   before creating the session, and a credential revoked between the two is caught by the check on
-  the next request. The per-request check is what closes the gap.
+  the next request. The per-request check is what closes the gap. A credential that no longer
+  exists when the session is inserted fails the sign-in like a bad token: the same 401, counted
+  and logged as a failed authentication.
 - **Same 401, same cost.** Every refusal is the plain 401 of
   [0011](0011-authentication-policy-401-403-404.md). An unknown session id is compared against a
   fixed dummy hash, so it costs what a wrong secret costs. `POST /v1/session` goes through the

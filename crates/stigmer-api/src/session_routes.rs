@@ -134,6 +134,7 @@ fn cookie_header(value: &str, max_age_s: i64) -> Result<HeaderValue, ApiError> {
 /// attempt is counted against the source's failed-authentication budget before the body is
 /// read, refunded on success. The session lives until the configured limit or the credential's
 /// own expiry, whichever is first, and is logged as `session_started` in the same transaction.
+/// A credential that disappears between the check and the insert is refused like a bad token.
 async fn sign_in<S: Store + IdentityStore, A: Authorize>(
     State(state): State<AppState<S, A>>,
     ClientSource(source): ClientSource,
@@ -155,30 +156,31 @@ async fn sign_in<S: Store + IdentityStore, A: Authorize>(
         let Some(who) = session_credential_caller(store, &credential, at_ms).await? else {
             return Ok(Err(refused));
         };
+        let secret = generate_session_secret().map_err(|_| ApiError::internal())?;
+        let expires_at_ms = at_ms
+            .saturating_add(millis(state.config.session_max))
+            .min(credential.expires_at_ms);
+        let audit = session_event(&who, &secret.id, at_ms, source, true);
+        let session = Session {
+            id: secret.id.clone(),
+            secret_hash: secret.hash,
+            credential_id: credential.id.clone(),
+            created_at_ms: at_ms,
+            expires_at_ms,
+            last_seen_ms: at_ms,
+            revoked_at_ms: None,
+        };
+        match store.create_session(session, audit).await {
+            Ok(()) => {}
+            // The credential went away after the check above: refused like any bad token.
+            Err(StoreError::NotFound { .. }) => return Ok(Err(refused)),
+            Err(err) => return Err(err.into()),
+        }
         store.touch_credential(&credential.id, at_ms).await?;
-        Ok(Ok((who, credential.id, credential.expires_at_ms)))
+        Ok(Ok((who, secret, expires_at_ms)))
     };
-    let (who, credential_id, credential_expires) = limited(&state, source, at_ms, attempt).await?;
-    let secret = generate_session_secret().map_err(|_| ApiError::internal())?;
-    let expires_at_ms = at_ms
-        .saturating_add(millis(state.config.session_max))
-        .min(credential_expires);
+    let (who, secret, expires_at_ms) = limited(&state, source, at_ms, attempt).await?;
     let (_, secret_part) = parse_session_secret(&secret.full).map_err(|_| ApiError::internal())?;
-    let audit = session_event(&who, &secret.id, at_ms, source, true);
-    let session = Session {
-        id: secret.id,
-        secret_hash: secret.hash,
-        credential_id,
-        created_at_ms: at_ms,
-        expires_at_ms,
-        last_seen_ms: at_ms,
-        revoked_at_ms: None,
-    };
-    match store.create_session(session, audit).await {
-        Ok(()) => {}
-        Err(StoreError::NotFound { .. }) => return Err(ApiError::unauthorized()),
-        Err(err) => return Err(err.into()),
-    }
     let max_age_s = expires_at_ms.saturating_sub(at_ms) / 1000;
     let cookie = cookie_header(&secret.full, max_age_s)?;
     let body = SessionBody::new(&who, csrf_token(&secret_part), expires_at_ms);

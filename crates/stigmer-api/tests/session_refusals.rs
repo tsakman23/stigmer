@@ -5,12 +5,18 @@
 
 mod common;
 
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use axum::http::header::SET_COOKIE;
 use axum::http::{Method, StatusCode};
 use common::*;
 use serde_json::json;
-use stigmer_api::{ApiConfig, RoleAuthorize};
+use stigmer_api::{router, ApiConfig, RoleAuthorize};
 use stigmer_core::{parse_session_secret, BoardId, Role};
 use stigmer_store::{CredentialScope, IdentityStore, Store};
+use stigmer_store_sqlite::SqliteStore;
+use tokio::sync::watch;
 
 #[tokio::test]
 async fn every_refused_sign_in_is_the_same_401() {
@@ -217,4 +223,34 @@ async fn a_cookie_without_the_host_prefix_is_not_a_session() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_sign_in_whose_session_cannot_be_stored_is_refused_like_a_bad_token() {
+    let inner = SqliteStore::open_memory().await.unwrap();
+    inner
+        .enable_network_mode(audit(SecurityEventKind::ModeEnabled, NOW))
+        .await
+        .unwrap();
+    let token = member_token(&inner, &BoardId::main(), "alice", Role::Member).await;
+    let store = Arc::new(LogFailingStore::new(inner));
+    let mut config = ApiConfig::network();
+    config.clock = Arc::new(|| NOW);
+    config.limits.auth_failures_per_minute = 1;
+    let (_tx, rx) = watch::channel(false);
+    let app = router(Arc::clone(&store), RoleAuthorize, rx, config);
+    // The credential vanishes between sign-in's check and the session insert.
+    store.session_credential_gone.store(true, Ordering::SeqCst);
+    let reply = send(&app, sign_in_request(&token)).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply.body, UNAUTHORIZED_BODY);
+    assert!(reply.headers.get(SET_COOKIE).is_none());
+    // Logged as a failed authentication, naming the token's public id only.
+    let log = store.security_log(10).await.unwrap();
+    assert_eq!(log[0].kind, SecurityEventKind::AuthFailed);
+    assert!(log[0].detail.contains(token_id(&token).as_str()));
+    // And counted: the source's one failure is spent, so even a good sign-in is limited now.
+    store.session_credential_gone.store(false, Ordering::SeqCst);
+    let reply = send(&app, sign_in_request(&token)).await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
 }
