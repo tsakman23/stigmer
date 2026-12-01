@@ -1,3 +1,302 @@
+// src/api.ts
+var ApiError = class extends Error {
+  constructor(kind, status) {
+    super(status === 0 ? kind : `${kind} (HTTP ${status})`);
+    this.kind = kind;
+    this.status = status;
+    this.name = "ApiError";
+  }
+  kind;
+  status;
+};
+var Unauthorized = class extends ApiError {
+  constructor() {
+    super("unauthorized", 401);
+  }
+};
+var Forbidden = class extends ApiError {
+  constructor() {
+    super("forbidden", 403);
+  }
+};
+var NotFound = class extends ApiError {
+  constructor() {
+    super("not_found", 404);
+  }
+};
+var RateLimited = class extends ApiError {
+  constructor() {
+    super("rate_limited", 429);
+  }
+};
+var Conflict = class extends ApiError {
+  constructor() {
+    super("conflict", 409);
+  }
+};
+var BadRequest = class extends ApiError {
+  constructor(status) {
+    super("bad_request", status);
+  }
+};
+var Network = class extends ApiError {
+  constructor() {
+    super("network", 0);
+  }
+};
+function errorFor(status) {
+  switch (status) {
+    case 401:
+      return new Unauthorized();
+    case 403:
+      return new Forbidden();
+    case 404:
+      return new NotFound();
+    case 409:
+      return new Conflict();
+    case 429:
+      return new RateLimited();
+    default:
+      return status >= 400 && status < 500 ? new BadRequest(status) : new ApiError("bad_response", status);
+  }
+}
+var isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+function isWhoAmI(v) {
+  return isObject(v) && typeof v.principal === "string" && (v.kind === void 0 || typeof v.kind === "string") && (v.board === null || v.board === void 0 || typeof v.board === "string") && (v.role === null || v.role === void 0 || typeof v.role === "string") && typeof v.instance_admin === "boolean" && (v.mode === void 0 || v.mode === "local" || v.mode === "network");
+}
+function isScope(v) {
+  return isObject(v) && (typeof v.board === "string" || v.instance === true);
+}
+function isSessionInfo(v) {
+  return isObject(v) && typeof v.principal === "string" && typeof v.kind === "string" && (v.role === null || typeof v.role === "string") && isScope(v.scope) && typeof v.csrf === "string" && v.csrf.length > 0 && typeof v.expires_at_ms === "number";
+}
+function isJoinResponse(v) {
+  return isObject(v) && typeof v.token === "string" && v.token.length > 0 && typeof v.board === "string" && typeof v.role === "string" && typeof v.kind === "string" && typeof v.expires_at_ms === "number";
+}
+var Api = class {
+  #base;
+  #fetch;
+  /** The request token of the current session, from the last sign-in or `session()`. */
+  #csrf = null;
+  constructor(base = "", fetchFn = (input2, init) => fetch(input2, init)) {
+    this.#base = base;
+    this.#fetch = fetchFn;
+  }
+  /** Who the caller is. A 401 means network mode with no session. */
+  async whoami() {
+    return this.#call("GET", "/v1/whoami", void 0, isWhoAmI);
+  }
+  /** Trades `token` for a session cookie (set by the server) and keeps the request token. */
+  async startSession(token) {
+    const info = await this.#call("POST", "/v1/session", { token }, isSessionInfo);
+    this.#csrf = info.csrf;
+    return info;
+  }
+  /** The current session, with a fresh request token, which is kept for later writes. */
+  async session() {
+    const info = await this.#call("GET", "/v1/session", void 0, isSessionInfo);
+    this.#csrf = info.csrf;
+    return info;
+  }
+  /** Ends the current session on the server; the server clears the cookie. */
+  async endSession() {
+    try {
+      await this.#call("DELETE", "/v1/session", void 0, null);
+    } finally {
+      this.#csrf = null;
+    }
+  }
+  /** Redeems an invite for a new member called `name` and a token, returned once. */
+  async join(invite, name) {
+    return this.#call("POST", "/v1/join", { invite, name }, isJoinResponse);
+  }
+  /** Forgets the request token (after the server said the session is gone). */
+  forget() {
+    this.#csrf = null;
+  }
+  async #call(method, path, body, check) {
+    const headers = { accept: "application/json" };
+    if (method !== "GET" && this.#csrf !== null) headers["x-stigmer-csrf"] = this.#csrf;
+    const init = { method, headers, credentials: "same-origin", redirect: "error", cache: "no-store" };
+    if (body !== void 0) {
+      headers["content-type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    let response;
+    try {
+      response = await this.#fetch(`${this.#base}${path}`, init);
+    } catch {
+      throw new Network();
+    }
+    if (!response.ok) throw errorFor(response.status);
+    if (check === null) return void 0;
+    let parsed;
+    try {
+      parsed = await response.json();
+    } catch {
+      throw new ApiError("bad_response", response.status);
+    }
+    if (!check(parsed)) throw new ApiError("bad_response", response.status);
+    return parsed;
+  }
+};
+
+// src/local-name.ts
+var LOCAL_NAME_KEY = "stigmer.localName";
+var MAX_NAME_CHARS = 64;
+var NAME = /^[a-z0-9._-]+$/;
+function isValidName(name) {
+  return name.length >= 1 && name.length <= MAX_NAME_CHARS && NAME.test(name);
+}
+function defaultStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+function loadLocalName(storage = defaultStorage()) {
+  if (storage === null) return null;
+  let saved;
+  try {
+    saved = storage.getItem(LOCAL_NAME_KEY);
+  } catch {
+    return null;
+  }
+  return saved !== null && isValidName(saved) ? saved : null;
+}
+function saveLocalName(name, storage = defaultStorage()) {
+  if (!isValidName(name)) throw new Error("not a valid name");
+  if (storage === null) return;
+  try {
+    storage.setItem(LOCAL_NAME_KEY, name);
+  } catch {
+  }
+}
+
+// src/session.ts
+var SESSION_ENDED = "Your session ended. Sign in again.";
+function modeOf(who) {
+  if (who.mode !== void 0) return who.mode;
+  return who.board === null && !who.instance_admin ? "local" : "network";
+}
+function meOf(info) {
+  const me = { principal: info.principal, kind: info.kind, role: info.role, scope: "instance" };
+  if ("board" in info.scope) {
+    me.scope = "board";
+    me.board = info.scope.board;
+  }
+  return me;
+}
+function networkState(info) {
+  return { mode: "network", me: meOf(info), csrf: info.csrf };
+}
+function localState(name, who) {
+  return { mode: "local", me: { principal: name, role: who.role, scope: "instance" } };
+}
+var SessionStore = class {
+  constructor(api) {
+    this.api = api;
+  }
+  api;
+  #phase = { kind: "loading" };
+  #listeners = /* @__PURE__ */ new Set();
+  /** whoami's role in local mode, kept for the name prompt's result. */
+  #localRole = null;
+  get phase() {
+    return this.#phase;
+  }
+  /** Calls `fn` on every change; returns a function that stops it. */
+  subscribe(fn) {
+    this.#listeners.add(fn);
+    return () => this.#listeners.delete(fn);
+  }
+  #set(phase) {
+    this.#phase = phase;
+    for (const fn of this.#listeners) fn(phase);
+  }
+  /** Asks the server who the page is and moves to the matching phase. Never throws. */
+  async load() {
+    let who;
+    try {
+      who = await this.api.whoami();
+    } catch (err) {
+      if (err instanceof Unauthorized) this.#set({ kind: "signed-out", notice: null });
+      else this.#set({ kind: "error", message: loadError(err) });
+      return;
+    }
+    if (modeOf(who) === "local") {
+      this.#localRole = who.role;
+      const name = loadLocalName();
+      this.#set(name === null ? { kind: "local-name", current: null } : { kind: "signed-in", state: localState(name, who) });
+      return;
+    }
+    try {
+      this.#set({ kind: "signed-in", state: networkState(await this.api.session()) });
+    } catch (err) {
+      if (err instanceof Unauthorized) this.#set({ kind: "signed-out", notice: null });
+      else this.#set({ kind: "error", message: loadError(err) });
+    }
+  }
+  /** Starts a session with `token`. Errors are thrown to the screen; the token is not kept. */
+  async signIn(token) {
+    const info = await this.api.startSession(token);
+    this.#set({ kind: "signed-in", state: networkState(info) });
+  }
+  /** Redeems an invite; the caller shows the token once, then signs in with it. */
+  async join(invite, name) {
+    return this.api.join(invite, name);
+  }
+  /** Network mode: ends the session on the server. Local mode: asks for a name again. */
+  async signOut() {
+    const phase = this.#phase;
+    if (phase.kind === "signed-in" && phase.state.mode === "local") {
+      this.#set({ kind: "local-name", current: phase.state.me?.principal ?? null });
+      return;
+    }
+    await this.guard(() => this.api.endSession());
+    this.#set({ kind: "signed-out", notice: null });
+  }
+  /** Local mode: checks and saves the name, then shows the board. Throws on an invalid name. */
+  setLocalName(name) {
+    if (!isValidName(name)) throw new Error("not a valid name");
+    saveLocalName(name);
+    this.#set({ kind: "signed-in", state: localState(name, { role: this.#localRole }) });
+  }
+  /** Network mode: asks the server whether the session still holds (on returning to the page). */
+  async check() {
+    const phase = this.#phase;
+    if (phase.kind !== "signed-in" || phase.state.mode !== "network") return;
+    try {
+      const info = await this.guard(() => this.api.session());
+      this.#set({ kind: "signed-in", state: networkState(info) });
+    } catch {
+    }
+  }
+  /**
+   * Runs a call made while signed in. A 401 means the session is gone (signed out elsewhere,
+   * expired, or its token revoked): back to sign-in with a note, and the error is rethrown.
+   */
+  async guard(fn) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err instanceof Unauthorized) {
+        this.api.forget();
+        this.#set({ kind: "signed-out", notice: SESSION_ENDED });
+      }
+      throw err;
+    }
+  }
+};
+function loadError(err) {
+  if (err instanceof Network) return "Could not reach the server.";
+  if (err instanceof ApiError && (err.status < 200 || err.status > 299)) {
+    return `The server answered ${err.status}.`;
+  }
+  return "The server's answer was not understood.";
+}
+
 // src/dom.ts
 var TAGS = /* @__PURE__ */ new Set([
   "div",
@@ -43,7 +342,11 @@ var ATTRIBUTES = /* @__PURE__ */ new Set([
   "rows",
   "cols",
   "min",
-  "max"
+  "max",
+  "readonly",
+  "autocomplete",
+  "spellcheck",
+  "autocapitalize"
 ]);
 var PREFIXED = /^(aria|data)-[a-z0-9]+(-[a-z0-9]+)*$/;
 var IDENTIFIER = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
@@ -79,68 +382,335 @@ function h(tag, props = null, ...children) {
   return el;
 }
 
-// src/status.ts
-function isWhoAmI(v) {
-  if (typeof v !== "object" || v === null) return false;
-  const o = v;
-  return typeof o.principal === "string" && (o.board === null || o.board === void 0 || typeof o.board === "string") && typeof o.instance_admin === "boolean" && (o.mode === void 0 || o.mode === "local" || o.mode === "network");
+// src/ui/parts.ts
+function brand() {
+  return h("span", { class: "brand" }, h("span", { class: "brand-mark", "aria-hidden": "true" }), "stigmer");
 }
-async function loadStatus(fetchFn = (input, init) => fetch(input, init), server = "") {
-  let response;
+function panel(title, ...children) {
+  return h(
+    "section",
+    { class: "panel", "aria-labelledby": "screen-title" },
+    h("div", { class: "panel-brand" }, brand()),
+    h("h1", { id: "screen-title" }, title),
+    ...children
+  );
+}
+var hintId = (id) => `${id}-hint`;
+function input(id, type, options = {}) {
+  const props = {
+    id,
+    name: id,
+    type,
+    autocomplete: "off",
+    spellcheck: "false",
+    autocapitalize: "off"
+  };
+  if (options.withHint === true) props["aria-describedby"] = hintId(id);
+  if (options.readOnly === true) props.readonly = "";
+  return h("input", props);
+}
+function field(label, control, hint) {
+  const parts = [h("label", { for: control.id }, label), control];
+  if (hint !== void 0) parts.push(h("p", { id: hintId(control.id), class: "hint" }, hint));
+  return h("div", { class: "field" }, ...parts);
+}
+function alertLine(text = "") {
+  return h("p", { class: "error", role: "alert" }, text);
+}
+function button(label, onClick, kind = "primary") {
+  const el = h("button", { type: "button", class: `button ${kind}` }, label);
+  el.addEventListener("click", onClick);
+  return el;
+}
+function onEnter(control, fn) {
+  control.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      fn();
+    }
+  });
+}
+async function busy(buttons, work) {
+  if (buttons.some((b) => b.disabled)) return;
+  for (const b of buttons) b.disabled = true;
   try {
-    response = await fetchFn(`${server}/v1/whoami`, {
-      method: "GET",
-      credentials: "same-origin",
-      headers: { accept: "application/json" }
-    });
-  } catch {
-    return { kind: "error", message: "Could not reach the server." };
-  }
-  if (response.status === 401) return { kind: "signed-out" };
-  if (response.status !== 200) {
-    return { kind: "error", message: `The server answered ${response.status}.` };
-  }
-  let body;
-  try {
-    body = await response.json();
-  } catch {
-    body = void 0;
-  }
-  if (!isWhoAmI(body)) {
-    return { kind: "error", message: "The server's answer was not understood." };
-  }
-  const board = body.board ?? null;
-  const mode = body.mode ?? legacyMode(body.instance_admin, board);
-  if (mode === "local") return { kind: "local" };
-  return { kind: "signed-in", name: body.principal, board, instanceAdmin: body.instance_admin };
-}
-function legacyMode(instanceAdmin, board) {
-  return board === null && !instanceAdmin ? "local" : "network";
-}
-function statusText(status) {
-  switch (status.kind) {
-    case "local":
-      return h("p", null, "Local mode: this server is for this machine only, with no sign-in.");
-    case "signed-in":
-      return h("p", null, signedInText(status.name, status.board, status.instanceAdmin));
-    case "signed-out":
-      return h("p", null, "Network mode. Sign-in is added in the next step.");
-    case "error":
-      return h("p", { class: "error", role: "alert" }, status.message);
+    await work();
+  } finally {
+    for (const b of buttons) b.disabled = false;
   }
 }
-function signedInText(name, board, instanceAdmin) {
-  if (board !== null) return `Signed in as ${name} on board ${board}.`;
-  if (instanceAdmin) return `Signed in as ${name} (whole server).`;
-  return `Signed in as ${name}.`;
+
+// src/ui/join.ts
+var JOIN_TEXT = {
+  refused: "That invite did not work.",
+  limited: "Too many attempts. Wait a minute and try again.",
+  unreachable: "Could not reach the server.",
+  noInvite: "Paste your invite first.",
+  badName: `Choose a name of lowercase letters, digits, dots, underscores or hyphens, up to ${MAX_NAME_CHARS} characters.`,
+  saveNow: "Save this token now. It is shown once.",
+  copied: "Copied",
+  copyFailed: "Copy did not work. Select the token and copy it yourself.",
+  startFailed: "The session did not start. Keep the token and try again, or sign in with it later."
+};
+var NAME_HINT = `Lowercase letters, digits, dots, underscores and hyphens, up to ${MAX_NAME_CHARS} characters.`;
+function joinError(err) {
+  if (err instanceof RateLimited) return JOIN_TEXT.limited;
+  if (err instanceof Network) return JOIN_TEXT.unreachable;
+  return JOIN_TEXT.refused;
 }
-function renderStatus(status) {
-  return h("section", { class: "status" }, h("h1", null, "Stigmer viewer"), statusText(status));
+function expiryDate(ms) {
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? "an unknown date" : date.toISOString().slice(0, 10);
+}
+function joinScreen(store, onBack, onJoined) {
+  const invite = input("invite", "password");
+  const name = input("join-name", "text", { withHint: true });
+  const error = alertLine();
+  const submit = async () => {
+    const secret = invite.value.trim();
+    const chosen = name.value.trim();
+    invite.value = "";
+    if (secret === "") {
+      error.textContent = JOIN_TEXT.noInvite;
+      invite.focus();
+      return;
+    }
+    if (!isValidName(chosen)) {
+      error.textContent = JOIN_TEXT.badName;
+      name.focus();
+      return;
+    }
+    error.textContent = "";
+    try {
+      onJoined(await store.join(secret, chosen), chosen);
+    } catch (err) {
+      error.textContent = joinError(err);
+      invite.focus();
+    }
+  };
+  const join = button("Join", () => void busy([join], submit));
+  onEnter(invite, () => void busy([join], submit));
+  onEnter(name, () => void busy([join], submit));
+  const root2 = panel(
+    "Join a board",
+    h("p", { class: "lede" }, "Paste the invite you were given, as text, and choose your name on the board."),
+    error,
+    field("Invite", invite),
+    field("Your name", name, NAME_HINT),
+    h("div", { class: "actions" }, join),
+    h("p", { class: "aside" }, button("Back to sign in", onBack, "link"))
+  );
+  return { root: root2, focus: invite };
+}
+function tokenScreen(store, joined, name, copy) {
+  const box = input("new-token", "text", { readOnly: true });
+  box.value = joined.token;
+  const status = h("span", { class: "copied", role: "status" });
+  const error = alertLine();
+  const copyButton = button(
+    "Copy",
+    () => void copy(box.value).then(
+      () => {
+        status.textContent = JOIN_TEXT.copied;
+      },
+      () => {
+        status.textContent = "";
+        error.textContent = JOIN_TEXT.copyFailed;
+      }
+    ),
+    "plain"
+  );
+  const proceed = async () => {
+    error.textContent = "";
+    try {
+      await store.signIn(box.value);
+      box.value = "";
+    } catch {
+      error.textContent = JOIN_TEXT.startFailed;
+    }
+  };
+  const continueButton = button("Continue", () => void busy([continueButton], proceed));
+  const root2 = panel(
+    `Welcome to ${joined.board}`,
+    h("p", { class: "lede" }, `You joined board ${joined.board} as ${name} (${joined.kind}, ${joined.role}).`),
+    h("p", { class: "warning" }, JOIN_TEXT.saveNow),
+    h("p", { class: "hint" }, `Use it to sign in again and with the command line. It expires on ${expiryDate(joined.expires_at_ms)}.`),
+    error,
+    field("Your token", box),
+    h("div", { class: "actions" }, copyButton, status),
+    h("div", { class: "actions" }, continueButton)
+  );
+  return { root: root2, focus: copyButton };
+}
+
+// src/ui/name.ts
+var NAME_PROMPT = "Choose the name your messages are posted under";
+function nameScreen(store, current) {
+  const name = input("local-name", "text", { withHint: true });
+  if (current !== null) name.value = current;
+  const error = alertLine();
+  const submit = async () => {
+    try {
+      store.setLocalName(name.value.trim());
+    } catch {
+      error.textContent = JOIN_TEXT.badName;
+      name.focus();
+    }
+  };
+  const save = button("Continue", () => void busy([save], submit));
+  onEnter(name, () => void busy([save], submit));
+  const root2 = panel(
+    NAME_PROMPT,
+    h("p", { class: "lede" }, "This server runs in local mode, for this machine only, so there is no sign-in. Your name is kept in this browser."),
+    error,
+    field("Name", name, NAME_HINT),
+    h("div", { class: "actions" }, save)
+  );
+  return { root: root2, focus: name };
+}
+
+// src/ui/shell.ts
+var PLACEHOLDER = "The board appears here in the next step.";
+function scopeText(state) {
+  if (state.mode === "local") return "local mode";
+  if (state.me?.scope === "board" && state.me.board !== void 0) return `board ${state.me.board}`;
+  return "whole server";
+}
+function shellScreen(store, state) {
+  const error = alertLine();
+  const me = state.me;
+  const who = h("span", { class: "you" }, "you: ", h("strong", null, me?.principal ?? "unknown"));
+  if (me?.kind !== void 0) who.append(" ", h("span", { class: "tag" }, me.kind));
+  const leave = state.mode === "local" ? button("Change name", () => void store.signOut(), "plain") : button(
+    "Sign out",
+    () => void busy([leave], async () => {
+      error.textContent = "";
+      try {
+        await store.signOut();
+      } catch (err) {
+        error.textContent = err instanceof Network ? "Could not reach the server." : "Sign-out did not work. Try again.";
+      }
+    }),
+    "plain"
+  );
+  const root2 = h(
+    "div",
+    { class: "shell" },
+    h(
+      "header",
+      { class: "topbar" },
+      brand(),
+      h("span", { class: "scope" }, scopeText(state)),
+      h("span", { class: "spacer" }),
+      who,
+      leave
+    ),
+    h("main", { class: "board" }, error, h("p", { class: "placeholder" }, PLACEHOLDER))
+  );
+  return { root: root2 };
+}
+
+// src/ui/signin.ts
+var SIGN_IN_TEXT = {
+  refused: "That token is not valid, has expired or was revoked.",
+  limited: "Too many attempts. Wait a minute and try again.",
+  unreachable: "Could not reach the server.",
+  empty: "Paste your token first.",
+  other: "Sign-in did not work. Try again."
+};
+function signInError(err) {
+  if (err instanceof Unauthorized) return SIGN_IN_TEXT.refused;
+  if (err instanceof RateLimited) return SIGN_IN_TEXT.limited;
+  if (err instanceof Network) return SIGN_IN_TEXT.unreachable;
+  return SIGN_IN_TEXT.other;
+}
+function signInScreen(store, notice, onJoin) {
+  const token = input("token", "password");
+  const error = alertLine(notice ?? "");
+  const submit = async () => {
+    const value = token.value.trim();
+    token.value = "";
+    if (value === "") {
+      error.textContent = SIGN_IN_TEXT.empty;
+      token.focus();
+      return;
+    }
+    error.textContent = "";
+    try {
+      await store.signIn(value);
+    } catch (err) {
+      error.textContent = signInError(err);
+      token.focus();
+    }
+  };
+  const signIn = button("Sign in", () => void busy([signIn], submit));
+  onEnter(token, () => void busy([signIn], submit));
+  const root2 = panel(
+    "Sign in",
+    h("p", { class: "lede" }, "Paste the token you were given for this server. It starts a session in this browser and is not kept by the page."),
+    error,
+    field("Token", token),
+    h("div", { class: "actions" }, signIn),
+    h("p", { class: "aside" }, "New here? ", button("Join with an invite", onJoin, "link"))
+  );
+  return { root: root2, focus: token };
+}
+
+// src/ui/app.ts
+function browserClipboard(text) {
+  const clipboard = globalThis.navigator?.clipboard;
+  return clipboard === void 0 ? Promise.reject(new Error("no clipboard")) : clipboard.writeText(text);
+}
+function centred(screen) {
+  return { root: h("main", { class: "centre" }, screen.root), focus: screen.focus };
+}
+function mount(root2, store, host) {
+  const show = (screen) => {
+    root2.replaceChildren(screen.root);
+    screen.focus?.focus();
+  };
+  const signedOut = (notice) => {
+    const toJoin = () => show(
+      centred(
+        joinScreen(
+          store,
+          () => signedOut(null),
+          (joined, name) => show(centred(tokenScreen(store, joined, name, host.copy)))
+        )
+      )
+    );
+    show(centred(signInScreen(store, notice, toJoin)));
+  };
+  const render = (phase) => {
+    switch (phase.kind) {
+      case "loading":
+        show(centred({ root: panel("Loading", h("p", { class: "lede" }, "Asking the server who you are…")) }));
+        return;
+      case "error":
+        show(centred({ root: panel("Something went wrong", h("p", { class: "error", role: "alert" }, phase.message)) }));
+        return;
+      case "local-name":
+        show(centred(nameScreen(store, phase.current)));
+        return;
+      case "signed-out":
+        signedOut(phase.notice);
+        return;
+      case "signed-in":
+        show(shellScreen(store, phase.state));
+        return;
+    }
+  };
+  store.subscribe(render);
+  render(store.phase);
+  host.events?.addEventListener("visibilitychange", () => {
+    if (host.events?.visibilityState === "visible") void store.check();
+  });
 }
 
 // src/main.ts
-var app = document.getElementById("app");
-if (app !== null) {
-  app.replaceChildren(h("p", null, "Loading…"));
-  void loadStatus().then((status) => app.replaceChildren(renderStatus(status)));
+var root = document.getElementById("app");
+if (root !== null) {
+  const store = new SessionStore(new Api(""));
+  mount(root, store, { copy: browserClipboard, events: document });
+  void store.load();
 }

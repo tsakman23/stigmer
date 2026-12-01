@@ -1,0 +1,217 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { SESSION_ENDED } from "../src/session";
+import { CSRF, SESSION_ALICE, TOKEN, WHOAMI_ALICE, harness, leaks, settle } from "./harness";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const SIGNED_OUT = { "GET /v1/whoami": { status: 401, body: { error: { code: "unauthorized", message: "x" } } } };
+
+async function signedIn() {
+  const h = harness({ ...SIGNED_OUT, "POST /v1/session": { status: 200, body: SESSION_ALICE } });
+  await h.load();
+  h.type("token", TOKEN);
+  await h.click("Sign in");
+  return h;
+}
+
+describe("network sign-in", () => {
+  it("shows the sign-in screen when there is no session", async () => {
+    const h = harness(SIGNED_OUT);
+    await h.load();
+    const token = h.root.byId("token");
+    expect(token.getAttribute("type")).toBe("password");
+    expect(token.getAttribute("autocomplete")).toBe("off");
+    expect(token.getAttribute("spellcheck")).toBe("false");
+    expect(h.root.descendants().find((e) => e.tagName === "label")?.getAttribute("for")).toBe("token");
+    expect(h.text()).toContain("Join with an invite");
+    expect(h.doc.activeElement).toBe(token);
+    expect(h.root.alerts()).toEqual([""]);
+  });
+
+  it("starts a session with the token and shows the shell", async () => {
+    const h = await signedIn();
+    const post = h.calls.find((c) => c.method === "POST");
+    expect(post?.url).toBe("/v1/session");
+    expect(post?.body).toBe(JSON.stringify({ token: TOKEN }));
+    expect(post?.init.credentials).toBe("same-origin");
+    expect(post?.headers["x-stigmer-csrf"]).toBeUndefined();
+    const text = h.text();
+    expect(text).toContain("stigmer");
+    expect(text).toContain("board main");
+    expect(text).toContain("you: alice human");
+    expect(text).toContain("Sign out");
+    expect(text).toContain("The board appears here in the next step.");
+    expect(h.store.phase).toMatchObject({ kind: "signed-in", state: { mode: "network", csrf: CSRF } });
+    expect(leaks(h, TOKEN)).toEqual([]);
+  });
+
+  it("signs in with Enter too", async () => {
+    const h = harness({ ...SIGNED_OUT, "POST /v1/session": { status: 200, body: SESSION_ALICE } });
+    await h.load();
+    h.type("token", TOKEN);
+    await h.enter("token");
+    expect(h.text()).toContain("you: alice human");
+  });
+
+  it("names the whole server for the instance credential", async () => {
+    const h = harness({
+      ...SIGNED_OUT,
+      "POST /v1/session": { status: 200, body: { ...SESSION_ALICE, principal: "root", role: null, scope: { instance: true } } },
+    });
+    await h.load();
+    h.type("token", TOKEN);
+    await h.click("Sign in");
+    expect(h.text()).toContain("whole server");
+    expect(h.text()).not.toContain("board main");
+  });
+
+  it("shows the 401 message and clears the input", async () => {
+    const h = harness({ ...SIGNED_OUT, "POST /v1/session": { status: 401, body: { error: { code: "unauthorized", message: "x" } } } });
+    await h.load();
+    h.type("token", TOKEN);
+    await h.click("Sign in");
+    expect(h.root.alerts()).toEqual(["That token is not valid, has expired or was revoked."]);
+    expect(h.root.byId("token").value).toBe("");
+    expect(h.store.phase.kind).toBe("signed-out");
+    expect(leaks(h, TOKEN)).toEqual([]);
+  });
+
+  it("says to wait on a 429", async () => {
+    const h = harness({ ...SIGNED_OUT, "POST /v1/session": { status: 429, body: { error: { code: "rate_limited", message: "x" } } } });
+    await h.load();
+    h.type("token", TOKEN);
+    await h.click("Sign in");
+    expect(h.root.alerts()).toEqual(["Too many attempts. Wait a minute and try again."]);
+    expect(h.root.byId("token").value).toBe("");
+    expect(leaks(h, TOKEN)).toEqual([]);
+  });
+
+  it("says when the server cannot be reached", async () => {
+    const h = harness({ ...SIGNED_OUT, "POST /v1/session": "unreachable" });
+    await h.load();
+    h.type("token", TOKEN);
+    await h.click("Sign in");
+    expect(h.root.alerts()).toEqual(["Could not reach the server."]);
+    expect(h.root.byId("token").value).toBe("");
+    expect(leaks(h, TOKEN)).toEqual([]);
+  });
+
+  it("asks for a token before sending anything", async () => {
+    const h = harness(SIGNED_OUT);
+    await h.load();
+    await h.click("Sign in");
+    expect(h.root.alerts()).toEqual(["Paste your token first."]);
+    expect(h.calls.filter((c) => c.method === "POST")).toEqual([]);
+  });
+
+  it("shows the shell straight away when the browser already has a session", async () => {
+    const h = harness({
+      "GET /v1/whoami": { status: 200, body: WHOAMI_ALICE },
+      "GET /v1/session": { status: 200, body: SESSION_ALICE },
+    });
+    await h.load();
+    expect(h.text()).toContain("you: alice human");
+    expect(h.calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET /v1/whoami", "GET /v1/session"]);
+  });
+
+  it("renders server-supplied names with markup as text", async () => {
+    const hostile = '<img src=x onerror=1>';
+    const h = harness({
+      ...SIGNED_OUT,
+      "POST /v1/session": { status: 200, body: { ...SESSION_ALICE, principal: hostile, kind: hostile, scope: { board: hostile } } },
+    });
+    await h.load();
+    h.type("token", TOKEN);
+    await h.click("Sign in");
+    expect(h.text()).toContain(`you: ${hostile} ${hostile}`);
+    expect(h.text()).toContain(`board ${hostile}`);
+    expect(h.doc.created.map((e) => e.tagName)).not.toContain("img");
+  });
+});
+
+describe("after sign-in", () => {
+  it("signs out with DELETE and the request token, back to sign-in", async () => {
+    const h = await signedIn();
+    h.routes["DELETE /v1/session"] = { status: 204 };
+    await h.click("Sign out");
+    const del = h.calls.find((c) => c.method === "DELETE");
+    expect(del?.url).toBe("/v1/session");
+    expect(del?.headers["x-stigmer-csrf"]).toBe(CSRF);
+    expect(del?.init.credentials).toBe("same-origin");
+    expect(h.store.phase).toEqual({ kind: "signed-out", notice: null });
+    expect(h.root.byId("token")).toBeDefined();
+    expect(h.root.alerts()).toEqual([""]);
+  });
+
+  it("returns to sign-in with a note when a check finds the session gone", async () => {
+    const h = await signedIn();
+    h.routes["GET /v1/session"] = { status: 401, body: { error: { code: "unauthorized", message: "x" } } };
+    h.doc.dispatch("visibilitychange");
+    await settle();
+    expect(h.calls.at(-1)?.url).toBe("/v1/session");
+    expect(h.store.phase).toEqual({ kind: "signed-out", notice: SESSION_ENDED });
+    expect(h.root.alerts()).toEqual(["Your session ended. Sign in again."]);
+    expect(h.root.byId("token")).toBeDefined();
+  });
+
+  it("returns to sign-in with a note when sign-out finds the session gone", async () => {
+    const h = await signedIn();
+    h.routes["DELETE /v1/session"] = { status: 401, body: { error: { code: "unauthorized", message: "x" } } };
+    await h.click("Sign out");
+    expect(h.root.alerts()).toEqual(["Your session ended. Sign in again."]);
+  });
+
+  it("does not check while the page is hidden", async () => {
+    const h = await signedIn();
+    const before = h.calls.length;
+    h.doc.visibilityState = "hidden";
+    h.doc.dispatch("visibilitychange");
+    await settle();
+    expect(h.calls.length).toBe(before);
+  });
+
+  it("keeps the shell and says so when sign-out cannot reach the server", async () => {
+    const h = await signedIn();
+    h.routes["DELETE /v1/session"] = "unreachable";
+    await h.click("Sign out");
+    expect(h.store.phase.kind).toBe("signed-in");
+    expect(h.root.alerts()).toEqual(["Could not reach the server."]);
+  });
+
+  it("uses the fresh request token from a session check for later writes", async () => {
+    const h = await signedIn();
+    h.routes["GET /v1/session"] = { status: 200, body: { ...SESSION_ALICE, csrf: "csrf-second" } };
+    h.doc.dispatch("visibilitychange");
+    await settle();
+    h.routes["DELETE /v1/session"] = { status: 204 };
+    await h.click("Sign out");
+    expect(h.calls.find((c) => c.method === "DELETE")?.headers["x-stigmer-csrf"]).toBe("csrf-second");
+  });
+});
+
+describe("loading", () => {
+  it("says plainly when the server cannot be reached", async () => {
+    const h = harness({ "GET /v1/whoami": "unreachable" });
+    await h.load();
+    expect(h.root.alerts()).toEqual(["Could not reach the server."]);
+  });
+
+  it("says what the server answered on any other failure", async () => {
+    const h = harness({ "GET /v1/whoami": { status: 500, body: { error: { code: "internal", message: "x" } } } });
+    await h.load();
+    expect(h.root.alerts()).toEqual(["The server answered 500."]);
+  });
+
+  it("treats a malformed whoami as not understood", async () => {
+    for (const body of [{ principal: 7 }, { ...WHOAMI_ALICE, mode: "both" }, { ...WHOAMI_ALICE, mode: null }]) {
+      const h = harness({ "GET /v1/whoami": { status: 200, body } });
+      await h.load();
+      expect(h.root.alerts(), JSON.stringify(body)).toEqual(["The server's answer was not understood."]);
+      vi.unstubAllGlobals();
+    }
+  });
+});

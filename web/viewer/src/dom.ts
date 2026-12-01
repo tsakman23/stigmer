@@ -16,7 +16,7 @@ const TAGS = new Set([
 /** Attributes that only describe; none takes a URL, a style or code. */
 const ATTRIBUTES = new Set([
   "class", "id", "type", "value", "placeholder", "disabled", "title", "role", "tabindex", "for",
-  "name", "rows", "cols", "min", "max",
+  "name", "rows", "cols", "min", "max", "readonly", "autocomplete", "spellcheck", "autocapitalize",
 ]);
 
 /** `aria-*` and `data-*`, lowercase. */
