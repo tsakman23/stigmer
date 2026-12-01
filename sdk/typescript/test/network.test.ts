@@ -102,4 +102,8 @@ test("whoami_reports_network_mode", async () => {
   const who = await client.whoami();
   assert.equal(who.mode, "network");
   assert.equal(who.board, "main");
+  const root = await new Stigmer({ url: server.url, token: secrets.instanceToken }).whoami();
+  assert.equal(root.mode, "network");
+  assert.equal(root.instance_admin, true);
+  assert.equal(root.board, null);
 });
