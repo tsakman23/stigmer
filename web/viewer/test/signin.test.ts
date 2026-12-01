@@ -9,6 +9,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const UNAUTHORIZED = { status: 401, body: { error: { code: "unauthorized", message: "x" } } };
 const SIGNED_OUT = { "GET /v1/whoami": { status: 401, body: { error: { code: "unauthorized", message: "x" } } } };
 
 async function signedIn() {
@@ -77,7 +78,7 @@ describe("network sign-in", () => {
     await h.click("Sign in");
     expect(h.root.alerts()).toEqual(["That token is not valid, has expired or was revoked."]);
     expect(h.root.byId("token").value === "").toBe(true);
-    expect(h.store.phase.kind).toBe("signed-out");
+    expect(h.store.phase).toEqual({ kind: "signed-out", notice: null });
     expect(leaks(h, TOKEN)).toEqual([]);
   });
 
@@ -157,6 +158,29 @@ describe("after sign-in", () => {
     expect(h.store.phase).toEqual({ kind: "signed-out", notice: MESSAGES.sessionEnded });
     expect(h.root.alerts()).toEqual(["Your session ended. Sign in again."]);
     expect(h.root.byId("token")).toBeDefined();
+  });
+
+  it("returns to sign-in, saying so once, on a 401 from any call after sign-in", async () => {
+    for (const call of ["GET", "POST", "check"] as const) {
+      const h = await signedIn();
+      const ended: string[] = [];
+      h.store.subscribe((p) => {
+        if (p.kind === "signed-out" && p.notice === MESSAGES.sessionEnded) ended.push(call);
+      });
+      h.routes["GET /v1/whoami"] = UNAUTHORIZED;
+      h.routes["POST /v1/join"] = UNAUTHORIZED;
+      h.routes["GET /v1/session"] = UNAUTHORIZED;
+      // Called straight on the client, as later screens will, with no wrapper of their own.
+      const once = (): Promise<unknown> =>
+        call === "GET" ? h.store.api.whoami() : call === "POST" ? h.store.api.join(INVITE, "zed") : h.store.check();
+      await once().catch(() => undefined);
+      await once().catch(() => undefined);
+      await settle();
+      expect(ended, call).toEqual([call]);
+      expect(h.root.alerts(), call).toEqual([MESSAGES.sessionEnded]);
+      expect(h.root.byId("token"), call).toBeDefined();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("returns to sign-in with a note when sign-out finds the session gone", async () => {

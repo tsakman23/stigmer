@@ -86,6 +86,22 @@ describe("Api", () => {
     expect(sent).toEqual([true, true, true, false]);
   });
 
+  it("reports a 401 as the session ending, once, only while a session is held", async () => {
+    const s = server((url, init) => (url === "/v1/session" && init.method === "POST" ? json(200, SESSION_ALICE) : json(401, {})));
+    const api = new Api("", s.fetchFn);
+    let ended = 0;
+    api.onSessionEnded = () => void ended++;
+    await expect(api.whoami()).rejects.toBeInstanceOf(Unauthorized);
+    expect(ended).toBe(0);
+    await api.startSession(TOKEN);
+    await expect(api.join(INVITE, "dana")).rejects.toBeInstanceOf(Unauthorized);
+    await expect(api.whoami()).rejects.toBeInstanceOf(Unauthorized);
+    expect(ended).toBe(1);
+    // The request token went with the session.
+    await expect(api.join(INVITE, "dana")).rejects.toBeInstanceOf(Unauthorized);
+    expect(headers(s.seen.at(-1)!)["x-stigmer-csrf"]).toBeUndefined();
+  });
+
   it("puts no credential in an error", async () => {
     for (const status of [400, 401, 403, 409, 429, 500]) {
       const s = server(() => json(status, { error: { code: "x", message: TOKEN } }));

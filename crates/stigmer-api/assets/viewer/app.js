@@ -82,6 +82,12 @@ var Api = class {
   #fetch;
   /** The request token of the current session, from the last sign-in or `session()`. */
   #csrf = null;
+  /**
+   * Called once when a session this client held ends under it: any call answered 401 while a
+   * request token is held. Every screen and every later call (reads, waits, posts) is covered
+   * without wrapping. A 401 with no session held (a refused token at sign-in) does not call it.
+   */
+  onSessionEnded = null;
   constructor(base = "", fetchFn = (input2, init) => fetch(input2, init)) {
     this.#base = base;
     this.#fetch = fetchFn;
@@ -115,10 +121,6 @@ var Api = class {
   async join(invite, name) {
     return this.#call("POST", "/v1/join", { invite, name }, isJoinResponse);
   }
-  /** Forgets the request token (after the server said the session is gone). */
-  forget() {
-    this.#csrf = null;
-  }
   async #call(method, path, body, check) {
     const headers = { accept: "application/json" };
     if (method !== "GET" && this.#csrf !== null) headers["x-stigmer-csrf"] = this.#csrf;
@@ -132,6 +134,10 @@ var Api = class {
       response = await this.#fetch(`${this.#base}${path}`, init);
     } catch {
       throw new Network();
+    }
+    if (response.status === 401 && this.#csrf !== null) {
+      this.#csrf = null;
+      this.onSessionEnded?.();
     }
     if (!response.ok) throw errorFor(response.status);
     if (check === null) return void 0;
@@ -226,6 +232,7 @@ function localState(name) {
 var SessionStore = class {
   constructor(api) {
     this.api = api;
+    api.onSessionEnded = () => this.#set({ kind: "signed-out", notice: MESSAGES.sessionEnded });
   }
   api;
   #phase = { kind: "loading" };
@@ -291,7 +298,12 @@ var SessionStore = class {
       this.#set({ kind: "local-name", current: phase.state.me?.principal ?? null });
       return;
     }
-    await this.guard(() => this.api.endSession());
+    try {
+      await this.api.endSession();
+    } catch (err) {
+      if (err instanceof Unauthorized) return;
+      throw err;
+    }
     this.#set({ kind: "signed-out", notice: null });
   }
   /** Local mode: checks and saves the name, then shows the board. Throws on an invalid name. */
@@ -304,24 +316,8 @@ var SessionStore = class {
     const phase = this.#phase;
     if (phase.kind !== "signed-in" || phase.state.mode !== "network") return;
     try {
-      const info = await this.guard(() => this.api.session());
-      this.#set({ kind: "signed-in", state: networkState(info) });
+      this.#set({ kind: "signed-in", state: networkState(await this.api.session()) });
     } catch {
-    }
-  }
-  /**
-   * Runs a call made while signed in. A 401 means the session is gone (signed out elsewhere,
-   * expired, or its token revoked): back to sign-in with a note, and the error is rethrown.
-   */
-  async guard(fn) {
-    try {
-      return await fn();
-    } catch (err) {
-      if (err instanceof Unauthorized) {
-        this.api.forget();
-        this.#set({ kind: "signed-out", notice: MESSAGES.sessionEnded });
-      }
-      throw err;
     }
   }
 };

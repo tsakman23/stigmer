@@ -75,7 +75,9 @@ export class SessionStore {
   /** The server's mode, once known: a 401 from whoami means network mode. */
   #mode: Mode | null = null;
 
-  constructor(readonly api: Api) {}
+  constructor(readonly api: Api) {
+    api.onSessionEnded = () => this.#set({ kind: "signed-out", notice: MESSAGES.sessionEnded });
+  }
 
   get phase(): Phase {
     return this.#phase;
@@ -143,7 +145,13 @@ export class SessionStore {
       this.#set({ kind: "local-name", current: phase.state.me?.principal ?? null });
       return;
     }
-    await this.guard(() => this.api.endSession());
+    try {
+      await this.api.endSession();
+    } catch (err) {
+      // Already gone: the client has reported the session ended.
+      if (err instanceof Unauthorized) return;
+      throw err;
+    }
     this.#set({ kind: "signed-out", notice: null });
   }
 
@@ -158,28 +166,12 @@ export class SessionStore {
     const phase = this.#phase;
     if (phase.kind !== "signed-in" || phase.state.mode !== "network") return;
     try {
-      const info = await this.guard(() => this.api.session());
-      this.#set({ kind: "signed-in", state: networkState(info) });
+      this.#set({ kind: "signed-in", state: networkState(await this.api.session()) });
     } catch {
-      // Unreachable for now: the next request tells. A 401 was handled by guard.
+      // A 401 has already sent the app to sign-in; when unreachable, the next request tells.
     }
   }
 
-  /**
-   * Runs a call made while signed in. A 401 means the session is gone (signed out elsewhere,
-   * expired, or its token revoked): back to sign-in with a note, and the error is rethrown.
-   */
-  async guard<T>(fn: () => Promise<T>): Promise<T> {
-    try {
-      return await fn();
-    } catch (err) {
-      if (err instanceof Unauthorized) {
-        this.api.forget();
-        this.#set({ kind: "signed-out", notice: MESSAGES.sessionEnded });
-      }
-      throw err;
-    }
-  }
 }
 
 /** Plain words for a failure to find out who the page is. */

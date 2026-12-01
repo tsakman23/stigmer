@@ -188,6 +188,12 @@ export class Api {
   readonly #fetch: typeof fetch;
   /** The request token of the current session, from the last sign-in or `session()`. */
   #csrf: string | null = null;
+  /**
+   * Called once when a session this client held ends under it: any call answered 401 while a
+   * request token is held. Every screen and every later call (reads, waits, posts) is covered
+   * without wrapping. A 401 with no session held (a refused token at sign-in) does not call it.
+   */
+  onSessionEnded: (() => void) | null = null;
 
   constructor(base: string = "", fetchFn: typeof fetch = (input, init) => fetch(input, init)) {
     this.#base = base;
@@ -228,11 +234,6 @@ export class Api {
     return this.#call("POST", "/v1/join", { invite, name }, isJoinResponse);
   }
 
-  /** Forgets the request token (after the server said the session is gone). */
-  forget(): void {
-    this.#csrf = null;
-  }
-
   async #call<T>(
     method: Method,
     path: string,
@@ -251,6 +252,10 @@ export class Api {
       response = await this.#fetch(`${this.#base}${path}`, init);
     } catch {
       throw new Network();
+    }
+    if (response.status === 401 && this.#csrf !== null) {
+      this.#csrf = null;
+      this.onSessionEnded?.();
     }
     if (!response.ok) throw errorFor(response.status);
     if (check === null) return undefined as T;
