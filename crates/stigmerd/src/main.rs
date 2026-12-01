@@ -17,6 +17,7 @@ use tokio_rustls::TlsAcceptor;
 
 mod admin;
 mod backend;
+mod janitor;
 mod lock;
 mod serve;
 mod tls;
@@ -93,6 +94,13 @@ struct ServeArgs {
     /// served under (repeatable). Every other name stays refused.
     #[arg(long = "allowed-host", value_name = "NAME")]
     allowed_hosts: Vec<String>,
+    /// Hours a browser session may go unused before it ends (1 to 168).
+    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u64).range(1..=168))]
+    session_idle_hours: u64,
+    /// Days a browser session lasts at most, however busy (1 to 90). A session never outlives
+    /// the token it was started with.
+    #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u64).range(1..=90))]
+    session_max_days: u64,
     /// How often the TLS files are checked for changes, in ms (for tests).
     #[arg(long, default_value_t = 5_000, hide = true, value_parser = clap::value_parser!(u64).range(1..=3_600_000))]
     tls_reload_interval_ms: u64,
@@ -207,6 +215,16 @@ async fn serve_on<S: Store + IdentityStore>(
     config.limits.auth_failures_per_minute = args.auth_failures_per_minute;
     config.limits.join_per_minute = args.join_per_minute;
     config.trusted_proxies.clone_from(&args.trusted_proxies);
+    config.session_idle = Duration::from_secs(args.session_idle_hours * 60 * 60);
+    config.session_max = Duration::from_secs(args.session_max_days * 24 * 60 * 60);
+    if mode == Mode::Network {
+        // Ends with the shutdown signal; local mode has no sessions to sweep.
+        tokio::spawn(janitor::run(
+            Arc::clone(&store),
+            Arc::clone(&config.clock),
+            shutdown_rx.clone(),
+        ));
+    }
     let app = match mode {
         Mode::Local => router(store, AllowAll, shutdown_rx.clone(), config),
         Mode::Network => router(store, RoleAuthorize, shutdown_rx.clone(), config),
