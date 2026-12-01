@@ -27,7 +27,7 @@ checks the token exactly as a bearer token is checked, and its board must still 
 stores a session (migration 10, `sessions`; only the sha256 of its secret) and answers with the
 cookie
 
-`stigmer_session=stgs1_<id>_<secret>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=<seconds to expiry>`
+`__Host-stigmer_session=stgs1_<id>_<secret>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=<seconds to expiry>`
 
 and the body `{principal, kind, role, scope: {"board": ...} | {"instance": true}, csrf,
 expires_at_ms}`. `GET /v1/session` answers the same body for the cookie's session;
@@ -35,6 +35,13 @@ expires_at_ms}`. `GET /v1/session` answers the same body for the cookie's sessio
 mode answers 409 `local mode has no sessions` on all three. A session belongs to one credential.
 Responses that carry the request token or a cookie are `Cache-Control: no-store`, and no CORS
 headers are sent: the API is same-origin for browsers.
+
+- **The `__Host-` cookie name.** Browsers accept a cookie whose name starts with `__Host-` only
+  when it is set with `Secure`, `Path=/` and no `Domain`, by the host itself. Without the prefix,
+  a page on a sibling subdomain (`evil.example.com` next to `board.example.com`) could set a
+  `stigmer_session` cookie for the parent domain and plant a session of its choosing in the
+  browser (session fixation). The server reads only `__Host-stigmer_session` and ignores the
+  unprefixed name.
 
 - **The `stgs1` prefix.** A session secret has the shape of a token and an invite (16 hex id, 43
   base64url secret, [0009](0009-token-and-invite-format.md)) behind its own prefix `stgs1_`, with

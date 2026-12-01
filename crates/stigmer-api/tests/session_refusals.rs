@@ -193,3 +193,28 @@ async fn the_session_secret_never_appears_in_errors_or_the_security_log() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_cookie_without_the_host_prefix_is_not_a_session() {
+    let net = network().await;
+    let token = member_token(&net.store, &BoardId::main(), "alice", Role::Member).await;
+    let browser = sign_in(&net, &token).await;
+    // The same valid value under the unprefixed name, as a sibling subdomain could plant it.
+    let mut req = request(Method::GET, "/v1/boards/main/events", None, None);
+    req.headers_mut().insert(
+        "cookie",
+        format!("stigmer_session={}", browser.cookie)
+            .parse()
+            .unwrap(),
+    );
+    let reply = send(&net.app, req).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply.body, UNAUTHORIZED_BODY);
+    // Under its real name it works.
+    let reply = send(
+        &net.app,
+        cookie_get("/v1/boards/main/events", &browser.cookie),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+}

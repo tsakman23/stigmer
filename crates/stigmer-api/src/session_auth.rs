@@ -25,8 +25,10 @@ use crate::authz::Authenticated;
 use crate::config::ApiConfig;
 use crate::error::ApiError;
 
-/// The cookie that carries a session: `stgs1_<id>_<secret>`.
-pub(crate) const SESSION_COOKIE: &str = "stigmer_session";
+/// The cookie that carries a session: `stgs1_<id>_<secret>`. The `__Host-` prefix makes browsers
+/// accept it only when set by this host with `Secure`, `Path=/` and no `Domain`, so a sibling
+/// subdomain cannot plant a cookie of the same name. The unprefixed `stigmer_session` is ignored.
+pub(crate) const SESSION_COOKIE: &str = "__Host-stigmer_session";
 /// The header a cookie-authenticated write carries its request token in.
 pub(crate) const CSRF_HEADER: &str = "x-stigmer-csrf";
 /// Hashed in front of the session secret to derive the request token; versioned like the prefix.

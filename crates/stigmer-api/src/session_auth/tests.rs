@@ -42,19 +42,24 @@ fn the_session_cookie_is_found_among_others_and_across_header_lines() {
     assert_eq!(found(&[]), None);
     assert_eq!(found(&[("cookie", "theme=dark")]), None);
     assert_eq!(
-        found(&[("cookie", "theme=dark; stigmer_session=abc ; x=1")]),
+        found(&[("cookie", "theme=dark; __Host-stigmer_session=abc ; x=1")]),
         Some("abc".to_owned())
     );
     assert_eq!(
-        found(&[("cookie", "theme=dark"), ("cookie", "stigmer_session=abc")]),
+        found(&[
+            ("cookie", "theme=dark"),
+            ("cookie", "__Host-stigmer_session=abc")
+        ]),
         Some("abc".to_owned())
     );
     assert_eq!(
-        found(&[("cookie", "stigmer_session=")]),
+        found(&[("cookie", "__Host-stigmer_session=")]),
         Some(String::new())
     );
     // A cookie whose name only starts with ours is someone else's.
-    assert_eq!(found(&[("cookie", "stigmer_session2=abc")]), None);
+    assert_eq!(found(&[("cookie", "__Host-stigmer_session2=abc")]), None);
+    // The unprefixed name, which any sibling subdomain could set, is not ours.
+    assert_eq!(found(&[("cookie", "stigmer_session=abc")]), None);
 }
 
 #[test]

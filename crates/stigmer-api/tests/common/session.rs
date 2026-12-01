@@ -58,8 +58,8 @@ pub async fn sign_in(net: &Net, token: &str) -> Browser {
     let set_cookie = cookies[0].to_owned();
     let pair = set_cookie.split(';').next().unwrap();
     let cookie = pair
-        .strip_prefix("stigmer_session=")
-        .expect("the cookie is named stigmer_session")
+        .strip_prefix("__Host-stigmer_session=")
+        .expect("the cookie is named __Host-stigmer_session")
         .to_owned();
     let body = reply.json();
     let csrf = body["csrf"].as_str().expect("a csrf field").to_owned();
@@ -79,7 +79,7 @@ pub fn attributes(set_cookie: &str) -> &str {
 pub fn with_cookie(mut req: Request<Body>, cookie: &str) -> Request<Body> {
     req.headers_mut().insert(
         "cookie",
-        format!("theme=dark; stigmer_session={cookie}")
+        format!("theme=dark; __Host-stigmer_session={cookie}")
             .parse()
             .unwrap(),
     );

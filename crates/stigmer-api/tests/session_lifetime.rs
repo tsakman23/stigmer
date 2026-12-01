@@ -250,7 +250,7 @@ async fn sign_out_ends_the_session_on_the_server_and_clears_the_cookie() {
     assert_eq!(reply.status, StatusCode::NO_CONTENT);
     assert_eq!(
         reply.headers.get(SET_COOKIE).unwrap(),
-        &format!("stigmer_session=; {COOKIE_ATTRS}; Max-Age=0")
+        &format!("__Host-stigmer_session=; {COOKIE_ATTRS}; Max-Age=0")
     );
     // The old cookie, replayed, is refused everywhere.
     assert_plain_401(

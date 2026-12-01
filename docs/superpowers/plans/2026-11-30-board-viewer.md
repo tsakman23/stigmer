@@ -102,7 +102,7 @@
 **Interfaces:**
 - Consumes: S4a.
 - Produces (HTTP, network mode only; local mode answers 409 `conflict` "local mode has no sessions"):
-  - `POST /v1/session` body `{"token":"<bearer token>"}`, open route behind the host guard and the existing failed-auth limiter (same 401 for any bad token). On success it creates a session and answers 200 `{"principal","kind","role","scope":{"board":"..."} | {"instance":true},"csrf","expires_at_ms"}` and sets cookie `stigmer_session=stgs1_<id>_<secret>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=<seconds to expiry>`.
+  - `POST /v1/session` body `{"token":"<bearer token>"}`, open route behind the host guard and the existing failed-auth limiter (same 401 for any bad token). On success it creates a session and answers 200 `{"principal","kind","role","scope":{"board":"..."} | {"instance":true},"csrf","expires_at_ms"}` and sets cookie `__Host-stigmer_session=stgs1_<id>_<secret>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=<seconds to expiry>`.
   - `GET /v1/session` (cookie) answers the same body with a fresh `csrf`, or 401.
   - `DELETE /v1/session` (cookie plus CSRF) revokes the session, clears the cookie, answers 204.
 - Authentication middleware accepts `Authorization: Bearer` or the session cookie, not both (both present: 401, and a log row as a failed authentication). A cookie session is valid only if the session is unrevoked and unexpired (idle `session_idle`, default 8 h since `last_seen_ms`; absolute `session_max`, default 7 days from creation) AND its credential is still valid (not revoked, not expired, board still active, member still present), checked on every request, so revoking the token ends every session made from it. `last_seen_ms` is touched when older than 60 s.
