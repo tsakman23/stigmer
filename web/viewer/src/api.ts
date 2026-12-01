@@ -118,7 +118,8 @@ export class NotFound extends ApiError {
   }
 }
 export class RateLimited extends ApiError {
-  constructor() {
+  /** `retryAfterS`: the server's Retry-After in seconds, when it sent one. */
+  constructor(readonly retryAfterS: number | null = null) {
     super("rate_limited", 429);
   }
 }
@@ -254,6 +255,12 @@ const isEventsBody = (v: unknown): v is EventsResponse =>
   v.events.every(isEvent) &&
   (v.cursor === null || typeof v.cursor === "string") &&
   typeof v.timed_out === "boolean";
+
+/** The Retry-After header in whole seconds, if it is one. */
+function retryAfter(response: Response): number | null {
+  const raw = response.headers.get("retry-after");
+  return raw !== null && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : null;
+}
 
 /** The error code of an error body, if it has one. */
 async function errorCode(response: Response): Promise<string | null> {
@@ -407,6 +414,7 @@ export class Api {
       this.onSessionEnded?.();
     }
     if (response.status === 400 && (await errorCode(response)) === "invalid_cursor") throw new InvalidCursor();
+    if (response.status === 429) throw new RateLimited(retryAfter(response));
     if (!response.ok) throw errorFor(response.status);
     if (check === null) return undefined as T;
     let parsed: unknown;

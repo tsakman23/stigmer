@@ -29,9 +29,12 @@ var NotFound = class extends ApiError {
   }
 };
 var RateLimited = class extends ApiError {
-  constructor() {
+  /** `retryAfterS`: the server's Retry-After in seconds, when it sent one. */
+  constructor(retryAfterS = null) {
     super("rate_limited", 429);
+    this.retryAfterS = retryAfterS;
   }
+  retryAfterS;
 };
 var Conflict = class extends ApiError {
   constructor() {
@@ -96,6 +99,10 @@ function isEvent(v) {
   return isObject(v) && typeof v.seq === "number" && typeof v.cursor === "string" && typeof v.kind === "string" && typeof v.actor === "string" && typeof v.message_id === "string" && typeof v.thread_id === "string" && typeof v.channel === "string" && typeof v.at_ms === "number";
 }
 var isEventsBody = (v) => isObject(v) && Array.isArray(v.events) && v.events.every(isEvent) && (v.cursor === null || typeof v.cursor === "string") && typeof v.timed_out === "boolean";
+function retryAfter(response) {
+  const raw = response.headers.get("retry-after");
+  return raw !== null && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : null;
+}
 async function errorCode(response) {
   try {
     const body = await response.json();
@@ -207,6 +214,7 @@ var Api = class {
       this.onSessionEnded?.();
     }
     if (response.status === 400 && await errorCode(response) === "invalid_cursor") throw new InvalidCursor();
+    if (response.status === 429) throw new RateLimited(retryAfter(response));
     if (!response.ok) throw errorFor(response.status);
     if (check === null) return void 0;
     let parsed;
@@ -294,6 +302,10 @@ var MESSAGES = {
   live: "live",
   reconnecting: "reconnecting",
   limited: "paused: too many open waits",
+  stopped: "Live updates stopped",
+  stoppedForbidden: "You no longer have permission to read this board.",
+  stoppedNotFound: "This board was not found, or you cannot see it.",
+  stoppedOther: "Live updates stopped. Try again.",
   limitedHint: "The server is holding as many live connections as it allows. The board still works: Refresh shows new messages, and Retry tries live updates again."
 };
 
@@ -986,6 +998,7 @@ var BoardState = class {
 };
 
 // src/live.ts
+var PROBE_SECONDS = 1;
 var Live = class {
   constructor(api, board, handlers, env = {}) {
     this.api = api;
@@ -1011,6 +1024,7 @@ var Live = class {
   /** Hidden: nothing is in flight until the page is shown again. */
   #paused = false;
   #status = null;
+  #reason = void 0;
   #delayMs;
   #request = null;
   #pinRequest = null;
@@ -1059,11 +1073,21 @@ var Live = class {
     this.#unsubscribe?.();
     this.#unsubscribe = null;
   }
-  /** Connects again now, from the last cursor: after "limited", or to skip a backoff delay. */
+  /**
+   * Connects again now, from the last cursor: after "limited", or to skip a backoff delay. After
+   * "stopped" it starts over with a new pin.
+   */
   retry() {
     if (!this.#running) return;
     this.#delayMs = this.#backoff.minMs;
-    this.#connect();
+    if (this.#status === "stopped") void this.#restart();
+    else this.#connect();
+  }
+  async #restart() {
+    this.#halt();
+    const run = this.#run;
+    await this.#pin(run);
+    if (run === this.#run && this.#running) this.#connect();
   }
   /** Abandons what is in flight: the request is aborted and a pending retry cancelled. */
   #halt() {
@@ -1086,14 +1110,36 @@ var Live = class {
     if (this.#visibility?.hidden() === true) {
       this.#halt();
       this.#paused = true;
-    } else if (this.#paused && this.#status !== "limited") {
+    } else if (this.#paused && this.#status !== "limited" && this.#status !== "stopped") {
       this.#connect();
     }
   }
-  #setStatus(status) {
-    if (this.#status === status) return;
+  #setStatus(status, reason) {
+    if (this.#status === status && this.#reason === reason) return;
     this.#status = status;
-    this.handlers.onStatus(status);
+    this.#reason = reason;
+    this.#call(() => this.handlers.onStatus(status, reason));
+  }
+  /**
+   * Calls a handler. One that throws stops the feed, reported as "stopped" for an unknown reason;
+   * what it threw (which could hold event data) goes nowhere.
+   */
+  #call(fn) {
+    try {
+      fn();
+      return true;
+    } catch {
+      this.#halt();
+      if (this.#status !== "stopped") {
+        this.#status = "stopped";
+        this.#reason = "error";
+        try {
+          this.handlers.onStatus("stopped", "error");
+        } catch {
+        }
+      }
+      return false;
+    }
   }
   /** One read that does not wait, then waits, until `run` is abandoned or a request fails. */
   async #loop(run) {
@@ -1111,24 +1157,28 @@ var Live = class {
           signal: request.signal
         });
       } catch (err) {
-        if (run === this.#run) void this.#failed(err, run);
+        if (run === this.#run) void this.#failed(err, run, timeoutS);
         return;
       }
       if (run !== this.#run) return;
       if (answer.cursor !== null) this.#start = { kind: "after", cursor: answer.cursor };
       else if (start.kind === "now") this.#start = { kind: "beginning" };
       this.#delayMs = this.#backoff.minMs;
-      this.#setStatus("live");
+      if (timeoutS > 0 || this.#status !== "limited") this.#setStatus("live");
       if (run !== this.#run) return;
-      if (answer.events.length > 0) this.handlers.onEvents(answer.events);
+      const events = answer.events;
+      if (events.length > 0 && !this.#call(() => this.handlers.onEvents(events))) return;
       if (run !== this.#run) return;
-      timeoutS = this.#chunkSeconds;
+      timeoutS = this.#status === "limited" ? PROBE_SECONDS : this.#chunkSeconds;
     }
   }
-  async #failed(err, run) {
+  async #failed(err, run, timeoutS) {
     this.#request = null;
-    if (err instanceof Unauthorized) return;
-    if (err instanceof RateLimited) {
+    if (err instanceof Unauthorized) {
+      this.#setStatus("stopped", "signed_out");
+      return;
+    }
+    if (err instanceof RateLimited && timeoutS > 0) {
       this.#setStatus("limited");
       return;
     }
@@ -1140,15 +1190,24 @@ var Live = class {
       if (this.#running && run === this.#run) this.#connect();
       return;
     }
+    if (!retryable(err)) {
+      this.#setStatus("stopped", err instanceof ApiError && err.status === 403 ? "forbidden" : err instanceof ApiError && err.status === 404 ? "not_found" : "error");
+      return;
+    }
     this.#setStatus("reconnecting");
-    const delay = this.#delayMs;
-    this.#delayMs = Math.min(delay * 2, this.#backoff.maxMs);
+    if (run !== this.#run) return;
+    let delay = this.#delayMs;
+    if (err instanceof RateLimited && err.retryAfterS !== null) delay = Math.min(err.retryAfterS * 1e3, this.#backoff.maxMs);
+    else this.#delayMs = Math.min(delay * 2, this.#backoff.maxMs);
     this.#timer = this.#timers.setTimeout(() => {
       this.#timer = null;
       this.#connect();
     }, delay);
   }
 };
+function retryable(err) {
+  return err instanceof Network || err instanceof RateLimited || err instanceof ApiError && err.status >= 500;
+}
 
 // src/text.ts
 var FORMAT = /^\p{Cf}$/u;
@@ -1174,32 +1233,49 @@ function displayText(raw) {
 }
 
 // src/ui/live-status.ts
+function stopNote(reason) {
+  if (reason === "forbidden") return MESSAGES.stoppedForbidden;
+  if (reason === "not_found") return MESSAGES.stoppedNotFound;
+  return MESSAGES.stoppedOther;
+}
 function liveIndicator(onRetry, fallback) {
   const text = h("span", { class: "live-text" });
   const pill = h("span", { class: "live-pill", "data-state": "none" }, h("span", { class: "live-dot", "aria-hidden": "true" }), text);
-  const region = h("span", { class: "live-status", role: "status" }, pill);
+  const note2 = h("span", { class: "live-note" });
+  const region = h("span", { class: "live-status", role: "status" }, pill, note2);
   const retry = button("Retry", onRetry, "plain");
   setAttr(retry, "class", "button plain live-retry");
   setAttr(retry, "aria-describedby", "live-hint");
   const hint = h("span", { id: "live-hint", class: "visually-hidden" }, MESSAGES.limitedHint);
   const root2 = h("span", { class: "live" }, region);
+  const setText = (el, words) => {
+    if (el.textContent !== words) el.textContent = words;
+  };
+  const withRetry = (on) => {
+    if (on) {
+      if (!root2.contains(retry)) root2.append(retry, hint);
+      return;
+    }
+    if (!root2.contains(retry)) return;
+    const focused = document.activeElement === retry;
+    root2.replaceChildren(region);
+    if (focused) fallback.focus();
+  };
   return {
     root: root2,
-    set(status) {
-      setAttr(pill, "data-state", status);
-      const words = MESSAGES[status];
-      if (text.textContent !== words) text.textContent = words;
-      if (status === "limited") {
-        setAttr(pill, "title", MESSAGES.limitedHint);
-        if (!root2.contains(retry)) root2.append(retry, hint);
-      } else {
-        setAttr(pill, "title", "");
-        if (root2.contains(retry)) {
-          const focused = document.activeElement === retry;
-          root2.replaceChildren(region);
-          if (focused) fallback.focus();
-        }
+    set(status, reason) {
+      if (status === "stopped" && reason === "signed_out") {
+        setAttr(pill, "data-state", "none");
+        setText(text, "");
+        setText(note2, "");
+        withRetry(false);
+        return;
       }
+      setAttr(pill, "data-state", status);
+      setText(text, MESSAGES[status]);
+      setText(note2, status === "stopped" ? stopNote(reason) : "");
+      setAttr(pill, "title", status === "limited" ? MESSAGES.limitedHint : "");
+      withRetry(status === "limited" || status === "stopped");
     }
   };
 }
@@ -1618,7 +1694,7 @@ function boardBody(store, state, env, title) {
     board,
     {
       onEvents: (events) => boardState.applyEvents(events),
-      onStatus: (status) => indicator.set(status),
+      onStatus: (status, reason) => indicator.set(status, reason),
       onResync: () => void boardState.refresh()
     },
     env

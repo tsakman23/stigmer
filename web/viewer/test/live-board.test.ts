@@ -320,10 +320,70 @@ describe("live updates in the board", () => {
     const retry = h.root.button("Retry");
     retry.focus();
     await h.click("Retry");
+    // The first wait is short; once the server answers it, a slot was granted.
+    h.feed.expire();
+    await h.settle();
     expect(pill(h)).toBe("live");
     expect(() => h.root.button("Retry")).toThrow();
     expect(h.doc.activeElement?.getAttribute("id")).toBe("screen-title");
     expect(h.feed.open).toHaveLength(1);
+  });
+
+  it("stay paused, with no flip to live and no new announcement, when Retry finds the server still full", async () => {
+    const h = await open();
+    const full = { status: 429, body: { error: { code: "rate_limited", message: "too many requests; retry later" } } };
+    h.feed.fail(full);
+    await h.settle();
+    const pillEl = h.root.descendants().find((e) => e.getAttribute("class") === "live-pill")!;
+    const states = vi.spyOn(pillEl, "setAttribute");
+    const retry = h.root.button("Retry");
+    retry.focus();
+    h.feed.faults.push({ status: 200, body: { events: [], cursor: "ev_1", timed_out: false } }, full);
+    await h.click("Retry");
+    expect(pill(h)).toBe(MESSAGES.limited);
+    expect(states.mock.calls).toEqual([]);
+    expect(h.root.button("Retry")).toBe(retry);
+    expect(h.doc.activeElement).toBe(retry);
+  });
+
+  it("stop on an answer that cannot be retried, say why, and start again on Retry", async () => {
+    const cases = [
+      [403, MESSAGES.stoppedForbidden],
+      [404, MESSAGES.stoppedNotFound],
+      [400, MESSAGES.stoppedOther],
+    ] as const;
+    for (const [status, note] of cases) {
+      const h = await open();
+      h.feed.fail({ status, body: { error: { code: status === 400 ? "invalid_input" : "x", message: "x" } } });
+      await h.settle();
+      expect(pill(h), String(status)).toBe(MESSAGES.stopped + note);
+      const before = h.calls.length;
+      h.timers.advance(60 * 60_000);
+      await h.settle();
+      expect(h.calls.length, String(status)).toBe(before);
+      await h.click("Retry");
+      expect(urls(h, before)[0], String(status)).toBe("GET /v1/boards/main/events?from_now=true&timeout_s=0");
+      expect(pill(h), String(status)).toBe("live");
+      expect(() => h.root.button("Retry")).toThrow();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("show no pill and stop when a 401 comes with no session to end (local mode)", async () => {
+    const h = harness(
+      { "GET /v1/whoami": ok(WHOAMI_LOCAL), [channelListUrl]: ok({ channels: CHANNELS }), [threadsUrl("research/tls")]: ok({ threads: [] }) },
+      { [LOCAL_NAME_KEY]: "bob" },
+    );
+    await h.load();
+    expect(pill(h)).toBe("live");
+    h.feed.fail({ status: 401, body: { error: { code: "unauthorized", message: "x" } } });
+    await h.settle();
+    expect(pill(h)).toBe("");
+    expect(h.root.descendants().find((e) => e.getAttribute("class") === "live-pill")?.getAttribute("data-state")).toBe("none");
+    expect(() => h.root.button("Retry")).toThrow();
+    h.timers.advance(60_000);
+    await h.settle();
+    expect(h.feed.open).toEqual([]);
   });
 
   it("resync on a refused cursor: pin again, then reload the lists, then resume from the new pin", async () => {

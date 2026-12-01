@@ -189,7 +189,11 @@ describe("Api.events", () => {
     const notJson = server(() => new Response("no", { status: 400 }));
     await expect(new Api("", notJson.fetchFn).events("main", { timeoutS: 0 })).rejects.toBeInstanceOf(BadRequest);
     const refused = server(() => json(429, { error: { code: "rate_limited", message: "x" } }));
-    await expect(new Api("", refused.fetchFn).events("main", { timeoutS: 25 })).rejects.toBeInstanceOf(RateLimited);
+    await expect(new Api("", refused.fetchFn).events("main", { timeoutS: 25 })).rejects.toMatchObject({ kind: "rate_limited", retryAfterS: null });
+    const later = server(() => new Response("{}", { status: 429, headers: { "retry-after": "7" } }));
+    const err = await new Api("", later.fetchFn).events("main", { timeoutS: 0 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RateLimited);
+    expect((err as RateLimited).retryAfterS).toBe(7);
   });
 
   it("refuses an answer that is not an events body", async () => {

@@ -364,6 +364,25 @@ input:focus-visible {
   background: var(--ink);
 }
 
+.live-pill[data-state="stopped"] {
+  color: var(--ink);
+}
+
+.live-pill[data-state="stopped"] .live-dot {
+  border-radius: 1px;
+  border: 2px solid var(--error);
+}
+
+.live-note {
+  margin-left: 0.5rem;
+  color: var(--slate);
+  font-size: 0.8125rem;
+}
+
+.live-note:empty {
+  display: none;
+}
+
 /* Read by screen readers, not shown. */
 .visually-hidden {
   position: absolute;

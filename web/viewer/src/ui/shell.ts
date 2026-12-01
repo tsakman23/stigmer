@@ -47,7 +47,7 @@ function boardBody(store: SessionStore, state: SignInState, env: Env, title: HTM
     board,
     {
       onEvents: (events) => boardState.applyEvents(events),
-      onStatus: (status) => indicator.set(status),
+      onStatus: (status, reason) => indicator.set(status, reason),
       onResync: () => void boardState.refresh(),
     },
     env,

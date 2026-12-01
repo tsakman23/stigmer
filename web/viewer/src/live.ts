@@ -10,27 +10,38 @@
 // When `from_now` returns no cursor the board was empty, and the next request starts from the
 // beginning, as the SDK does.
 //
-// Failures: no answer or a 5xx shows "reconnecting" and tries again after 1 s, doubling to 30 s
-// (reset by a success), resuming from the cursor it has. A 429 on a wait means the server's cap
-// on open waits is reached: the status is "limited" and nothing retries until retry() is called.
-// An invalid cursor asks the app to reload what it shows (onResync) and starts again from now.
-// A 401 is handled once for the whole page by Api (the session ended): the feed just stops.
+// Failures: no answer, a 5xx, or a 429 on a read that does not wait (another limiter, not the
+// wait cap) shows "reconnecting" and tries again after 1 s, doubling to 30 s (or after the
+// server's Retry-After, at most 30 s), resuming from the cursor it has. A 429 on a wait means the
+// server's cap on open waits is reached: the status is "limited", nothing retries until retry(),
+// and it stays "limited" until a wait is accepted. An invalid cursor pins a new position, then
+// asks the app to reload what it shows (onResync). A 401 (the session ended; Api tells the page
+// once) and any answer that retrying cannot fix (400, 403, 404, a body not understood) stop the
+// feed: "stopped", with the reason, until retry() starts over with a new pin. A handler that
+// throws stops it too, reported without what it threw.
 //
 // Only a visible page holds a wait: when it is hidden the request is aborted (the server's slot
 // is freed) with no change of status, and when it is shown again the feed catches up and waits
 // again. After stop() no request is pending and no handler is called again.
 
-import { InvalidCursor, RateLimited, Unauthorized, type Api, type ViewerEvent } from "./api";
+import { ApiError, InvalidCursor, Network, RateLimited, Unauthorized, type Api, type ViewerEvent } from "./api";
 import { LIVE_TUNING, realTimers, type Env, type LiveTuning, type Timers, type Visibility } from "./env";
 
 export type { Timers, Visibility } from "./env";
 
-export type LiveStatus = "live" | "reconnecting" | "limited";
+export type LiveStatus = "live" | "reconnecting" | "limited" | "stopped";
+
+/** Why the feed stopped: no permission, no board, the session ended, or anything else. */
+export type StopReason = "forbidden" | "not_found" | "signed_out" | "error";
+
+/** Seconds of the first wait after "limited": short, so an accepted wait is known soon. */
+const PROBE_SECONDS = 1;
 
 export type LiveHandlers = {
   /** New events, in log order. They carry no message text. */
   onEvents(events: ViewerEvent[]): void;
-  onStatus(status: LiveStatus): void;
+  /** `reason` is given with "stopped". */
+  onStatus(status: LiveStatus, reason?: StopReason): void;
   /** The cursor was refused: reload the lists and the open thread. */
   onResync(): void;
 };
@@ -52,6 +63,7 @@ export class Live {
   /** Hidden: nothing is in flight until the page is shown again. */
   #paused = false;
   #status: LiveStatus | null = null;
+  #reason: StopReason | undefined = undefined;
   #delayMs: number;
   #request: AbortController | null = null;
   #pinRequest: AbortController | null = null;
@@ -121,11 +133,22 @@ export class Live {
     this.#unsubscribe = null;
   }
 
-  /** Connects again now, from the last cursor: after "limited", or to skip a backoff delay. */
+  /**
+   * Connects again now, from the last cursor: after "limited", or to skip a backoff delay. After
+   * "stopped" it starts over with a new pin.
+   */
   retry(): void {
     if (!this.#running) return;
     this.#delayMs = this.#backoff.minMs;
-    this.#connect();
+    if (this.#status === "stopped") void this.#restart();
+    else this.#connect();
+  }
+
+  async #restart(): Promise<void> {
+    this.#halt();
+    const run = this.#run;
+    await this.#pin(run);
+    if (run === this.#run && this.#running) this.#connect();
   }
 
   /** Abandons what is in flight: the request is aborted and a pending retry cancelled. */
@@ -152,15 +175,39 @@ export class Live {
       // Free the server's wait slot; the status stays as it is.
       this.#halt();
       this.#paused = true;
-    } else if (this.#paused && this.#status !== "limited") {
+    } else if (this.#paused && this.#status !== "limited" && this.#status !== "stopped") {
       this.#connect();
     }
   }
 
-  #setStatus(status: LiveStatus): void {
-    if (this.#status === status) return;
+  #setStatus(status: LiveStatus, reason?: StopReason): void {
+    if (this.#status === status && this.#reason === reason) return;
     this.#status = status;
-    this.handlers.onStatus(status);
+    this.#reason = reason;
+    this.#call(() => this.handlers.onStatus(status, reason));
+  }
+
+  /**
+   * Calls a handler. One that throws stops the feed, reported as "stopped" for an unknown reason;
+   * what it threw (which could hold event data) goes nowhere.
+   */
+  #call(fn: () => void): boolean {
+    try {
+      fn();
+      return true;
+    } catch {
+      this.#halt();
+      if (this.#status !== "stopped") {
+        this.#status = "stopped";
+        this.#reason = "error";
+        try {
+          this.handlers.onStatus("stopped", "error");
+        } catch {
+          // Nothing more can be told.
+        }
+      }
+      return false;
+    }
   }
 
   /** One read that does not wait, then waits, until `run` is abandoned or a request fails. */
@@ -179,26 +226,32 @@ export class Live {
           signal: request.signal,
         });
       } catch (err) {
-        if (run === this.#run) void this.#failed(err, run);
+        if (run === this.#run) void this.#failed(err, run, timeoutS);
         return;
       }
       if (run !== this.#run) return;
       if (answer.cursor !== null) this.#start = { kind: "after", cursor: answer.cursor };
       else if (start.kind === "now") this.#start = { kind: "beginning" };
       this.#delayMs = this.#backoff.minMs;
-      this.#setStatus("live");
+      // Out of "limited" only once a wait is accepted: a read that does not wait proves nothing.
+      if (timeoutS > 0 || this.#status !== "limited") this.#setStatus("live");
       if (run !== this.#run) return;
-      if (answer.events.length > 0) this.handlers.onEvents(answer.events);
+      const events = answer.events;
+      if (events.length > 0 && !this.#call(() => this.handlers.onEvents(events))) return;
       if (run !== this.#run) return;
-      timeoutS = this.#chunkSeconds;
+      timeoutS = this.#status === "limited" ? PROBE_SECONDS : this.#chunkSeconds;
     }
   }
 
-  async #failed(err: unknown, run: number): Promise<void> {
+  async #failed(err: unknown, run: number, timeoutS: number): Promise<void> {
     this.#request = null;
-    // The session ended: Api has told the whole page once; there is nothing to retry.
-    if (err instanceof Unauthorized) return;
-    if (err instanceof RateLimited) {
+    // The session ended (Api tells the page once when it held one); nothing to retry.
+    if (err instanceof Unauthorized) {
+      this.#setStatus("stopped", "signed_out");
+      return;
+    }
+    // Only a request that may wait takes a slot, so only its 429 is the cap on open waits.
+    if (err instanceof RateLimited && timeoutS > 0) {
       this.#setStatus("limited");
       return;
     }
@@ -211,12 +264,23 @@ export class Live {
       if (this.#running && run === this.#run) this.#connect();
       return;
     }
+    if (!retryable(err)) {
+      this.#setStatus("stopped", err instanceof ApiError && err.status === 403 ? "forbidden" : err instanceof ApiError && err.status === 404 ? "not_found" : "error");
+      return;
+    }
     this.#setStatus("reconnecting");
-    const delay = this.#delayMs;
-    this.#delayMs = Math.min(delay * 2, this.#backoff.maxMs);
+    if (run !== this.#run) return;
+    let delay = this.#delayMs;
+    if (err instanceof RateLimited && err.retryAfterS !== null) delay = Math.min(err.retryAfterS * 1_000, this.#backoff.maxMs);
+    else this.#delayMs = Math.min(delay * 2, this.#backoff.maxMs);
     this.#timer = this.#timers.setTimeout(() => {
       this.#timer = null;
       this.#connect();
     }, delay);
   }
+}
+
+/** No answer, a 5xx, or a 429 that is not the wait cap: worth trying again. */
+function retryable(err: unknown): boolean {
+  return err instanceof Network || err instanceof RateLimited || (err instanceof ApiError && err.status >= 500);
 }

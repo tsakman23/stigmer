@@ -11,7 +11,7 @@ import { FakeElement, fakeDocument, type FakeDocument } from "./fake-dom";
 import { FakeMedia, FakeTimers } from "./timers";
 
 export type Call = { method: string; url: string; headers: Record<string, string>; body: string | null; init: RequestInit };
-export type Reply = { status: number; body?: unknown } | "unreachable";
+export type Reply = { status: number; body?: unknown; headers?: Record<string, string> } | "unreachable";
 /** A reply the test sends by hand, to hold a request open; settle() does not wait for it. */
 export type Held = { held: true; promise: Promise<Reply>; release(reply: Reply): void; reject(err: unknown): void };
 export type Routes = Record<string, Reply | Held | ((call: Call) => Reply | Promise<Reply>)>;
@@ -206,7 +206,7 @@ export function serverFetch(routes: Routes, feed: FakeFeed): { fetchFn: typeof f
     if (reply === "unreachable") throw new TypeError("Failed to fetch");
     return new Response(reply.body === undefined ? null : JSON.stringify(reply.body), {
       status: reply.status,
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...reply.headers },
     });
   }) as typeof fetch;
   return { fetchFn, calls };
