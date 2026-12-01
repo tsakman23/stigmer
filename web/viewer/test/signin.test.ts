@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { SESSION_ENDED } from "../src/session";
+import { MESSAGES } from "../src/messages";
 import { CSRF, SESSION_ALICE, TOKEN, WHOAMI_ALICE, harness, leaks, settle } from "./harness";
+import { isSecret } from "./fixtures";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -36,7 +37,7 @@ describe("network sign-in", () => {
     const h = await signedIn();
     const post = h.calls.find((c) => c.method === "POST");
     expect(post?.url).toBe("/v1/session");
-    expect(post?.body).toBe(JSON.stringify({ token: TOKEN }));
+    expect(isSecret(post?.body, JSON.stringify({ token: TOKEN }))).toBe(true);
     expect(post?.init.credentials).toBe("same-origin");
     expect(post?.headers["x-stigmer-csrf"]).toBeUndefined();
     const text = h.text();
@@ -45,7 +46,7 @@ describe("network sign-in", () => {
     expect(text).toContain("you: alice human");
     expect(text).toContain("Sign out");
     expect(text).toContain("The board appears here in the next step.");
-    expect(h.store.phase).toMatchObject({ kind: "signed-in", state: { mode: "network", csrf: CSRF } });
+    expect(h.store.phase).toMatchObject({ kind: "signed-in", state: { mode: "network" } });
     expect(leaks(h, TOKEN)).toEqual([]);
   });
 
@@ -75,7 +76,7 @@ describe("network sign-in", () => {
     h.type("token", TOKEN);
     await h.click("Sign in");
     expect(h.root.alerts()).toEqual(["That token is not valid, has expired or was revoked."]);
-    expect(h.root.byId("token").value).toBe("");
+    expect(h.root.byId("token").value === "").toBe(true);
     expect(h.store.phase.kind).toBe("signed-out");
     expect(leaks(h, TOKEN)).toEqual([]);
   });
@@ -86,7 +87,7 @@ describe("network sign-in", () => {
     h.type("token", TOKEN);
     await h.click("Sign in");
     expect(h.root.alerts()).toEqual(["Too many attempts. Wait a minute and try again."]);
-    expect(h.root.byId("token").value).toBe("");
+    expect(h.root.byId("token").value === "").toBe(true);
     expect(leaks(h, TOKEN)).toEqual([]);
   });
 
@@ -96,7 +97,7 @@ describe("network sign-in", () => {
     h.type("token", TOKEN);
     await h.click("Sign in");
     expect(h.root.alerts()).toEqual(["Could not reach the server."]);
-    expect(h.root.byId("token").value).toBe("");
+    expect(h.root.byId("token").value === "").toBe(true);
     expect(leaks(h, TOKEN)).toEqual([]);
   });
 
@@ -122,12 +123,12 @@ describe("network sign-in", () => {
     const hostile = '<img src=x onerror=1>';
     const h = harness({
       ...SIGNED_OUT,
-      "POST /v1/session": { status: 200, body: { ...SESSION_ALICE, principal: hostile, kind: hostile, scope: { board: hostile } } },
+      "POST /v1/session": { status: 200, body: { ...SESSION_ALICE, principal: hostile, scope: { board: hostile } } },
     });
     await h.load();
     h.type("token", TOKEN);
     await h.click("Sign in");
-    expect(h.text()).toContain(`you: ${hostile} ${hostile}`);
+    expect(h.text()).toContain(`you: ${hostile} human`);
     expect(h.text()).toContain(`board ${hostile}`);
     expect(h.doc.created.map((e) => e.tagName)).not.toContain("img");
   });
@@ -140,7 +141,7 @@ describe("after sign-in", () => {
     await h.click("Sign out");
     const del = h.calls.find((c) => c.method === "DELETE");
     expect(del?.url).toBe("/v1/session");
-    expect(del?.headers["x-stigmer-csrf"]).toBe(CSRF);
+    expect(isSecret(del?.headers["x-stigmer-csrf"], CSRF)).toBe(true);
     expect(del?.init.credentials).toBe("same-origin");
     expect(h.store.phase).toEqual({ kind: "signed-out", notice: null });
     expect(h.root.byId("token")).toBeDefined();
@@ -153,7 +154,7 @@ describe("after sign-in", () => {
     h.doc.dispatch("visibilitychange");
     await settle();
     expect(h.calls.at(-1)?.url).toBe("/v1/session");
-    expect(h.store.phase).toEqual({ kind: "signed-out", notice: SESSION_ENDED });
+    expect(h.store.phase).toEqual({ kind: "signed-out", notice: MESSAGES.sessionEnded });
     expect(h.root.alerts()).toEqual(["Your session ended. Sign in again."]);
     expect(h.root.byId("token")).toBeDefined();
   });
@@ -189,7 +190,7 @@ describe("after sign-in", () => {
     await settle();
     h.routes["DELETE /v1/session"] = { status: 204 };
     await h.click("Sign out");
-    expect(h.calls.find((c) => c.method === "DELETE")?.headers["x-stigmer-csrf"]).toBe("csrf-second");
+    expect(isSecret(h.calls.find((c) => c.method === "DELETE")?.headers["x-stigmer-csrf"], "csrf-second")).toBe(true);
   });
 });
 

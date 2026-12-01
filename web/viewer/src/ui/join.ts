@@ -3,29 +3,16 @@
 
 import { h } from "../dom";
 import { Network, RateLimited, type JoinResponse } from "../api";
-import { isValidName, MAX_NAME_CHARS } from "../local-name";
+import { isValidName } from "../local-name";
+import { MESSAGES } from "../messages";
 import type { SessionStore } from "../session";
 import { alertLine, busy, button, field, input, onEnter, panel, type Screen } from "./parts";
 
-export const JOIN_TEXT = {
-  refused: "That invite did not work.",
-  limited: "Too many attempts. Wait a minute and try again.",
-  unreachable: "Could not reach the server.",
-  noInvite: "Paste your invite first.",
-  badName: `Choose a name of lowercase letters, digits, dots, underscores or hyphens, up to ${MAX_NAME_CHARS} characters.`,
-  saveNow: "Save this token now. It is shown once.",
-  copied: "Copied",
-  copyFailed: "Copy did not work. Select the token and copy it yourself.",
-  startFailed: "The session did not start. Keep the token and try again, or sign in with it later.",
-} as const;
-
-export const NAME_HINT = `Lowercase letters, digits, dots, underscores and hyphens, up to ${MAX_NAME_CHARS} characters.`;
-
 /** Plain words for a refused join: every bad invite gets the same answer from the server. */
 function joinError(err: unknown): string {
-  if (err instanceof RateLimited) return JOIN_TEXT.limited;
-  if (err instanceof Network) return JOIN_TEXT.unreachable;
-  return JOIN_TEXT.refused;
+  if (err instanceof RateLimited) return MESSAGES.tooManyAttempts;
+  if (err instanceof Network) return MESSAGES.unreachable;
+  return MESSAGES.inviteRefused;
 }
 
 /** A UTC date such as 2027-03-01, or "an unknown date" for a value no date can hold. */
@@ -50,12 +37,12 @@ export function joinScreen(
     const chosen = name.value.trim();
     invite.value = "";
     if (secret === "") {
-      error.textContent = JOIN_TEXT.noInvite;
+      error.textContent = MESSAGES.inviteEmpty;
       invite.focus();
       return;
     }
     if (!isValidName(chosen)) {
-      error.textContent = JOIN_TEXT.badName;
+      error.textContent = MESSAGES.nameInvalid;
       name.focus();
       return;
     }
@@ -75,7 +62,7 @@ export function joinScreen(
     h("p", { class: "lede" }, "Paste the invite you were given, as text, and choose your name on the board."),
     error,
     field("Invite", invite),
-    field("Your name", name, NAME_HINT),
+    field("Your name", name, MESSAGES.nameHint),
     h("div", { class: "actions" }, join),
     h("p", { class: "aside" }, button("Back to sign in", onBack, "link")),
   );
@@ -96,11 +83,11 @@ export function tokenScreen(store: SessionStore, joined: JoinResponse, name: str
     () =>
       void copy(box.value).then(
         () => {
-          status.textContent = JOIN_TEXT.copied;
+          status.textContent = MESSAGES.copied;
         },
         () => {
           status.textContent = "";
-          error.textContent = JOIN_TEXT.copyFailed;
+          error.textContent = MESSAGES.copyFailed;
         },
       ),
     "plain",
@@ -111,14 +98,14 @@ export function tokenScreen(store: SessionStore, joined: JoinResponse, name: str
       await store.signIn(box.value);
       box.value = "";
     } catch {
-      error.textContent = JOIN_TEXT.startFailed;
+      error.textContent = MESSAGES.sessionNotStarted;
     }
   };
   const continueButton = button("Continue", () => void busy([continueButton], proceed));
   const root = panel(
     `Welcome to ${joined.board}`,
     h("p", { class: "lede" }, `You joined board ${joined.board} as ${name} (${joined.kind}, ${joined.role}).`),
-    h("p", { class: "warning" }, JOIN_TEXT.saveNow),
+    h("p", { class: "warning" }, MESSAGES.tokenSaveNow),
     h("p", { class: "hint" }, `Use it to sign in again and with the command line. It expires on ${expiryDate(joined.expires_at_ms)}.`),
     error,
     field("Your token", box),

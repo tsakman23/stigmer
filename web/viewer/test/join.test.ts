@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { INVITE, JOINED, NEW_TOKEN, SESSION_ALICE, harness, leaks } from "./harness";
+import { isSecret } from "./fixtures";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -40,9 +41,9 @@ describe("join", () => {
     const h = await joined();
     const post = h.calls.find((c) => c.method === "POST");
     expect(post?.url).toBe("/v1/join");
-    expect(post?.body).toBe(JSON.stringify({ invite: INVITE, name: "dana" }));
+    expect(isSecret(post?.body, JSON.stringify({ invite: INVITE, name: "dana" }))).toBe(true);
     const box = h.root.byId("new-token");
-    expect(box.value).toBe(NEW_TOKEN);
+    expect(isSecret(box.value, NEW_TOKEN)).toBe(true);
     expect(box.readOnly).toBe(true);
     expect(h.text()).toContain("Save this token now. It is shown once.");
     expect(h.text()).toContain("You joined board main as dana (human, member).");
@@ -54,7 +55,7 @@ describe("join", () => {
   it("copies the token to the clipboard and says so", async () => {
     const h = await joined();
     await h.click("Copy");
-    expect(h.copied).toEqual([NEW_TOKEN]);
+    expect(h.copied.length === 1 && isSecret(h.copied[0], NEW_TOKEN)).toBe(true);
     expect(h.root.descendants().find((e) => e.getAttribute("role") === "status")?.textContent).toBe("Copied");
   });
 
@@ -72,9 +73,9 @@ describe("join", () => {
     const box = h.root.byId("new-token");
     h.routes["POST /v1/session"] = { status: 200, body: { ...SESSION_ALICE, principal: "dana" } };
     await h.click("Continue");
-    expect(h.calls.at(-1)?.body).toBe(JSON.stringify({ token: NEW_TOKEN }));
+    expect(isSecret(h.calls.at(-1)?.body, JSON.stringify({ token: NEW_TOKEN }))).toBe(true);
     expect(h.text()).toContain("you: dana human");
-    expect(box.value).toBe("");
+    expect(box.value === "").toBe(true);
     expect(leaks(h, NEW_TOKEN)).toEqual([]);
   });
 
@@ -82,7 +83,7 @@ describe("join", () => {
     const h = await joined();
     h.routes["POST /v1/session"] = "unreachable";
     await h.click("Continue");
-    expect(h.root.byId("new-token").value).toBe(NEW_TOKEN);
+    expect(isSecret(h.root.byId("new-token").value, NEW_TOKEN)).toBe(true);
     expect(h.root.alerts()).toEqual(["The session did not start. Keep the token and try again, or sign in with it later."]);
   });
 
@@ -93,7 +94,7 @@ describe("join", () => {
       h.type("join-name", "dana");
       await h.click("Join");
       expect(h.root.alerts(), String(reply.status)).toEqual(["That invite did not work."]);
-      expect(h.root.byId("invite").value).toBe("");
+      expect(h.root.byId("invite").value === "").toBe(true);
       expect(h.root.byId("join-name").value).toBe("dana");
       expect(leaks(h, INVITE)).toEqual([]);
       vi.unstubAllGlobals();

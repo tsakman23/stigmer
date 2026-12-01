@@ -5,7 +5,7 @@ import { h } from "../dom";
 import type { Phase, SessionStore } from "../session";
 import { joinScreen, tokenScreen, type Clipboard } from "./join";
 import { nameScreen } from "./name";
-import { panel, type Screen } from "./parts";
+import { alertLine, panel, type Screen } from "./parts";
 import { shellScreen } from "./shell";
 import { signInScreen } from "./signin";
 
@@ -52,7 +52,7 @@ export function mount(root: HTMLElement, store: SessionStore, host: Host): void 
         show(centred({ root: panel("Loading", h("p", { class: "lede" }, "Asking the server who you are…")) }));
         return;
       case "error":
-        show(centred({ root: panel("Something went wrong", h("p", { class: "error", role: "alert" }, phase.message)) }));
+        show(centred({ root: panel("Something went wrong", alertLine(phase.message)) }));
         return;
       case "local-name":
         show(centred(nameScreen(store, phase.current)));

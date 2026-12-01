@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { Api, ApiError, BadRequest, Conflict, Forbidden, Network, NotFound, RateLimited, Unauthorized, errorFor } from "../src/api";
-import { CSRF, INVITE, JOINED, SESSION_ALICE, TOKEN } from "./fixtures";
+import { CSRF, INVITE, JOINED, SESSION_ALICE, TOKEN, holdsSecret, isSecret } from "./fixtures";
 
 type Seen = { url: string; init: RequestInit };
 
@@ -61,8 +61,8 @@ describe("Api", () => {
     const [joinBefore, signIn, joinAfter, signOut] = s.seen;
     expect(headers(joinBefore!)["x-stigmer-csrf"]).toBeUndefined();
     expect(headers(signIn!)["x-stigmer-csrf"]).toBeUndefined();
-    expect(headers(joinAfter!)["x-stigmer-csrf"]).toBe(CSRF);
-    expect(headers(signOut!)["x-stigmer-csrf"]).toBe(CSRF);
+    expect(isSecret(headers(joinAfter!)["x-stigmer-csrf"], CSRF)).toBe(true);
+    expect(isSecret(headers(signOut!)["x-stigmer-csrf"], CSRF)).toBe(true);
     expect(signOut!.init.method).toBe("DELETE");
     // After sign-out the request token is gone.
     await api.join(INVITE, "fay");
@@ -75,7 +75,7 @@ describe("Api", () => {
       const err = await new Api("", s.fetchFn).startSession(TOKEN).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(ApiError);
       const e = err as ApiError;
-      expect(`${e.message} ${e.stack ?? ""} ${JSON.stringify(e)}`).not.toContain(TOKEN);
+      expect(holdsSecret(`${e.message} ${e.stack ?? ""} ${JSON.stringify(e)}`, TOKEN)).toBe(false);
     }
     const s = server(() => json(201, { token: "", board: "main" }));
     await expect(new Api("", s.fetchFn).join(INVITE, "dana")).rejects.toMatchObject({ kind: "bad_response" });

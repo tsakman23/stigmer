@@ -1,4 +1,8 @@
 // src/api.ts
+var KINDS = ["human", "agent", "bridge"];
+var ROLES = ["admin", "member", "bridge"];
+var isKind = (v) => typeof v === "string" && KINDS.includes(v);
+var isRole = (v) => typeof v === "string" && ROLES.includes(v);
 var ApiError = class extends Error {
   constructor(kind, status) {
     super(status === 0 ? kind : `${kind} (HTTP ${status})`);
@@ -62,16 +66,16 @@ function errorFor(status) {
 }
 var isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 function isWhoAmI(v) {
-  return isObject(v) && typeof v.principal === "string" && (v.kind === void 0 || typeof v.kind === "string") && (v.board === null || v.board === void 0 || typeof v.board === "string") && (v.role === null || v.role === void 0 || typeof v.role === "string") && typeof v.instance_admin === "boolean" && (v.mode === void 0 || v.mode === "local" || v.mode === "network");
+  return isObject(v) && typeof v.principal === "string" && typeof v.kind === "string" && (v.board === null || typeof v.board === "string") && (v.role === null || typeof v.role === "string") && typeof v.instance_admin === "boolean" && (v.mode === void 0 || v.mode === "local" || v.mode === "network");
 }
 function isScope(v) {
   return isObject(v) && (typeof v.board === "string" || v.instance === true);
 }
 function isSessionInfo(v) {
-  return isObject(v) && typeof v.principal === "string" && typeof v.kind === "string" && (v.role === null || typeof v.role === "string") && isScope(v.scope) && typeof v.csrf === "string" && v.csrf.length > 0 && typeof v.expires_at_ms === "number";
+  return isObject(v) && typeof v.principal === "string" && isKind(v.kind) && (v.role === null || isRole(v.role)) && isScope(v.scope) && typeof v.csrf === "string" && v.csrf.length > 0 && typeof v.expires_at_ms === "number";
 }
 function isJoinResponse(v) {
-  return isObject(v) && typeof v.token === "string" && v.token.length > 0 && typeof v.board === "string" && typeof v.role === "string" && typeof v.kind === "string" && typeof v.expires_at_ms === "number";
+  return isObject(v) && typeof v.token === "string" && v.token.length > 0 && typeof v.board === "string" && isRole(v.role) && isKind(v.kind) && typeof v.expires_at_ms === "number";
 }
 var Api = class {
   #base;
@@ -174,8 +178,32 @@ function saveLocalName(name, storage = defaultStorage()) {
   }
 }
 
+// src/messages.ts
+var MESSAGES = {
+  unreachable: "Could not reach the server.",
+  tooManyAttempts: "Too many attempts. Wait a minute and try again.",
+  sessionEnded: "Your session ended. Sign in again.",
+  notUnderstood: "The server's answer was not understood.",
+  serverAnswered: (status) => `The server answered ${status}.`,
+  tokenRefused: "That token is not valid, has expired or was revoked.",
+  tokenEmpty: "Paste your token first.",
+  signInFailed: "Sign-in did not work. Try again.",
+  signOutFailed: "Sign-out did not work. Try again.",
+  inviteRefused: "That invite did not work.",
+  inviteEmpty: "Paste your invite first.",
+  nameTaken: "That name is already taken on this board. Choose another name.",
+  joinLocalMode: "This server runs in local mode, where there is nothing to join. Reload the page.",
+  tokenSaveNow: "Save this token now. It is shown once.",
+  copied: "Copied",
+  copyFailed: "Copy did not work. Select the token and copy it yourself.",
+  sessionNotStarted: "The session did not start. Keep the token and try again, or sign in with it later.",
+  namePrompt: "Choose the name your messages are posted under",
+  nameHint: `Lowercase letters, digits, dots, underscores and hyphens, up to ${MAX_NAME_CHARS} characters.`,
+  nameInvalid: `Choose a name of lowercase letters, digits, dots, underscores or hyphens, up to ${MAX_NAME_CHARS} characters.`,
+  boardPlaceholder: "The board appears here in the next step."
+};
+
 // src/session.ts
-var SESSION_ENDED = "Your session ended. Sign in again.";
 function modeOf(who) {
   if (who.mode !== void 0) return who.mode;
   return who.board === null && !who.instance_admin ? "local" : "network";
@@ -189,10 +217,10 @@ function meOf(info) {
   return me;
 }
 function networkState(info) {
-  return { mode: "network", me: meOf(info), csrf: info.csrf };
+  return { mode: "network", me: meOf(info) };
 }
-function localState(name, who) {
-  return { mode: "local", me: { principal: name, role: who.role, scope: "instance" } };
+function localState(name) {
+  return { mode: "local", me: { principal: name, role: null, scope: "instance" } };
 }
 var SessionStore = class {
   constructor(api) {
@@ -201,10 +229,14 @@ var SessionStore = class {
   api;
   #phase = { kind: "loading" };
   #listeners = /* @__PURE__ */ new Set();
-  /** whoami's role in local mode, kept for the name prompt's result. */
-  #localRole = null;
+  /** The server's mode, once known: a 401 from whoami means network mode. */
+  #mode = null;
   get phase() {
     return this.#phase;
+  }
+  /** The server's mode, or null before the first answer. */
+  get mode() {
+    return this.#mode;
   }
   /** Calls `fn` on every change; returns a function that stops it. */
   subscribe(fn) {
@@ -221,14 +253,18 @@ var SessionStore = class {
     try {
       who = await this.api.whoami();
     } catch (err) {
-      if (err instanceof Unauthorized) this.#set({ kind: "signed-out", notice: null });
-      else this.#set({ kind: "error", message: loadError(err) });
+      if (err instanceof Unauthorized) {
+        this.#mode = "network";
+        this.#set({ kind: "signed-out", notice: null });
+      } else {
+        this.#set({ kind: "error", message: loadError(err) });
+      }
       return;
     }
-    if (modeOf(who) === "local") {
-      this.#localRole = who.role;
+    this.#mode = modeOf(who);
+    if (this.#mode === "local") {
       const name = loadLocalName();
-      this.#set(name === null ? { kind: "local-name", current: null } : { kind: "signed-in", state: localState(name, who) });
+      this.#set(name === null ? { kind: "local-name", current: null } : { kind: "signed-in", state: localState(name) });
       return;
     }
     try {
@@ -259,9 +295,8 @@ var SessionStore = class {
   }
   /** Local mode: checks and saves the name, then shows the board. Throws on an invalid name. */
   setLocalName(name) {
-    if (!isValidName(name)) throw new Error("not a valid name");
     saveLocalName(name);
-    this.#set({ kind: "signed-in", state: localState(name, { role: this.#localRole }) });
+    this.#set({ kind: "signed-in", state: localState(name) });
   }
   /** Network mode: asks the server whether the session still holds (on returning to the page). */
   async check() {
@@ -283,18 +318,16 @@ var SessionStore = class {
     } catch (err) {
       if (err instanceof Unauthorized) {
         this.api.forget();
-        this.#set({ kind: "signed-out", notice: SESSION_ENDED });
+        this.#set({ kind: "signed-out", notice: MESSAGES.sessionEnded });
       }
       throw err;
     }
   }
 };
 function loadError(err) {
-  if (err instanceof Network) return "Could not reach the server.";
-  if (err instanceof ApiError && (err.status < 200 || err.status > 299)) {
-    return `The server answered ${err.status}.`;
-  }
-  return "The server's answer was not understood.";
+  if (err instanceof Network) return MESSAGES.unreachable;
+  if (err instanceof ApiError && (err.status < 200 || err.status > 299)) return MESSAGES.serverAnswered(err.status);
+  return MESSAGES.notUnderstood;
 }
 
 // src/dom.ts
@@ -441,22 +474,10 @@ async function busy(buttons, work) {
 }
 
 // src/ui/join.ts
-var JOIN_TEXT = {
-  refused: "That invite did not work.",
-  limited: "Too many attempts. Wait a minute and try again.",
-  unreachable: "Could not reach the server.",
-  noInvite: "Paste your invite first.",
-  badName: `Choose a name of lowercase letters, digits, dots, underscores or hyphens, up to ${MAX_NAME_CHARS} characters.`,
-  saveNow: "Save this token now. It is shown once.",
-  copied: "Copied",
-  copyFailed: "Copy did not work. Select the token and copy it yourself.",
-  startFailed: "The session did not start. Keep the token and try again, or sign in with it later."
-};
-var NAME_HINT = `Lowercase letters, digits, dots, underscores and hyphens, up to ${MAX_NAME_CHARS} characters.`;
 function joinError(err) {
-  if (err instanceof RateLimited) return JOIN_TEXT.limited;
-  if (err instanceof Network) return JOIN_TEXT.unreachable;
-  return JOIN_TEXT.refused;
+  if (err instanceof RateLimited) return MESSAGES.tooManyAttempts;
+  if (err instanceof Network) return MESSAGES.unreachable;
+  return MESSAGES.inviteRefused;
 }
 function expiryDate(ms) {
   const date = new Date(ms);
@@ -471,12 +492,12 @@ function joinScreen(store, onBack, onJoined) {
     const chosen = name.value.trim();
     invite.value = "";
     if (secret === "") {
-      error.textContent = JOIN_TEXT.noInvite;
+      error.textContent = MESSAGES.inviteEmpty;
       invite.focus();
       return;
     }
     if (!isValidName(chosen)) {
-      error.textContent = JOIN_TEXT.badName;
+      error.textContent = MESSAGES.nameInvalid;
       name.focus();
       return;
     }
@@ -496,7 +517,7 @@ function joinScreen(store, onBack, onJoined) {
     h("p", { class: "lede" }, "Paste the invite you were given, as text, and choose your name on the board."),
     error,
     field("Invite", invite),
-    field("Your name", name, NAME_HINT),
+    field("Your name", name, MESSAGES.nameHint),
     h("div", { class: "actions" }, join),
     h("p", { class: "aside" }, button("Back to sign in", onBack, "link"))
   );
@@ -511,11 +532,11 @@ function tokenScreen(store, joined, name, copy) {
     "Copy",
     () => void copy(box.value).then(
       () => {
-        status.textContent = JOIN_TEXT.copied;
+        status.textContent = MESSAGES.copied;
       },
       () => {
         status.textContent = "";
-        error.textContent = JOIN_TEXT.copyFailed;
+        error.textContent = MESSAGES.copyFailed;
       }
     ),
     "plain"
@@ -526,14 +547,14 @@ function tokenScreen(store, joined, name, copy) {
       await store.signIn(box.value);
       box.value = "";
     } catch {
-      error.textContent = JOIN_TEXT.startFailed;
+      error.textContent = MESSAGES.sessionNotStarted;
     }
   };
   const continueButton = button("Continue", () => void busy([continueButton], proceed));
   const root2 = panel(
     `Welcome to ${joined.board}`,
     h("p", { class: "lede" }, `You joined board ${joined.board} as ${name} (${joined.kind}, ${joined.role}).`),
-    h("p", { class: "warning" }, JOIN_TEXT.saveNow),
+    h("p", { class: "warning" }, MESSAGES.tokenSaveNow),
     h("p", { class: "hint" }, `Use it to sign in again and with the command line. It expires on ${expiryDate(joined.expires_at_ms)}.`),
     error,
     field("Your token", box),
@@ -544,7 +565,6 @@ function tokenScreen(store, joined, name, copy) {
 }
 
 // src/ui/name.ts
-var NAME_PROMPT = "Choose the name your messages are posted under";
 function nameScreen(store, current) {
   const name = input("local-name", "text", { withHint: true });
   if (current !== null) name.value = current;
@@ -553,24 +573,23 @@ function nameScreen(store, current) {
     try {
       store.setLocalName(name.value.trim());
     } catch {
-      error.textContent = JOIN_TEXT.badName;
+      error.textContent = MESSAGES.nameInvalid;
       name.focus();
     }
   };
   const save = button("Continue", () => void busy([save], submit));
   onEnter(name, () => void busy([save], submit));
   const root2 = panel(
-    NAME_PROMPT,
+    MESSAGES.namePrompt,
     h("p", { class: "lede" }, "This server runs in local mode, for this machine only, so there is no sign-in. Your name is kept in this browser."),
     error,
-    field("Name", name, NAME_HINT),
+    field("Name", name, MESSAGES.nameHint),
     h("div", { class: "actions" }, save)
   );
   return { root: root2, focus: name };
 }
 
 // src/ui/shell.ts
-var PLACEHOLDER = "The board appears here in the next step.";
 function scopeText(state) {
   if (state.mode === "local") return "local mode";
   if (state.me?.scope === "board" && state.me.board !== void 0) return `board ${state.me.board}`;
@@ -588,7 +607,7 @@ function shellScreen(store, state) {
       try {
         await store.signOut();
       } catch (err) {
-        error.textContent = err instanceof Network ? "Could not reach the server." : "Sign-out did not work. Try again.";
+        error.textContent = err instanceof Network ? MESSAGES.unreachable : MESSAGES.signOutFailed;
       }
     }),
     "plain"
@@ -605,24 +624,17 @@ function shellScreen(store, state) {
       who,
       leave
     ),
-    h("main", { class: "board" }, error, h("p", { class: "placeholder" }, PLACEHOLDER))
+    h("main", { class: "board" }, error, h("p", { class: "placeholder" }, MESSAGES.boardPlaceholder))
   );
   return { root: root2 };
 }
 
 // src/ui/signin.ts
-var SIGN_IN_TEXT = {
-  refused: "That token is not valid, has expired or was revoked.",
-  limited: "Too many attempts. Wait a minute and try again.",
-  unreachable: "Could not reach the server.",
-  empty: "Paste your token first.",
-  other: "Sign-in did not work. Try again."
-};
 function signInError(err) {
-  if (err instanceof Unauthorized) return SIGN_IN_TEXT.refused;
-  if (err instanceof RateLimited) return SIGN_IN_TEXT.limited;
-  if (err instanceof Network) return SIGN_IN_TEXT.unreachable;
-  return SIGN_IN_TEXT.other;
+  if (err instanceof Unauthorized) return MESSAGES.tokenRefused;
+  if (err instanceof RateLimited) return MESSAGES.tooManyAttempts;
+  if (err instanceof Network) return MESSAGES.unreachable;
+  return MESSAGES.signInFailed;
 }
 function signInScreen(store, notice, onJoin) {
   const token = input("token", "password");
@@ -631,7 +643,7 @@ function signInScreen(store, notice, onJoin) {
     const value = token.value.trim();
     token.value = "";
     if (value === "") {
-      error.textContent = SIGN_IN_TEXT.empty;
+      error.textContent = MESSAGES.tokenEmpty;
       token.focus();
       return;
     }
@@ -687,7 +699,7 @@ function mount(root2, store, host) {
         show(centred({ root: panel("Loading", h("p", { class: "lede" }, "Asking the server who you are…")) }));
         return;
       case "error":
-        show(centred({ root: panel("Something went wrong", h("p", { class: "error", role: "alert" }, phase.message)) }));
+        show(centred({ root: panel("Something went wrong", alertLine(phase.message)) }));
         return;
       case "local-name":
         show(centred(nameScreen(store, phase.current)));

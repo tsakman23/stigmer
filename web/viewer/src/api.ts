@@ -9,28 +9,40 @@
 // The SDK (sdk/typescript) is a bearer-token client: it holds a token for every request, which
 // the page must not do, and its error mapping is private to its client. So this module keeps its
 // own small mapping from HTTP status to a typed error, using the same `code` strings as the SDK's
-// `StigmerError`. Response types mirror crates/stigmer-core/src/wire.rs and the session routes.
+// `StigmerError`. It does reuse the SDK's wire types where the SDK has them (`WhoAmI`), by a
+// type-only import that the bundler erases: nothing from the SDK runs in the page. The SDK has no
+// session or join types, so those mirror crates/stigmer-core/src/wire.rs and the session routes.
+//
+// The server address (`base`) is a setting, but today it only works for the origin that served
+// the page: the session cookie is `__Host-` and `SameSite=Strict`, and the content security
+// policy allows connections to 'self' only (ADR 0018, ADR 0019). Talking to another origin needs
+// a later, explicit decision on both sides.
+
+import type { WhoAmI as SdkWhoAmI } from "../../../sdk/typescript/src/types";
+
+/** `GET /v1/whoami`, as the SDK types it. */
+export type WhoAmI = SdkWhoAmI;
 
 /** The server's mode, as whoami names it. */
-export type Mode = "local" | "network";
+export type Mode = NonNullable<WhoAmI["mode"]>;
 
-/** `GET /v1/whoami`. */
-export type WhoAmI = {
-  principal: string;
-  kind?: string;
-  board: string | null;
-  role: string | null;
-  instance_admin: boolean;
-  /** Absent only from a server older than the field. */
-  mode?: Mode;
-};
+/** A member's kind, as the server names it (`PrincipalKind` in crates/stigmer-core). */
+export type PrincipalKind = "human" | "agent" | "bridge";
+
+/** A role on a board, as the server names it (`Role` in crates/stigmer-core). */
+export type Role = "admin" | "member" | "bridge";
+
+const KINDS: readonly string[] = ["human", "agent", "bridge"] satisfies PrincipalKind[];
+const ROLES: readonly string[] = ["admin", "member", "bridge"] satisfies Role[];
+const isKind = (v: unknown): v is PrincipalKind => typeof v === "string" && KINDS.includes(v);
+const isRole = (v: unknown): v is Role => typeof v === "string" && ROLES.includes(v);
 
 /** The body of `POST` and `GET /v1/session`. `csrf` is the session's request token. */
 export type SessionInfo = {
   principal: string;
-  kind: string;
+  kind: PrincipalKind;
   /** Null for the instance credential. */
-  role: string | null;
+  role: Role | null;
   scope: { board: string } | { instance: true };
   csrf: string;
   expires_at_ms: number;
@@ -40,8 +52,8 @@ export type SessionInfo = {
 export type JoinResponse = {
   token: string;
   board: string;
-  role: string;
-  kind: string;
+  role: Role;
+  kind: PrincipalKind;
   expires_at_ms: number;
 };
 
@@ -130,9 +142,9 @@ function isWhoAmI(v: unknown): v is WhoAmI {
   return (
     isObject(v) &&
     typeof v.principal === "string" &&
-    (v.kind === undefined || typeof v.kind === "string") &&
-    (v.board === null || v.board === undefined || typeof v.board === "string") &&
-    (v.role === null || v.role === undefined || typeof v.role === "string") &&
+    typeof v.kind === "string" &&
+    (v.board === null || typeof v.board === "string") &&
+    (v.role === null || typeof v.role === "string") &&
     typeof v.instance_admin === "boolean" &&
     (v.mode === undefined || v.mode === "local" || v.mode === "network")
   );
@@ -146,8 +158,8 @@ function isSessionInfo(v: unknown): v is SessionInfo {
   return (
     isObject(v) &&
     typeof v.principal === "string" &&
-    typeof v.kind === "string" &&
-    (v.role === null || typeof v.role === "string") &&
+    isKind(v.kind) &&
+    (v.role === null || isRole(v.role)) &&
     isScope(v.scope) &&
     typeof v.csrf === "string" &&
     v.csrf.length > 0 &&
@@ -161,8 +173,8 @@ function isJoinResponse(v: unknown): v is JoinResponse {
     typeof v.token === "string" &&
     v.token.length > 0 &&
     typeof v.board === "string" &&
-    typeof v.role === "string" &&
-    typeof v.kind === "string" &&
+    isRole(v.role) &&
+    isKind(v.kind) &&
     typeof v.expires_at_ms === "number"
   );
 }

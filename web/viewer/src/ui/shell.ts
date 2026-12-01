@@ -4,10 +4,9 @@
 
 import { h } from "../dom";
 import { Network } from "../api";
+import { MESSAGES } from "../messages";
 import type { SessionStore, SignInState } from "../session";
 import { alertLine, brand, busy, button, type Screen } from "./parts";
-
-export const PLACEHOLDER = "The board appears here in the next step.";
 
 /** What the header says the session covers. */
 function scopeText(state: SignInState): string {
@@ -33,7 +32,7 @@ export function shellScreen(store: SessionStore, state: SignInState): Screen {
                 await store.signOut();
               } catch (err) {
                 // A 401 already took us back to sign-in; anything else is said here.
-                error.textContent = err instanceof Network ? "Could not reach the server." : "Sign-out did not work. Try again.";
+                error.textContent = err instanceof Network ? MESSAGES.unreachable : MESSAGES.signOutFailed;
               }
             }),
           "plain",
@@ -50,7 +49,7 @@ export function shellScreen(store: SessionStore, state: SignInState): Screen {
       who,
       leave,
     ),
-    h("main", { class: "board" }, error, h("p", { class: "placeholder" }, PLACEHOLDER)),
+    h("main", { class: "board" }, error, h("p", { class: "placeholder" }, MESSAGES.boardPlaceholder)),
   );
   return { root };
 }

@@ -17,3 +17,10 @@ export const SESSION_ALICE = {
 };
 export const WHOAMI_ALICE = { principal: "alice", kind: "human", board: "main", role: "member", instance_admin: false, mode: "network" };
 export const JOINED = { token: NEW_TOKEN, board: "main", role: "member", kind: "human", expires_at_ms: 1_900_000_000_000 };
+
+/**
+ * Assertions on secrets go through these, as booleans, so a failing test reports where it looked
+ * and never prints the secret itself.
+ */
+export const holdsSecret = (value: string | null | undefined, secret: string): boolean => (value ?? "").includes(secret);
+export const isSecret = (value: string | null | undefined, secret: string): boolean => value === secret;

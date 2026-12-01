@@ -4,23 +4,16 @@
 
 import { h } from "../dom";
 import { Network, RateLimited, Unauthorized } from "../api";
+import { MESSAGES } from "../messages";
 import type { SessionStore } from "../session";
 import { alertLine, busy, button, field, input, onEnter, panel, type Screen } from "./parts";
 
-export const SIGN_IN_TEXT = {
-  refused: "That token is not valid, has expired or was revoked.",
-  limited: "Too many attempts. Wait a minute and try again.",
-  unreachable: "Could not reach the server.",
-  empty: "Paste your token first.",
-  other: "Sign-in did not work. Try again.",
-} as const;
-
 /** Plain words for a failed sign-in. */
 function signInError(err: unknown): string {
-  if (err instanceof Unauthorized) return SIGN_IN_TEXT.refused;
-  if (err instanceof RateLimited) return SIGN_IN_TEXT.limited;
-  if (err instanceof Network) return SIGN_IN_TEXT.unreachable;
-  return SIGN_IN_TEXT.other;
+  if (err instanceof Unauthorized) return MESSAGES.tokenRefused;
+  if (err instanceof RateLimited) return MESSAGES.tooManyAttempts;
+  if (err instanceof Network) return MESSAGES.unreachable;
+  return MESSAGES.signInFailed;
 }
 
 /** The sign-in screen. `notice` says why the person is here again, if a session ended. */
@@ -31,7 +24,7 @@ export function signInScreen(store: SessionStore, notice: string | null, onJoin:
     const value = token.value.trim();
     token.value = "";
     if (value === "") {
-      error.textContent = SIGN_IN_TEXT.empty;
+      error.textContent = MESSAGES.tokenEmpty;
       token.focus();
       return;
     }

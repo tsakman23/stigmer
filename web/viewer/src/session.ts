@@ -3,21 +3,34 @@
 // page keeps only what the server says about the session and its request token. A native shell
 // could later implement the same interface with a token from the system keychain.
 
-import { Api, ApiError, Network, Unauthorized, type JoinResponse, type Mode, type SessionInfo, type WhoAmI } from "./api";
-import { isValidName, loadLocalName, saveLocalName } from "./local-name";
+import {
+  Api,
+  ApiError,
+  Network,
+  Unauthorized,
+  type JoinResponse,
+  type Mode,
+  type PrincipalKind,
+  type Role,
+  type SessionInfo,
+  type WhoAmI,
+} from "./api";
+import { loadLocalName, saveLocalName } from "./local-name";
+import { MESSAGES } from "./messages";
 
 /** Who is signed in, as the screens see it. */
 export type Me = {
   principal: string;
-  /** `human`, `agent` or `bridge`; absent in local mode. */
-  kind?: string;
-  /** The role on the board; null for the instance credential. */
-  role: string | null;
+  /** Absent in local mode, which has no members. */
+  kind?: PrincipalKind;
+  /** The role on the board; null for the instance credential and in local mode. */
+  role: Role | null;
   scope: "board" | "instance";
   board?: string;
 };
 
-export type SignInState = { mode: Mode; me?: Me; csrf?: string };
+/** The sign-in state. The session's request token is held by `Api`, not here. */
+export type SignInState = { mode: Mode; me?: Me };
 
 /** Where the app is. */
 export type Phase =
@@ -28,8 +41,6 @@ export type Phase =
   | { kind: "signed-out"; notice: string | null }
   | { kind: "signed-in"; state: SignInState }
   | { kind: "error"; message: string };
-
-export const SESSION_ENDED = "Your session ended. Sign in again.";
 
 /**
  * LEGACY FALLBACK, only for a server older than whoami's `mode` field: a local server answers
@@ -51,23 +62,28 @@ function meOf(info: SessionInfo): Me {
 }
 
 function networkState(info: SessionInfo): SignInState {
-  return { mode: "network", me: meOf(info), csrf: info.csrf };
+  return { mode: "network", me: meOf(info) };
 }
 
-function localState(name: string, who: { role: string | null }): SignInState {
-  return { mode: "local", me: { principal: name, role: who.role, scope: "instance" } };
+function localState(name: string): SignInState {
+  return { mode: "local", me: { principal: name, role: null, scope: "instance" } };
 }
 
 export class SessionStore {
   #phase: Phase = { kind: "loading" };
   readonly #listeners = new Set<(phase: Phase) => void>();
-  /** whoami's role in local mode, kept for the name prompt's result. */
-  #localRole: string | null = null;
+  /** The server's mode, once known: a 401 from whoami means network mode. */
+  #mode: Mode | null = null;
 
   constructor(readonly api: Api) {}
 
   get phase(): Phase {
     return this.#phase;
+  }
+
+  /** The server's mode, or null before the first answer. */
+  get mode(): Mode | null {
+    return this.#mode;
   }
 
   /** Calls `fn` on every change; returns a function that stops it. */
@@ -87,14 +103,18 @@ export class SessionStore {
     try {
       who = await this.api.whoami();
     } catch (err) {
-      if (err instanceof Unauthorized) this.#set({ kind: "signed-out", notice: null });
-      else this.#set({ kind: "error", message: loadError(err) });
+      if (err instanceof Unauthorized) {
+        this.#mode = "network";
+        this.#set({ kind: "signed-out", notice: null });
+      } else {
+        this.#set({ kind: "error", message: loadError(err) });
+      }
       return;
     }
-    if (modeOf(who) === "local") {
-      this.#localRole = who.role;
+    this.#mode = modeOf(who);
+    if (this.#mode === "local") {
       const name = loadLocalName();
-      this.#set(name === null ? { kind: "local-name", current: null } : { kind: "signed-in", state: localState(name, who) });
+      this.#set(name === null ? { kind: "local-name", current: null } : { kind: "signed-in", state: localState(name) });
       return;
     }
     try {
@@ -129,9 +149,8 @@ export class SessionStore {
 
   /** Local mode: checks and saves the name, then shows the board. Throws on an invalid name. */
   setLocalName(name: string): void {
-    if (!isValidName(name)) throw new Error("not a valid name");
     saveLocalName(name);
-    this.#set({ kind: "signed-in", state: localState(name, { role: this.#localRole }) });
+    this.#set({ kind: "signed-in", state: localState(name) });
   }
 
   /** Network mode: asks the server whether the session still holds (on returning to the page). */
@@ -156,7 +175,7 @@ export class SessionStore {
     } catch (err) {
       if (err instanceof Unauthorized) {
         this.api.forget();
-        this.#set({ kind: "signed-out", notice: SESSION_ENDED });
+        this.#set({ kind: "signed-out", notice: MESSAGES.sessionEnded });
       }
       throw err;
     }
@@ -165,9 +184,7 @@ export class SessionStore {
 
 /** Plain words for a failure to find out who the page is. */
 function loadError(err: unknown): string {
-  if (err instanceof Network) return "Could not reach the server.";
-  if (err instanceof ApiError && (err.status < 200 || err.status > 299)) {
-    return `The server answered ${err.status}.`;
-  }
-  return "The server's answer was not understood.";
+  if (err instanceof Network) return MESSAGES.unreachable;
+  if (err instanceof ApiError && (err.status < 200 || err.status > 299)) return MESSAGES.serverAnswered(err.status);
+  return MESSAGES.notUnderstood;
 }
