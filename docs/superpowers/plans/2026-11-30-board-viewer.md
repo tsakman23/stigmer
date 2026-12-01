@@ -151,6 +151,8 @@
 
 ### Task V3: Channels, threads, conversation, live updates
 
+**Status:** split in two PRs. **V3a done:** read-only Panes without live updates: `api.ts` reads (`channelList`, `threads`, `thread`, SDK types imported type-only), `board.ts` (the state this plan called `state.ts`: channel list, selected channel, paged threads, open thread, per-pane loading/empty/error, Refresh), `text.ts` (`displayText`, the CLI's neutraliser rules for the page; a lone CR becomes LF and U+2028/U+2029 are escaped too), `ui/{panes,channels,threads,conversation,message}.ts`, styles, tests and screenshots. Rulings: no "All channels" entry (a board-wide list would need one read per top-level segment and a merge across pages; selecting a channel lists the threads under its path, and a thread from a deeper channel names it); the first channel is selected when the board opens; a 300-reply thread draws in about 30 ms, so every message is drawn (no "Show earlier messages"). **V3b remaining:** `live.ts` and unread counts, as below.
+
 **Files:** `web/viewer/src/{state.ts,live.ts,ui/panes.ts,ui/message.ts}`, tests, assets, `app.css` (the approved Panes layout: channels left, threads middle, conversation right; log-number gutter with chain line; round avatar for people, square for agents, text tag from `author_kind`; no tag when absent; light and dark; panes collapse under 820 px; keyboard and focus; reduced motion).
 
 **Interfaces:**
