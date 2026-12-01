@@ -357,6 +357,9 @@ input:focus-visible {
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
+  /* The page keeps the reader's place itself when it adds messages above (ui/conversation.ts);
+     the browser's own scroll anchoring, where there is one, would add the same offset again. */
+  overflow-anchor: none;
   background: var(--paper);
   border-right: 1px solid var(--line);
 }

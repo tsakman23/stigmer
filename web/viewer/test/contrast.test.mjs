@@ -40,6 +40,14 @@ describe("stylesheet contrast", () => {
     }
   });
 
+  it("turns off the browser's scroll anchoring in the panes, which keep the place themselves", async () => {
+    // ui/conversation.ts moves the scroll position by what it adds above; Chrome's own anchoring
+    // would add the same offset again (seen in a real browser), Safari has none.
+    const css = await readFile(new URL("../src/app.css", import.meta.url), "utf8");
+    const pane = /\n\.pane \{([^}]*)\}/.exec(css);
+    expect(pane?.[1]).toMatch(/overflow-anchor:\s*none;/);
+  });
+
   it("measures contrast correctly", () => {
     expect(contrast("#000000", "#ffffff")).toBeCloseTo(21, 5);
     expect(contrast("#d7dde4", "#ffffff")).toBeLessThan(3);
