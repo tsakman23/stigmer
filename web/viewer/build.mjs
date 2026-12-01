@@ -9,21 +9,23 @@
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { build } from "esbuild";
 
-const HERE = fileURLToPath(new URL(".", import.meta.url));
-const SRC = join(HERE, "src");
+const VIEWER = fileURLToPath(new URL(".", import.meta.url));
 const ASSETS = fileURLToPath(new URL("../../crates/stigmer-api/assets/viewer/", import.meta.url));
-const FILES = ["app.css", "app.js", "index.html"];
 
-async function buildInto(dir) {
-  await mkdir(dir, { recursive: true });
+/** The files the build produces, and the only files allowed in the assets directory. */
+export const FILES = ["app.css", "app.js", "index.html"];
+
+/** Builds the viewer whose package root is `viewerDir` into `outDir`. */
+export async function buildInto(viewerDir, outDir) {
+  await mkdir(outDir, { recursive: true });
   await build({
-    absWorkingDir: HERE,
+    absWorkingDir: viewerDir,
     entryPoints: ["src/main.ts"],
-    outfile: join(dir, "app.js"),
+    outfile: join(outDir, "app.js"),
     bundle: true,
     format: "esm",
     platform: "browser",
@@ -34,41 +36,54 @@ async function buildInto(dir) {
     sourcemap: false,
     logLevel: "warning",
   });
-  await copyFile(join(SRC, "index.html"), join(dir, "index.html"));
-  await copyFile(join(SRC, "app.css"), join(dir, "app.css"));
+  await copyFile(join(viewerDir, "src", "index.html"), join(outDir, "index.html"));
+  await copyFile(join(viewerDir, "src", "app.css"), join(outDir, "app.css"));
 }
 
-async function check() {
+/**
+ * Rebuilds `viewerDir` into a temporary directory and compares it with `assetsDir` byte for
+ * byte. `ok` is false on any difference, missing or extra file; `report` says what to do.
+ */
+export async function checkBundle(viewerDir, assetsDir) {
   const fresh = await mkdtemp(join(tmpdir(), "stigmer-viewer-"));
   try {
-    await buildInto(fresh);
+    await buildInto(viewerDir, fresh);
     const problems = [];
-    const committed = (await readdir(ASSETS).catch(() => [])).sort();
+    const committed = (await readdir(assetsDir).catch(() => [])).sort();
     for (const extra of committed.filter((f) => !FILES.includes(f))) {
       problems.push(`${extra} is not produced by the build`);
     }
     for (const name of FILES) {
       const want = await readFile(join(fresh, name));
-      const have = await readFile(join(ASSETS, name)).catch(() => null);
+      const have = await readFile(join(assetsDir, name)).catch(() => null);
       if (have === null) problems.push(`${name} is missing`);
       else if (!want.equals(have)) problems.push(`${name} differs from a fresh build`);
     }
-    if (problems.length > 0) {
-      console.error("The committed viewer bundle (crates/stigmer-api/assets/viewer) does not match web/viewer/src:");
-      for (const p of problems) console.error(`  - ${p}`);
-      console.error('Run "npm run build" in web/viewer and commit the regenerated files.');
-      process.exitCode = 1;
-      return;
-    }
-    console.log("viewer bundle matches its source");
+    if (problems.length === 0) return { ok: true, report: "viewer bundle matches its source" };
+    return {
+      ok: false,
+      report: [
+        "The committed viewer bundle (crates/stigmer-api/assets/viewer) does not match web/viewer/src:",
+        ...problems.map((p) => `  - ${p}`),
+        'Run "npm run build" in web/viewer and commit the regenerated files.',
+      ].join("\n"),
+    };
   } finally {
     await rm(fresh, { recursive: true, force: true });
   }
 }
 
-if (process.argv.includes("--check")) {
-  await check();
-} else {
-  await buildInto(ASSETS);
-  console.log(`built ${FILES.join(", ")} into crates/stigmer-api/assets/viewer`);
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv.includes("--check")) {
+    const { ok, report } = await checkBundle(VIEWER, ASSETS);
+    if (ok) {
+      console.log(report);
+    } else {
+      console.error(report);
+      process.exitCode = 1;
+    }
+  } else {
+    await buildInto(VIEWER, ASSETS);
+    console.log(`built ${FILES.join(", ")} into crates/stigmer-api/assets/viewer`);
+  }
 }
