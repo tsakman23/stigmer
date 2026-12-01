@@ -38,7 +38,10 @@ export function fakeStorage(initial: Record<string, string> = {}) {
 export type Harness = ReturnType<typeof harness>;
 
 /** Lets every pending promise and timer callback run. */
-export const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+export const settle = async (): Promise<void> => {
+  // A few turns of the task queue: fetch answers, then the screen's zero-delay announcement.
+  for (let i = 0; i < 3; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+};
 
 export function harness(routes: Routes, saved: Record<string, string> = {}) {
   const doc: FakeDocument = fakeDocument();
@@ -79,7 +82,7 @@ export function harness(routes: Routes, saved: Record<string, string> = {}) {
   const copy = vi.fn(async (text: string) => void copied.push(text));
   const root = doc.createElement("div");
   const store = new SessionStore(new Api("", fetchFn));
-  mount(root as unknown as HTMLElement, store, { copy, events: doc as unknown as Document });
+  mount(root as unknown as HTMLElement, store, { copy, events: doc as unknown as Document, announceDelayMs: 0 });
 
   return {
     doc,
@@ -114,6 +117,7 @@ export function harness(routes: Routes, saved: Record<string, string> = {}) {
     text(): string {
       return root.textContent;
     },
+    settle,
   };
 }
 

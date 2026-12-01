@@ -4,7 +4,7 @@
 import { h } from "../dom";
 import { MESSAGES } from "../messages";
 import type { SessionStore } from "../session";
-import { alertLine, busy, button, field, input, onEnter, panel, type Screen } from "./parts";
+import { alertLine, busy, button, field, heading, input, onEnter, panel, type Screen } from "./parts";
 
 export function nameScreen(store: SessionStore, current: string | null): Screen {
   const name = input("local-name", "text", { withHint: true });
@@ -21,7 +21,7 @@ export function nameScreen(store: SessionStore, current: string | null): Screen 
   const save = button("Continue", () => void busy([save], submit));
   onEnter(name, () => void busy([save], submit));
   const root = panel(
-    MESSAGES.namePrompt,
+    heading(MESSAGES.namePrompt),
     h("p", { class: "lede" }, "This server runs in local mode, for this machine only, so there is no sign-in. Your name is kept in this browser."),
     error,
     field("Name", name, MESSAGES.nameHint),

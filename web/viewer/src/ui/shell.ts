@@ -6,7 +6,7 @@ import { h } from "../dom";
 import { Network } from "../api";
 import { MESSAGES } from "../messages";
 import type { SessionStore, SignInState } from "../session";
-import { alertLine, brand, busy, button, type Screen } from "./parts";
+import { alertLine, brand, busy, button, heading, type Screen } from "./parts";
 
 /** What the header says the session covers. */
 function scopeText(state: SignInState): string {
@@ -17,6 +17,8 @@ function scopeText(state: SignInState): string {
 
 export function shellScreen(store: SessionStore, state: SignInState): Screen {
   const error = alertLine();
+  // The header's heading names what is open; focus lands on it after sign-in.
+  const title = heading(scopeText(state), { class: "scope" });
   const me = state.me;
   const who = h("span", { class: "you" }, "you: ", h("strong", null, me?.principal ?? "unknown"));
   if (me?.kind !== undefined) who.append(" ", h("span", { class: "tag" }, me.kind));
@@ -44,12 +46,12 @@ export function shellScreen(store: SessionStore, state: SignInState): Screen {
       "header",
       { class: "topbar" },
       brand(),
-      h("span", { class: "scope" }, scopeText(state)),
+      title,
       h("span", { class: "spacer" }),
       who,
       leave,
     ),
     h("main", { class: "board" }, error, h("p", { class: "placeholder" }, MESSAGES.boardPlaceholder)),
   );
-  return { root };
+  return { root, focus: title };
 }

@@ -416,12 +416,15 @@ function h(tag, props = null, ...children) {
 function brand() {
   return h("span", { class: "brand" }, h("span", { class: "brand-mark", "aria-hidden": "true" }), "stigmer");
 }
+function heading(title, props = {}) {
+  return h("h1", { id: "screen-title", tabindex: "-1", ...props }, title);
+}
 function panel(title, ...children) {
   return h(
     "section",
     { class: "panel", "aria-labelledby": "screen-title" },
     h("div", { class: "panel-brand" }, brand()),
-    h("h1", { id: "screen-title" }, title),
+    title,
     ...children
   );
 }
@@ -444,8 +447,8 @@ function field(label, control, hint) {
   if (hint !== void 0) parts.push(h("p", { id: hintId(control.id), class: "hint" }, hint));
   return h("div", { class: "field" }, ...parts);
 }
-function alertLine(text = "") {
-  return h("p", { class: "error", role: "alert" }, text);
+function alertLine() {
+  return h("p", { class: "error", role: "alert" });
 }
 function button(label, onClick, kind = "primary") {
   const el = h("button", { type: "button", class: `button ${kind}` }, label);
@@ -517,7 +520,7 @@ function joinScreen(store, onBack, onJoined) {
   onEnter(invite, () => void busy([join], submit));
   onEnter(name, () => void busy([join], submit));
   const root2 = panel(
-    "Join a board",
+    heading("Join a board"),
     h("p", { class: "lede" }, "Paste the invite you were given, as text, and choose your name on the board."),
     error,
     field("Invite", invite),
@@ -555,8 +558,9 @@ function tokenScreen(store, joined, name, copy) {
     }
   };
   const continueButton = button("Continue", () => void busy([continueButton], proceed));
+  const title = heading(`Welcome to ${joined.board}`);
   const root2 = panel(
-    `Welcome to ${joined.board}`,
+    title,
     h("p", { class: "lede" }, `You joined board ${joined.board} as ${name} (${joined.kind}, ${joined.role}).`),
     h("p", { class: "warning" }, MESSAGES.tokenSaveNow),
     h("p", { class: "hint" }, `Use it to sign in again and with the command line. It expires on ${expiryDate(joined.expires_at_ms)}.`),
@@ -565,7 +569,7 @@ function tokenScreen(store, joined, name, copy) {
     h("div", { class: "actions" }, copyButton, status),
     h("div", { class: "actions" }, continueButton)
   );
-  return { root: root2, focus: copyButton };
+  return { root: root2, focus: title };
 }
 
 // src/ui/name.ts
@@ -584,7 +588,7 @@ function nameScreen(store, current) {
   const save = button("Continue", () => void busy([save], submit));
   onEnter(name, () => void busy([save], submit));
   const root2 = panel(
-    MESSAGES.namePrompt,
+    heading(MESSAGES.namePrompt),
     h("p", { class: "lede" }, "This server runs in local mode, for this machine only, so there is no sign-in. Your name is kept in this browser."),
     error,
     field("Name", name, MESSAGES.nameHint),
@@ -601,6 +605,7 @@ function scopeText(state) {
 }
 function shellScreen(store, state) {
   const error = alertLine();
+  const title = heading(scopeText(state), { class: "scope" });
   const me = state.me;
   const who = h("span", { class: "you" }, "you: ", h("strong", null, me?.principal ?? "unknown"));
   if (me?.kind !== void 0) who.append(" ", h("span", { class: "tag" }, me.kind));
@@ -623,14 +628,14 @@ function shellScreen(store, state) {
       "header",
       { class: "topbar" },
       brand(),
-      h("span", { class: "scope" }, scopeText(state)),
+      title,
       h("span", { class: "spacer" }),
       who,
       leave
     ),
     h("main", { class: "board" }, error, h("p", { class: "placeholder" }, MESSAGES.boardPlaceholder))
   );
-  return { root: root2 };
+  return { root: root2, focus: title };
 }
 
 // src/ui/signin.ts
@@ -642,7 +647,7 @@ function signInError(err) {
 }
 function signInScreen(store, notice, onJoin) {
   const token = input("token", "password");
-  const error = alertLine(notice ?? "");
+  const error = alertLine();
   const submit = async () => {
     const value = token.value.trim();
     token.value = "";
@@ -662,28 +667,37 @@ function signInScreen(store, notice, onJoin) {
   const signIn = button("Sign in", () => void busy([signIn], submit));
   onEnter(token, () => void busy([signIn], submit));
   const root2 = panel(
-    "Sign in",
+    heading("Sign in"),
     h("p", { class: "lede" }, "Paste the token you were given for this server. It starts a session in this browser and is not kept by the page."),
     error,
     field("Token", token),
     h("div", { class: "actions" }, signIn),
     h("p", { class: "aside" }, "New here? ", button("Join with an invite", onJoin, "link"))
   );
-  return { root: root2, focus: token };
+  const screen = { root: root2, focus: token };
+  if (notice !== null) screen.announce = { line: error, text: notice };
+  return screen;
 }
 
 // src/ui/app.ts
+var ANNOUNCE_DELAY_MS = 100;
 function browserClipboard(text) {
   const clipboard = globalThis.navigator?.clipboard;
   return clipboard === void 0 ? Promise.reject(new Error("no clipboard")) : clipboard.writeText(text);
 }
 function centred(screen) {
-  return { root: h("main", { class: "centre" }, screen.root), focus: screen.focus };
+  return { ...screen, root: h("main", { class: "centre" }, screen.root) };
 }
 function mount(root2, store, host) {
   const show = (screen) => {
     root2.replaceChildren(screen.root);
     screen.focus?.focus();
+    const message = screen.announce;
+    if (message !== void 0) {
+      setTimeout(() => {
+        message.line.textContent = message.text;
+      }, host.announceDelayMs ?? ANNOUNCE_DELAY_MS);
+    }
   };
   const signedOut = (notice) => {
     const toJoin = () => show(
@@ -700,11 +714,14 @@ function mount(root2, store, host) {
   const render = (phase) => {
     switch (phase.kind) {
       case "loading":
-        show(centred({ root: panel("Loading", h("p", { class: "lede" }, "Asking the server who you are…")) }));
+        show(centred({ root: panel(heading("Loading"), h("p", { class: "lede" }, "Asking the server who you are…")) }));
         return;
-      case "error":
-        show(centred({ root: panel("Something went wrong", alertLine(phase.message)) }));
+      case "error": {
+        const line = alertLine();
+        const title = heading("Something went wrong");
+        show(centred({ root: panel(title, line), focus: title, announce: { line, text: phase.message } }));
         return;
+      }
       case "local-name":
         show(centred(nameScreen(store, phase.current)));
         return;

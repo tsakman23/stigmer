@@ -6,7 +6,7 @@ import { Conflict, Network, RateLimited, type JoinResponse } from "../api";
 import { isValidName } from "../local-name";
 import { MESSAGES } from "../messages";
 import type { SessionStore } from "../session";
-import { alertLine, busy, button, field, input, onEnter, panel, type Screen } from "./parts";
+import { alertLine, busy, button, field, heading, input, onEnter, panel, type Screen } from "./parts";
 
 /**
  * Plain words for a refused join. Every bad invite gets the same answer from the server, so one
@@ -70,7 +70,7 @@ export function joinScreen(
   onEnter(invite, () => void busy([join], submit));
   onEnter(name, () => void busy([join], submit));
   const root = panel(
-    "Join a board",
+    heading("Join a board"),
     h("p", { class: "lede" }, "Paste the invite you were given, as text, and choose your name on the board."),
     error,
     field("Invite", invite),
@@ -114,8 +114,9 @@ export function tokenScreen(store: SessionStore, joined: JoinResponse, name: str
     }
   };
   const continueButton = button("Continue", () => void busy([continueButton], proceed));
+  const title = heading(`Welcome to ${joined.board}`);
   const root = panel(
-    `Welcome to ${joined.board}`,
+    title,
     h("p", { class: "lede" }, `You joined board ${joined.board} as ${name} (${joined.kind}, ${joined.role}).`),
     h("p", { class: "warning" }, MESSAGES.tokenSaveNow),
     h("p", { class: "hint" }, `Use it to sign in again and with the command line. It expires on ${expiryDate(joined.expires_at_ms)}.`),
@@ -124,5 +125,5 @@ export function tokenScreen(store: SessionStore, joined: JoinResponse, name: str
     h("div", { class: "actions" }, copyButton, status),
     h("div", { class: "actions" }, continueButton),
   );
-  return { root, focus: copyButton };
+  return { root, focus: title };
 }

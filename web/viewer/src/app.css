@@ -8,6 +8,9 @@
   --ink: #1b2430;
   --slate: #5b6877;
   --line: #d7dde4;
+  /* Borders that mark a control (inputs, plain buttons): at least 3:1 against what they sit on
+     (WCAG 1.4.11): 3.87:1 on paper, 3.42:1 on mist. --line stays for decoration only. */
+  --control: #768390;
   --accent: #0f766e;
   --accent-ink: #ffffff;
   --error: #b42318;
@@ -26,6 +29,8 @@
     --ink: #e6ebf1;
     --slate: #98a5b4;
     --line: #27313c;
+    /* 3.70:1 on paper, 4.03:1 on mist. */
+    --control: #66778a;
     --accent: #3db5a8;
     --accent-ink: #0f1419;
     --error: #ff8a80;
@@ -176,7 +181,7 @@ input {
   font: inherit;
   color: var(--ink);
   background: var(--paper);
-  border: 1px solid var(--line);
+  border: 1px solid var(--control);
   border-radius: var(--radius);
 }
 
@@ -212,6 +217,7 @@ input[readonly] {
 
 .button.plain {
   background: var(--paper);
+  border-color: var(--control);
   color: var(--ink);
 }
 
@@ -259,6 +265,10 @@ input:focus-visible {
 }
 
 .scope {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.5;
   padding: 0.125rem 0.5rem;
   border: 1px solid var(--line);
   border-radius: 999px;

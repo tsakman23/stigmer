@@ -2,21 +2,30 @@
 
 import { h } from "../dom";
 
-/** A screen: its root element, and what gets the keyboard focus when it appears. */
-export type Screen = { root: HTMLElement; focus?: HTMLElement };
+/**
+ * A screen: its root element, what gets the keyboard focus when it appears (its first field, or
+ * its heading), and a message to announce once it is on the page. The message goes into an
+ * alert line that was attached empty, which screen readers announce reliably.
+ */
+export type Screen = { root: HTMLElement; focus?: HTMLElement; announce?: { line: HTMLElement; text: string } };
 
 /** The brand: a mark drawn by the stylesheet and the name. */
 export function brand(): HTMLElement {
   return h("span", { class: "brand" }, h("span", { class: "brand-mark", "aria-hidden": "true" }), "stigmer");
 }
 
-/** A centred panel with the brand, a heading and `children`. */
-export function panel(title: string, ...children: (Node | string)[]): HTMLElement {
+/** A screen heading that can take focus from script (not from Tab). */
+export function heading(title: string, props: Record<string, string> = {}): HTMLElement {
+  return h("h1", { id: "screen-title", tabindex: "-1", ...props }, title);
+}
+
+/** A centred panel with the brand, `title` as its heading and `children`. */
+export function panel(title: HTMLElement, ...children: (Node | string)[]): HTMLElement {
   return h(
     "section",
     { class: "panel", "aria-labelledby": "screen-title" },
     h("div", { class: "panel-brand" }, brand()),
-    h("h1", { id: "screen-title" }, title),
+    title,
     ...children,
   );
 }
@@ -53,9 +62,12 @@ export function field(label: string, control: HTMLInputElement, hint?: string): 
   return h("div", { class: "field" }, ...parts);
 }
 
-/** The line where a screen's errors appear; screen readers announce each change. */
-export function alertLine(text = ""): HTMLElement {
-  return h("p", { class: "error", role: "alert" }, text);
+/**
+ * The line where a screen's errors appear; screen readers announce each change. It is always
+ * made empty: text is set once it is on the page (see `Screen.announce`).
+ */
+export function alertLine(): HTMLElement {
+  return h("p", { class: "error", role: "alert" });
 }
 
 /** A real button with a click handler. */
