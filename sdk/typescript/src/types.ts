@@ -94,6 +94,8 @@ export interface WhoAmI {
   board: string | null;
   role: "admin" | "member" | "bridge" | (string & {}) | null;
   instance_admin: boolean;
+  /** The server's mode. Absent when the server is older than this field. */
+  mode?: "local" | "network";
 }
 
 /** Every error response body. */

@@ -35,6 +35,6 @@ pub use model::{
 pub use wire::{
     BoardSummary, BoardsResponse, ChannelListResponse, ChannelsResponse, CreateBoardRequest,
     ErrorBody, ErrorCode, ErrorDetail, EventsResponse, InviteRequest, InviteResponse, JoinRequest,
-    JoinResponse, MemberInfo, MembersResponse, PostRequest, TokenInfo, TokensResponse, WhoAmI,
-    MAX_WAIT_SECS,
+    JoinResponse, MemberInfo, MembersResponse, PostRequest, ServerMode, TokenInfo, TokensResponse,
+    WhoAmI, MAX_WAIT_SECS,
 };

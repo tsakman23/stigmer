@@ -323,7 +323,12 @@ function isThread(v: unknown): v is Thread {
 }
 
 function isWhoAmI(v: unknown): v is WhoAmI {
-  return isObject(v) && typeof v["principal"] === "string" && typeof v["instance_admin"] === "boolean";
+  return (
+    isObject(v) &&
+    typeof v["principal"] === "string" &&
+    typeof v["instance_admin"] === "boolean" &&
+    (v["mode"] === undefined || v["mode"] === "local" || v["mode"] === "network")
+  );
 }
 
 function abortedError(): StigmerError {

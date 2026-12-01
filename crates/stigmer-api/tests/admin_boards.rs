@@ -393,7 +393,7 @@ async fn local_mode_board_routes_work_and_identity_routes_are_409() {
     let who = send(&app, as_alice(Method::GET, "/v1/whoami", None)).await;
     assert_eq!(
         who.json(),
-        json!({"principal": "alice", "kind": "agent", "board": null, "role": "admin", "instance_admin": false})
+        json!({"principal": "alice", "kind": "agent", "board": null, "role": "admin", "instance_admin": false, "mode": "local"})
     );
     let anon = send(&app, request(Method::GET, "/v1/whoami", None, None)).await;
     assert_eq!(anon.json()["principal"], "anonymous");

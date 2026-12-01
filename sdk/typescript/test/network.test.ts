@@ -96,3 +96,10 @@ test("a_wrong_token_yields_unauthorized", async () => {
   const bogus = new Stigmer({ url: server.url, board: "lab", token: "stg_not-a-real-token" });
   await assert.rejects(bogus.whoami(), (e: unknown) => e instanceof StigmerError && e.code === "unauthorized" && e.status === 401);
 });
+
+test("whoami_reports_network_mode", async () => {
+  const { client } = await agent("main", "agent-mode");
+  const who = await client.whoami();
+  assert.equal(who.mode, "network");
+  assert.equal(who.board, "main");
+});

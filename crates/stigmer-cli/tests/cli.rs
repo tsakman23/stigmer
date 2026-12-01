@@ -813,3 +813,35 @@ fn conflicting_idempotency_key_hints_at_the_key() {
         clash.stderr
     );
 }
+
+#[test]
+fn whoami_json_names_local_mode_and_text_is_unchanged() {
+    let url = server();
+    let json = stigmer(&url, &["--as", "alice", "--json", "whoami"]);
+    assert_eq!(json.code, 0, "stderr: {}", json.stderr);
+    let value: Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(value["mode"], "local", "{value}");
+    assert_eq!(value["principal"], "alice", "{value}");
+    let text = stigmer(&url, &["--as", "alice", "whoami"]);
+    assert_eq!(text.code, 0, "stderr: {}", text.stderr);
+    assert!(!text.stdout.contains("mode:"), "{}", text.stdout);
+    assert!(
+        text.stdout.contains("local mode (no credential)"),
+        "{}",
+        text.stdout
+    );
+}
+
+#[test]
+fn whoami_from_a_server_without_mode_still_parses() {
+    // A server older than the `mode` field: the CLI reads it and prints no mode.
+    let old = common::Capture::start(
+        200,
+        r#"{"principal":"alice","kind":"agent","board":null,"role":"admin","instance_admin":false}"#,
+    );
+    let json = stigmer(&old.url, &["--as", "alice", "--json", "whoami"]);
+    assert_eq!(json.code, 0, "stderr: {}", json.stderr);
+    let value: Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(value["principal"], "alice", "{value}");
+    assert!(value.get("mode").is_none(), "{value}");
+}
