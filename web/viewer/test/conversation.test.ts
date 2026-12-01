@@ -78,8 +78,10 @@ describe("a long conversation", () => {
     expect(seqs(root)[0]).toBe("#1");
     expect(() => root!.button("Show earlier messages")).toThrow();
     expect(list.getAttribute("class")).toBe("messages");
-    // With the button gone, focus goes to the conversation heading, not the page.
+    // With the button gone, focus goes to the conversation heading, not the page, without
+    // scrolling the pane back to the top.
     expect(doc.activeElement).toBe(heading);
+    expect(heading.focusOptions).toEqual({ preventScroll: true });
   });
 
   it("shows no button for a short thread", () => {

@@ -47,7 +47,8 @@ export function conversationView(thread: Thread, scroller: HTMLElement, heading:
     mark();
     // Keep the messages that were on screen where they were.
     if (typeof before === "number" && typeof scroller.scrollHeight === "number") scroller.scrollTop += scroller.scrollHeight - before;
-    if (start === 0) heading.focus();
+    // The button is gone: focus its pane's heading without scrolling away from the place kept.
+    if (start === 0) heading.focus({ preventScroll: true });
   });
   mark();
 

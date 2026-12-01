@@ -127,7 +127,11 @@ export class FakeElement {
     if (!this.disabled) this.dispatch("click");
   }
 
-  focus(): void {
+  /** The options of the last focus() call, such as preventScroll. */
+  focusOptions: { preventScroll?: boolean } | undefined;
+
+  focus(options?: { preventScroll?: boolean }): void {
+    this.focusOptions = options;
     this.owner.activeElement = this;
   }
 

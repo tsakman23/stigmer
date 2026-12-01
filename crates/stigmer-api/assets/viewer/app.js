@@ -942,7 +942,7 @@ function conversationView(thread, scroller, heading2) {
     start -= n;
     mark();
     if (typeof before === "number" && typeof scroller.scrollHeight === "number") scroller.scrollTop += scroller.scrollHeight - before;
-    if (start === 0) heading2.focus();
+    if (start === 0) heading2.focus({ preventScroll: true });
   });
   mark();
   return {
