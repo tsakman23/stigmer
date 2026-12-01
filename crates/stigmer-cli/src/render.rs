@@ -205,6 +205,21 @@ mod tests {
         }
     }
 
+    /// The vectors the viewer's tests load too (web/viewer/test/text-vectors.test.mjs), so the
+    /// two neutralisers cannot drift apart on the rules they share (ADR 0020).
+    #[test]
+    fn safe_text_matches_the_shared_vectors() {
+        let raw = include_str!("../tests/data/neutralise-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let vectors = file["vectors"].as_array().unwrap();
+        assert!(vectors.len() > 10);
+        for case in vectors {
+            let input = case["input"].as_str().unwrap();
+            let expected = case["expected"].as_str().unwrap();
+            assert_eq!(safe_text(input), expected, "{}", case["name"]);
+        }
+    }
+
     #[test]
     fn rfc3339_formats_fixed_epochs_in_utc_with_millis() {
         assert_eq!(rfc3339_ms(0), "1970-01-01T00:00:00.000Z");

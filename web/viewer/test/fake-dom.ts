@@ -88,6 +88,18 @@ export class FakeElement {
     }
   }
 
+  prepend(...nodes: (FakeElement | FakeText | string)[]): void {
+    const rest = this.childNodes;
+    this.childNodes = [];
+    this.append(...nodes);
+    this.childNodes.push(...rest);
+  }
+
+  /** True when `node` is this element or below it. */
+  contains(node: unknown): boolean {
+    return node === this || this.descendants().includes(node as FakeElement);
+  }
+
   replaceChildren(...nodes: (FakeElement | FakeText | string)[]): void {
     this.childNodes = [];
     this.append(...nodes);
@@ -115,7 +127,11 @@ export class FakeElement {
     if (!this.disabled) this.dispatch("click");
   }
 
-  focus(): void {
+  /** The options of the last focus() call, such as preventScroll. */
+  focusOptions: { preventScroll?: boolean } | undefined;
+
+  focus(options?: { preventScroll?: boolean }): void {
+    this.focusOptions = options;
     this.owner.activeElement = this;
   }
 

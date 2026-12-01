@@ -74,6 +74,28 @@ function isScope(v) {
 function isSessionInfo(v) {
   return isObject(v) && typeof v.principal === "string" && isKind(v.kind) && (v.role === null || isRole(v.role)) && isScope(v.scope) && typeof v.csrf === "string" && v.csrf.length > 0 && typeof v.expires_at_ms === "number";
 }
+var isLabel = (v) => isObject(v) && typeof v.key === "string" && typeof v.value === "string";
+function isMessage(v) {
+  return isObject(v) && typeof v.id === "string" && typeof v.board === "string" && typeof v.channel === "string" && typeof v.thread_id === "string" && typeof v.author === "string" && (v.author_kind === void 0 || isKind(v.author_kind)) && typeof v.text === "string" && Array.isArray(v.labels) && v.labels.every(isLabel) && typeof v.at_ms === "number" && typeof v.seq === "number";
+}
+function isThread(v) {
+  return isObject(v) && isMessage(v.root) && Array.isArray(v.replies) && v.replies.every(isMessage);
+}
+function isThreadSummary(v) {
+  return isObject(v) && typeof v.thread_id === "string" && typeof v.channel === "string" && typeof v.root_text_preview === "string" && typeof v.reply_count === "number" && typeof v.last_at_ms === "number";
+}
+function isChannelSummary(v) {
+  return isObject(v) && typeof v.path === "string" && typeof v.thread_count === "number" && typeof v.last_seq === "number";
+}
+var isChannelsBody = (v) => isObject(v) && Array.isArray(v.threads) && v.threads.every(isThreadSummary);
+var isChannelListBody = (v) => isObject(v) && Array.isArray(v.channels) && v.channels.every(isChannelSummary);
+function query(params) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== void 0) q.set(k, String(v));
+  const s = q.toString();
+  return s === "" ? "" : `?${s}`;
+}
+var boardPath = (board) => `/v1/boards/${encodeURIComponent(board)}`;
 function isJoinResponse(v) {
   return isObject(v) && typeof v.token === "string" && v.token.length > 0 && typeof v.board === "string" && isRole(v.role) && isKind(v.kind) && typeof v.expires_at_ms === "number";
 }
@@ -120,6 +142,23 @@ var Api = class {
   /** Redeems an invite for a new member called `name` and a token, returned once. */
   async join(invite, name) {
     return this.#call("POST", "/v1/join", { invite, name }, isJoinResponse);
+  }
+  /** The channels of `board` that hold a thread, in the server's order. */
+  async channelList(board, options = {}) {
+    const path = `${boardPath(board)}/channel-list${query({ prefix: options.prefix, limit: options.limit })}`;
+    return (await this.#call("GET", path, void 0, isChannelListBody)).channels;
+  }
+  /**
+   * The threads of every channel under `prefix` (whole path segments), most recent first.
+   * `before` is the id of the last thread of the previous page.
+   */
+  async threads(board, prefix, options = {}) {
+    const path = `${boardPath(board)}/channels${query({ prefix, limit: options.limit, before: options.before })}`;
+    return (await this.#call("GET", path, void 0, isChannelsBody)).threads;
+  }
+  /** One thread: its root and its replies in log order. */
+  async thread(board, id) {
+    return this.#call("GET", `${boardPath(board)}/threads/${encodeURIComponent(id)}`, void 0, isThread);
   }
   async #call(method, path, body, check) {
     const headers = { accept: "application/json" };
@@ -207,7 +246,22 @@ var MESSAGES = {
   namePrompt: "Choose the name your messages are posted under",
   nameHint: `Lowercase letters, digits, dots, underscores and hyphens, up to ${MAX_NAME_CHARS} characters.`,
   nameInvalid: `Choose a name of lowercase letters, digits, dots, underscores or hyphens, up to ${MAX_NAME_CHARS} characters.`,
-  boardPlaceholder: "The board appears here in the next step."
+  boardsLater: "Boards are chosen in a later step. Sign in with a board's token to read it.",
+  loading: "Loading...",
+  refreshing: "Refreshing...",
+  noChannels: "No channels yet. Messages posted to this board appear here.",
+  noThreads: "No threads in this channel yet.",
+  chooseChannel: "Select a channel to see its threads.",
+  chooseThread: "Select a thread to read it.",
+  channelsFailed: "Could not load channels. Try again.",
+  threadsFailed: "Could not load threads. Try again.",
+  moreThreadsFailed: "Could not load more threads. Try again.",
+  threadFailed: "Could not load this thread. Try again.",
+  boardNotFound: "This board was not found, or you cannot see it.",
+  threadNotFound: "This thread was not found, or you cannot see it.",
+  boardForbidden: "You do not have permission to read this board.",
+  slowDown: "Too many requests. Wait a moment and try again.",
+  unreachableRetry: "Could not reach the server. Check the connection and try again."
 };
 
 // src/session.ts
@@ -396,6 +450,10 @@ function checkAttribute(name, value) {
     throw new Error("h: a script URL value is not allowed");
   }
 }
+function setAttr(el, name, value) {
+  checkAttribute(name, value);
+  el.setAttribute(name.toLowerCase(), value);
+}
 function h(tag, props = null, ...children) {
   const name = tag.toLowerCase();
   if (!TAGS.has(name)) {
@@ -462,6 +520,14 @@ function onEnter(control, fn) {
       fn();
     }
   });
+}
+function readError(err, fallback, notFound = MESSAGES.boardNotFound) {
+  if (err instanceof NotFound) return { text: notFound, retry: false };
+  if (err instanceof Forbidden) return { text: MESSAGES.boardForbidden, retry: false };
+  if (err instanceof Unauthorized) return { text: MESSAGES.sessionEnded, retry: false };
+  if (err instanceof RateLimited) return { text: MESSAGES.slowDown, retry: true };
+  if (err instanceof Network) return { text: MESSAGES.unreachableRetry, retry: true };
+  return { text: fallback, retry: true };
 }
 async function busy(buttons, work) {
   if (buttons.some((b) => b.disabled)) return;
@@ -597,17 +663,529 @@ function nameScreen(store, current) {
   return { root: root2, focus: name };
 }
 
+// src/board.ts
+var THREAD_PAGE = 50;
+var loading = { state: "loading" };
+function begin(previous, keep) {
+  return keep && previous?.state === "ready" ? { state: "ready", value: previous.value, refreshing: true } : loading;
+}
+function failed(now, error) {
+  return now?.state === "ready" ? { state: "ready", value: now.value, refreshing: false, refreshError: error } : { state: "failed", error };
+}
+var ready = (value) => ({ state: "ready", value, refreshing: false });
+var isUnder = (channel, path) => channel === path || channel.startsWith(`${path}/`);
+function mergeThreads(listed, page) {
+  const fresh = new Map(page.map((t) => [t.thread_id, t]));
+  const merged = listed.map((t) => fresh.get(t.thread_id) ?? t);
+  const seen = new Set(listed.map((t) => t.thread_id));
+  for (const t of page) {
+    if (!seen.has(t.thread_id)) {
+      seen.add(t.thread_id);
+      merged.push(t);
+    }
+  }
+  return merged;
+}
+var BoardState = class {
+  constructor(api, board) {
+    this.api = api;
+    this.board = board;
+  }
+  api;
+  board;
+  #s = {
+    channels: loading,
+    channel: null,
+    threads: null,
+    moreThreads: false,
+    more: { state: "idle" },
+    threadId: null,
+    threadChannel: null,
+    thread: null
+  };
+  #listeners = /* @__PURE__ */ new Set();
+  #channelsGen = 0;
+  #threadsGen = 0;
+  #threadGen = 0;
+  get snapshot() {
+    return this.#s;
+  }
+  /** Calls `fn` on every change; returns a function that stops it. */
+  subscribe(fn) {
+    this.#listeners.add(fn);
+    return () => this.#listeners.delete(fn);
+  }
+  #set(patch) {
+    this.#s = { ...this.#s, ...patch };
+    for (const fn of this.#listeners) fn(this.#s);
+  }
+  /**
+   * Loads the channel list (`keep`: showing the old one meanwhile). The selected channel stays
+   * when it is still listed; otherwise the first channel is selected. Never throws.
+   */
+  async loadChannels(keep = false) {
+    const gen = ++this.#channelsGen;
+    this.#set({ channels: begin(this.#s.channels, keep) });
+    let channels;
+    try {
+      channels = await this.api.channelList(this.board);
+    } catch (error) {
+      if (gen === this.#channelsGen) this.#set({ channels: failed(this.#s.channels, error) });
+      return;
+    }
+    if (gen !== this.#channelsGen) return;
+    this.#set({ channels: ready(channels) });
+    const current = this.#s.channel;
+    if (current !== null && channels.some((c) => c.path === current)) return;
+    const first = channels[0];
+    if (first === void 0) {
+      this.#threadsGen++;
+      this.#set({ channel: null, threads: null, moreThreads: false, more: { state: "idle" } });
+      return;
+    }
+    await this.selectChannel(first.path);
+  }
+  /**
+   * Selects `path` and loads its first page of threads. The open thread stays open only if it
+   * belongs under `path`; otherwise the conversation is cleared.
+   */
+  async selectChannel(path) {
+    const open = this.#s.threadChannel;
+    if (open !== null && !isUnder(open, path)) {
+      this.#threadGen++;
+      this.#set({ channel: path, threadId: null, threadChannel: null, thread: null });
+    } else {
+      this.#set({ channel: path });
+    }
+    await this.loadThreads();
+  }
+  /** Loads the first page of the selected channel's threads (`keep`: showing the old ones meanwhile). */
+  async loadThreads(keep = false) {
+    const channel = this.#s.channel;
+    if (channel === null) return;
+    const gen = ++this.#threadsGen;
+    this.#set({ threads: begin(this.#s.threads, keep), moreThreads: keep && this.#s.moreThreads, more: { state: "idle" } });
+    try {
+      const threads = await this.api.threads(this.board, channel, { limit: THREAD_PAGE });
+      if (gen === this.#threadsGen) this.#set({ threads: ready(threads), moreThreads: threads.length === THREAD_PAGE });
+    } catch (error) {
+      if (gen === this.#threadsGen) this.#set({ threads: failed(this.#s.threads, error) });
+    }
+  }
+  /** Loads the next page of threads, before the last one listed. Never throws. */
+  async loadMoreThreads() {
+    const { channel, threads, moreThreads, more } = this.#s;
+    if (channel === null || threads?.state !== "ready" || threads.refreshing || !moreThreads || more.state === "loading") return;
+    const last = threads.value.at(-1);
+    if (last === void 0) return;
+    const gen = this.#threadsGen;
+    this.#set({ more: { state: "loading" } });
+    try {
+      const page = await this.api.threads(this.board, channel, { limit: THREAD_PAGE, before: last.thread_id });
+      if (gen !== this.#threadsGen) return;
+      this.#set({
+        threads: ready(mergeThreads(threads.value, page)),
+        moreThreads: page.length === THREAD_PAGE,
+        more: { state: "idle" }
+      });
+    } catch (error) {
+      if (gen === this.#threadsGen) this.#set({ more: { state: "failed", error } });
+    }
+  }
+  /** Opens thread `id` of `channel` and loads it. Never throws. */
+  async openThread(id, channel) {
+    this.#set({ threadId: id, threadChannel: channel, thread: null });
+    await this.loadThread();
+  }
+  /** Loads the open thread (`keep`: showing the old one meanwhile). */
+  async loadThread(keep = false) {
+    const id = this.#s.threadId;
+    if (id === null) return;
+    const gen = ++this.#threadGen;
+    this.#set({ thread: begin(this.#s.thread, keep) });
+    try {
+      const thread = await this.api.thread(this.board, id);
+      if (gen === this.#threadGen) this.#set({ thread: ready(thread), threadChannel: thread.root.channel });
+    } catch (error) {
+      if (gen === this.#threadGen) this.#set({ thread: failed(this.#s.thread, error) });
+    }
+  }
+  /** Reloads the channel list, the selected channel's threads and the open thread, keeping what is shown meanwhile. */
+  async refresh() {
+    await Promise.all([this.loadChannels(true), this.loadThreads(true), this.loadThread(true)]);
+  }
+};
+
+// src/text.ts
+var FORMAT = /^\p{Cf}$/u;
+function isEscaped(ch) {
+  return needsEscape(ch, ch.codePointAt(0) ?? 0);
+}
+function needsEscape(ch, cp) {
+  if (cp === 10 || cp === 9) return false;
+  if (cp < 32 || cp >= 127 && cp <= 159) return true;
+  if (cp === 8232 || cp === 8233) return true;
+  if (cp >= 55296 && cp <= 57343) return true;
+  if (cp >= 917504 && cp <= 917631) return true;
+  return FORMAT.test(ch);
+}
+function displayText(raw) {
+  const text = raw.replace(/\r\n/g, "\n");
+  const out = [];
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    out.push(needsEscape(ch, cp) ? "\\u{" + cp.toString(16) + "}" : ch);
+  }
+  return out.join("");
+}
+
+// src/ui/format.ts
+var DATE_TIME = new Intl.DateTimeFormat(void 0, { dateStyle: "medium", timeStyle: "short" });
+var count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function timeLabel(atMs) {
+  const date = new Date(atMs);
+  const valid = !Number.isNaN(date.getTime());
+  return h("span", { class: "time", title: valid ? date.toISOString() : "" }, valid ? DATE_TIME.format(date) : "unknown time");
+}
+
+// src/ui/list.ts
+function itemList(entries, spec) {
+  const buttons = /* @__PURE__ */ new Map();
+  const list = h(
+    "ul",
+    { class: "items" },
+    ...entries.map((entry) => {
+      const key = spec.key(entry);
+      const props = { type: "button", class: `item ${spec.kind}` };
+      if (key === spec.current) props["aria-current"] = "true";
+      const button2 = h("button", props, ...spec.content(entry));
+      button2.addEventListener("click", () => spec.onPick(entry));
+      buttons.set(key, button2);
+      return h("li", null, button2);
+    })
+  );
+  return { list, buttons };
+}
+
+// src/ui/channels.ts
+function channelList(channels, selected, onSelect) {
+  return itemList(channels, {
+    key: (c) => c.path,
+    current: selected,
+    kind: "channel",
+    content: (c) => [h("span", { class: "path" }, displayText(c.path)), h("span", { class: "count" }, count(c.thread_count, "thread", "threads"))],
+    onPick: (c) => onSelect(c.path)
+  });
+}
+
+// src/ui/message.ts
+function avatarClass(kind) {
+  switch (kind) {
+    case "human":
+      return "avatar round human";
+    case "agent":
+    case "bridge":
+      return `avatar square ${kind}`;
+    case void 0:
+      return "avatar round neutral";
+  }
+}
+function initial(name) {
+  const first = Array.from(name)[0];
+  return first === void 0 || isEscaped(first) ? "?" : first.toUpperCase();
+}
+function messageItem(m) {
+  const head = h("p", { class: "message-head" }, h("span", { class: "author" }, displayText(m.author)));
+  if (m.author_kind !== void 0) head.append(h("span", { class: "tag kind-tag" }, m.author_kind));
+  head.append(timeLabel(m.at_ms));
+  const main = h("div", { class: "message-main" }, head, h("p", { class: "message-text" }, displayText(m.text)));
+  if (m.labels.length > 0) {
+    main.append(
+      h(
+        "ul",
+        { class: "labels", "aria-label": "Labels" },
+        ...m.labels.map((l) => h("li", { class: "chip" }, `${displayText(l.key)}=${displayText(l.value)}`))
+      )
+    );
+  }
+  return h(
+    "li",
+    { class: "message" },
+    h("div", { class: "gutter" }, h("span", { class: "seq", title: "Position in the board's log" }, `#${m.seq}`)),
+    h("div", { class: avatarClass(m.author_kind), "aria-hidden": "true" }, initial(m.author)),
+    main
+  );
+}
+
+// src/ui/conversation.ts
+var MESSAGE_PAGE = 200;
+function conversationView(thread, scroller, heading2) {
+  let messages = [thread.root, ...thread.replies];
+  let start = Math.max(0, messages.length - MESSAGE_PAGE);
+  const list = h("ol", { class: "messages" }, ...messages.slice(start).map(messageItem));
+  const earlier = h("button", { type: "button", class: "button plain earlier" }, "Show earlier messages");
+  const top = h("div", { class: "earlier-bar" });
+  const root2 = h("div", { class: "conversation" }, top, list);
+  const mark = () => {
+    setAttr(list, "class", start > 0 ? "messages has-earlier" : "messages");
+    if (start > 0) {
+      setAttr(earlier, "aria-label", `Show earlier messages (${start} not shown)`);
+      if (top.childNodes.length === 0) top.append(earlier);
+    } else {
+      top.replaceChildren();
+    }
+  };
+  earlier.addEventListener("click", () => {
+    const n = Math.min(MESSAGE_PAGE, start);
+    const before = scroller.scrollHeight;
+    list.prepend(...messages.slice(start - n, start).map(messageItem));
+    start -= n;
+    mark();
+    if (typeof before === "number" && typeof scroller.scrollHeight === "number") scroller.scrollTop += scroller.scrollHeight - before;
+    if (start === 0) heading2.focus({ preventScroll: true });
+  });
+  mark();
+  return {
+    root: root2,
+    update(next) {
+      const all = [next.root, ...next.replies];
+      if (all.length < messages.length || messages.some((m, i) => all[i]?.id !== m.id)) return false;
+      list.append(...all.slice(messages.length).map(messageItem));
+      messages = all;
+      return true;
+    }
+  };
+}
+
+// src/ui/threads.ts
+function threadList(threads, channel, openId, onOpen) {
+  return itemList(threads, {
+    key: (t) => t.thread_id,
+    current: openId,
+    kind: "thread",
+    content: (t) => {
+      const meta = h("span", { class: "meta" });
+      if (t.channel !== channel) meta.append(h("span", { class: "path" }, displayText(t.channel)));
+      meta.append(h("span", null, count(t.reply_count, "reply", "replies")), timeLabel(t.last_at_ms));
+      return [h("span", { class: "preview" }, displayText(t.root_text_preview)), meta];
+    },
+    onPick: onOpen
+  });
+}
+
+// src/ui/panes.ts
+function narrowWindow() {
+  return globalThis.matchMedia?.("(max-width: 820px)").matches ?? false;
+}
+function makePane({ tag, label, before = [], after = [] }) {
+  const name = label.toLowerCase();
+  const heading2 = h("h2", { id: `${name}-title`, tabindex: "-1" }, label);
+  const sub = h("p", { class: "pane-sub" });
+  const status = h("p", { class: "status", role: "status" });
+  const alert = h("p", { class: "error", role: "alert" });
+  const body = h("div", { class: "pane-body" });
+  const root2 = h(
+    tag,
+    { class: `pane pane-${name}`, "aria-label": label, "aria-busy": "false" },
+    h("div", { class: "pane-head" }, ...before, h("div", { class: "pane-title" }, heading2, sub), ...after),
+    status,
+    alert,
+    body
+  );
+  return { root: root2, heading: heading2, sub, status, alert, body, items: /* @__PURE__ */ new Map(), drawnFrom: null };
+}
+function setLiveText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+function unchanged(pane, inputs) {
+  const last = pane.drawnFrom;
+  if (last !== null && last.length === inputs.length && last.every((x, i) => x === inputs[i])) return true;
+  pane.drawnFrom = inputs;
+  return false;
+}
+function redraw(pane, content, items = /* @__PURE__ */ new Map()) {
+  const active = document.activeElement;
+  const hadFocus = active !== null && pane.body.contains(active);
+  let focusedKey = null;
+  for (const [key, b] of pane.items) if (b === active) focusedKey = key;
+  pane.body.replaceChildren(...content);
+  pane.items = items;
+  if (!hadFocus) return;
+  const next = focusedKey === null ? void 0 : items.get(focusedKey);
+  if (next !== void 0) next.focus();
+  else pane.heading.focus();
+}
+function showProgress(pane, data, extraLoading = false) {
+  const refreshing = data?.state === "ready" && data.refreshing;
+  const loading2 = data?.state === "loading" || extraLoading;
+  setLiveText(pane.status, loading2 ? MESSAGES.loading : refreshing ? MESSAGES.refreshing : "");
+  setAttr(pane.root, "aria-busy", loading2 || refreshing ? "true" : "false");
+}
+function focusItem(pane, key) {
+  const item = key === null ? void 0 : pane.items.get(key);
+  if (item === void 0) pane.heading.focus();
+  else item.focus();
+}
+function backButton(label, onClick) {
+  const el = h("button", { type: "button", class: "button plain back" }, label);
+  el.addEventListener("click", onClick);
+  return el;
+}
+var note = (text) => h("p", { class: "empty" }, text);
+function panesView(state, options = {}) {
+  const narrow = options.narrow ?? narrowWindow;
+  let view = "channels";
+  let conversation = null;
+  const refresh = button("Refresh", () => void state.refresh(), "plain");
+  const channelsPane = makePane({ tag: "nav", label: "Channels", after: [refresh] });
+  const threadsPane = makePane({ tag: "section", label: "Threads", before: [backButton("Back to channels", () => back())] });
+  const conversationPane = makePane({ tag: "section", label: "Conversation", before: [backButton("Back to threads", () => back())] });
+  const root2 = h("div", { class: "panes", "data-view": view }, channelsPane.root, threadsPane.root, conversationPane.root);
+  const show = (next) => {
+    view = next;
+    setAttr(root2, "data-view", view);
+  };
+  const back = () => {
+    const s = state.snapshot;
+    if (view === "conversation") {
+      show("threads");
+      focusItem(threadsPane, s.threadId);
+    } else if (view === "threads") {
+      show("channels");
+      focusItem(channelsPane, s.channel);
+    }
+  };
+  root2.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && narrow() && view !== "channels") {
+      event.preventDefault();
+      back();
+    }
+  });
+  const selectChannel = (path) => {
+    void state.selectChannel(path);
+    if (narrow()) {
+      show("threads");
+      threadsPane.heading.focus();
+    }
+  };
+  const openThread = (t) => {
+    void state.openThread(t.thread_id, t.channel);
+    show("conversation");
+    conversationPane.heading.focus();
+  };
+  const showFailure = (pane, error, words, retry, kept = false) => {
+    const e = readError(error, words.fallback, words.notFound);
+    setLiveText(pane.alert, e.text);
+    if (kept) return;
+    const again = button("Try again", () => {
+      pane.heading.focus();
+      void retry();
+    }, "plain");
+    redraw(pane, e.retry ? [again] : []);
+  };
+  const loadMore = () => {
+    const before = state.snapshot.threads;
+    const n = before?.state === "ready" ? before.value.length : 0;
+    void state.loadMoreThreads().then(() => {
+      const after = state.snapshot.threads;
+      const next = after?.state === "ready" ? after.value[n] : void 0;
+      if (next !== void 0) threadsPane.items.get(next.thread_id)?.focus();
+    });
+  };
+  const drawChannels = (s) => {
+    const c = s.channels;
+    showProgress(channelsPane, c);
+    const words = { fallback: MESSAGES.channelsFailed };
+    if (c.state === "ready" && c.refreshError !== void 0) showFailure(channelsPane, c.refreshError, words, () => state.loadChannels(), true);
+    else if (c.state !== "failed") setLiveText(channelsPane.alert, "");
+    if (unchanged(channelsPane, [c.state, c.state === "ready" ? c.value : c, s.channel])) return;
+    if (c.state === "failed") return showFailure(channelsPane, c.error, words, () => state.loadChannels());
+    if (c.state === "loading") return redraw(channelsPane, []);
+    if (c.value.length === 0) return redraw(channelsPane, [note(MESSAGES.noChannels)]);
+    const { list, buttons } = channelList(c.value, s.channel, selectChannel);
+    redraw(channelsPane, [list], buttons);
+  };
+  const drawThreads = (s) => {
+    setLiveText(threadsPane.sub, s.channel === null ? "" : displayText(s.channel));
+    const t = s.threads;
+    showProgress(threadsPane, t, s.more.state === "loading");
+    const words = { fallback: MESSAGES.threadsFailed };
+    if (t?.state === "ready" && t.refreshError !== void 0) showFailure(threadsPane, t.refreshError, words, () => state.loadThreads(), true);
+    else if (t?.state === "ready" && s.more.state === "failed") setLiveText(threadsPane.alert, MESSAGES.moreThreadsFailed);
+    else if (t?.state !== "failed") setLiveText(threadsPane.alert, "");
+    if (unchanged(threadsPane, [s.channel, t?.state, t?.state === "ready" ? t.value : t, s.moreThreads, s.more.state, s.threadId])) return;
+    if (t === null) return redraw(threadsPane, [note(MESSAGES.chooseChannel)]);
+    if (t.state === "failed") return showFailure(threadsPane, t.error, words, () => state.loadThreads());
+    if (t.state === "loading") return redraw(threadsPane, []);
+    if (t.value.length === 0) return redraw(threadsPane, [note(MESSAGES.noThreads)]);
+    const { list, buttons } = threadList(t.value, s.channel, s.threadId, openThread);
+    const content = [list];
+    if (s.moreThreads) {
+      const more = button(s.more.state === "failed" ? "Try loading more again" : "Load more", loadMore, "plain");
+      more.disabled = s.more.state === "loading";
+      content.push(h("div", { class: "more" }, more));
+    }
+    redraw(threadsPane, content, buttons);
+  };
+  const drawConversation = (s) => {
+    const t = s.thread;
+    showProgress(conversationPane, t);
+    const words = { fallback: MESSAGES.threadFailed, notFound: MESSAGES.threadNotFound };
+    if (t?.state === "ready" && t.refreshError !== void 0) showFailure(conversationPane, t.refreshError, words, () => state.loadThread(), true);
+    else if (t?.state !== "failed") setLiveText(conversationPane.alert, "");
+    if (unchanged(conversationPane, [s.threadId, t?.state, t?.state === "ready" ? t.value : t])) return;
+    if (s.threadId === null) {
+      conversation = null;
+      setLiveText(conversationPane.sub, "");
+      return redraw(conversationPane, [note(MESSAGES.chooseThread)]);
+    }
+    if (t === null || t.state === "loading") {
+      conversation = null;
+      return redraw(conversationPane, []);
+    }
+    if (t.state === "failed") {
+      conversation = null;
+      return showFailure(conversationPane, t.error, words, () => state.loadThread());
+    }
+    const thread = t.value;
+    setLiveText(conversationPane.sub, `${displayText(thread.root.channel)} · ${count(thread.replies.length, "reply", "replies")}`);
+    if (conversation !== null && conversation.id === s.threadId && conversation.view.update(thread)) return;
+    conversation = { id: s.threadId, view: conversationView(thread, conversationPane.root, conversationPane.heading) };
+    redraw(conversationPane, [conversation.view.root]);
+  };
+  const draw = (s) => {
+    drawChannels(s);
+    drawThreads(s);
+    drawConversation(s);
+  };
+  state.subscribe(draw);
+  draw(state.snapshot);
+  return root2;
+}
+
 // src/ui/shell.ts
 function scopeText(state) {
   if (state.mode === "local") return "local mode";
-  if (state.me?.scope === "board" && state.me.board !== void 0) return `board ${state.me.board}`;
+  if (state.me?.scope === "board" && state.me.board !== void 0) return `board ${displayText(state.me.board)}`;
   return "whole server";
 }
-function shellScreen(store, state) {
+function boardOf(state) {
+  if (state.mode === "local") return "main";
+  return state.me?.scope === "board" ? state.me.board ?? null : null;
+}
+function boardBody(store, state, options) {
+  const board = boardOf(state);
+  if (board === null) return h("p", { class: "placeholder" }, MESSAGES.boardsLater);
+  const boardState = new BoardState(store.api, board);
+  const view = panesView(boardState, options);
+  void boardState.loadChannels();
+  return view;
+}
+function shellScreen(store, state, options = {}) {
   const error = alertLine();
   const title = heading(scopeText(state), { class: "scope" });
   const me = state.me;
-  const who = h("span", { class: "you" }, "you: ", h("strong", null, me?.principal ?? "unknown"));
+  const who = h("span", { class: "you" }, "you: ", h("strong", null, displayText(me?.principal ?? "unknown")));
   if (me?.kind !== void 0) who.append(" ", h("span", { class: "tag" }, me.kind));
   const leave = state.mode === "local" ? button("Change name", () => void store.signOut(), "plain") : button(
     "Sign out",
@@ -633,7 +1211,7 @@ function shellScreen(store, state) {
       who,
       leave
     ),
-    h("main", { class: "board" }, error, h("p", { class: "placeholder" }, MESSAGES.boardPlaceholder))
+    h("main", { class: "board" }, error, boardBody(store, state, options))
   );
   return { root: root2, focus: title };
 }
@@ -729,7 +1307,7 @@ function mount(root2, store, host) {
         signedOut(phase.notice);
         return;
       case "signed-in":
-        show(shellScreen(store, phase.state));
+        show(shellScreen(store, phase.state, host.narrow === void 0 ? {} : { narrow: host.narrow }));
         return;
     }
   };

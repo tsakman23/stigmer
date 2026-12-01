@@ -1,4 +1,5 @@
-// The viewer's client for the server's web API: whoami, browser sessions (ADR 0018) and join.
+// The viewer's client for the server's web API: whoami, browser sessions (ADR 0018), join and the
+// board reads (channel list, threads, a thread).
 //
 // The page never holds a credential after sign-in: the server keeps the session in an HttpOnly
 // cookie the browser sends by itself (`credentials: "same-origin"`), and the page only keeps the
@@ -18,10 +19,24 @@
 // policy allows connections to 'self' only (ADR 0018, ADR 0019). Talking to another origin needs
 // a later, explicit decision on both sides.
 
-import type { WhoAmI as SdkWhoAmI } from "../../../sdk/typescript/src/types";
+import type {
+  ChannelSummary as SdkChannelSummary,
+  Label as SdkLabel,
+  Message as SdkMessage,
+  Thread as SdkThread,
+  ThreadSummary as SdkThreadSummary,
+  WhoAmI as SdkWhoAmI,
+} from "../../../sdk/typescript/src/types";
 
 /** `GET /v1/whoami`, as the SDK types it. */
 export type WhoAmI = SdkWhoAmI;
+
+/** Board reads, as the SDK types them. Text, labels and names in them are untrusted data. */
+export type Label = SdkLabel;
+export type Message = SdkMessage;
+export type Thread = SdkThread;
+export type ThreadSummary = SdkThreadSummary;
+export type ChannelSummary = SdkChannelSummary;
 
 /** The server's mode, as whoami names it. */
 export type Mode = NonNullable<WhoAmI["mode"]>;
@@ -167,6 +182,59 @@ function isSessionInfo(v: unknown): v is SessionInfo {
   );
 }
 
+const isLabel = (v: unknown): v is Label => isObject(v) && typeof v.key === "string" && typeof v.value === "string";
+
+function isMessage(v: unknown): v is Message {
+  return (
+    isObject(v) &&
+    typeof v.id === "string" &&
+    typeof v.board === "string" &&
+    typeof v.channel === "string" &&
+    typeof v.thread_id === "string" &&
+    typeof v.author === "string" &&
+    (v.author_kind === undefined || isKind(v.author_kind)) &&
+    typeof v.text === "string" &&
+    Array.isArray(v.labels) &&
+    v.labels.every(isLabel) &&
+    typeof v.at_ms === "number" &&
+    typeof v.seq === "number"
+  );
+}
+
+function isThread(v: unknown): v is Thread {
+  return isObject(v) && isMessage(v.root) && Array.isArray(v.replies) && v.replies.every(isMessage);
+}
+
+function isThreadSummary(v: unknown): v is ThreadSummary {
+  return (
+    isObject(v) &&
+    typeof v.thread_id === "string" &&
+    typeof v.channel === "string" &&
+    typeof v.root_text_preview === "string" &&
+    typeof v.reply_count === "number" &&
+    typeof v.last_at_ms === "number"
+  );
+}
+
+function isChannelSummary(v: unknown): v is ChannelSummary {
+  return isObject(v) && typeof v.path === "string" && typeof v.thread_count === "number" && typeof v.last_seq === "number";
+}
+
+const isChannelsBody = (v: unknown): v is { threads: ThreadSummary[] } =>
+  isObject(v) && Array.isArray(v.threads) && v.threads.every(isThreadSummary);
+const isChannelListBody = (v: unknown): v is { channels: ChannelSummary[] } =>
+  isObject(v) && Array.isArray(v.channels) && v.channels.every(isChannelSummary);
+
+/** A query string from the parameters that are set, with a leading "?" when there are any. */
+function query(params: Record<string, string | number | undefined>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined) q.set(k, String(v));
+  const s = q.toString();
+  return s === "" ? "" : `?${s}`;
+}
+
+const boardPath = (board: string): string => `/v1/boards/${encodeURIComponent(board)}`;
+
 function isJoinResponse(v: unknown): v is JoinResponse {
   return (
     isObject(v) &&
@@ -232,6 +300,26 @@ export class Api {
   /** Redeems an invite for a new member called `name` and a token, returned once. */
   async join(invite: string, name: string): Promise<JoinResponse> {
     return this.#call("POST", "/v1/join", { invite, name }, isJoinResponse);
+  }
+
+  /** The channels of `board` that hold a thread, in the server's order. */
+  async channelList(board: string, options: { prefix?: string; limit?: number } = {}): Promise<ChannelSummary[]> {
+    const path = `${boardPath(board)}/channel-list${query({ prefix: options.prefix, limit: options.limit })}`;
+    return (await this.#call("GET", path, undefined, isChannelListBody)).channels;
+  }
+
+  /**
+   * The threads of every channel under `prefix` (whole path segments), most recent first.
+   * `before` is the id of the last thread of the previous page.
+   */
+  async threads(board: string, prefix: string, options: { limit?: number; before?: string } = {}): Promise<ThreadSummary[]> {
+    const path = `${boardPath(board)}/channels${query({ prefix, limit: options.limit, before: options.before })}`;
+    return (await this.#call("GET", path, undefined, isChannelsBody)).threads;
+  }
+
+  /** One thread: its root and its replies in log order. */
+  async thread(board: string, id: string): Promise<Thread> {
+    return this.#call("GET", `${boardPath(board)}/threads/${encodeURIComponent(id)}`, undefined, isThread);
   }
 
   async #call<T>(

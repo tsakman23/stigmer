@@ -1,6 +1,8 @@
 // Pieces every screen uses: the brand, a panel with a heading, labelled fields, the alert line.
 
 import { h } from "../dom";
+import { Forbidden, Network, NotFound, RateLimited, Unauthorized } from "../api";
+import { MESSAGES } from "../messages";
 
 /**
  * A screen: its root element, what gets the keyboard focus when it appears (its first field, or
@@ -85,6 +87,20 @@ export function onEnter(control: HTMLElement, fn: () => void): void {
       fn();
     }
   });
+}
+
+/**
+ * Plain words for a failed board read, and whether trying again can help. `fallback` names
+ * what failed; `notFound` is said for a 404.
+ */
+export function readError(err: unknown, fallback: string, notFound: string = MESSAGES.boardNotFound): { text: string; retry: boolean } {
+  if (err instanceof NotFound) return { text: notFound, retry: false };
+  if (err instanceof Forbidden) return { text: MESSAGES.boardForbidden, retry: false };
+  // The app has already gone back to sign-in; this is only seen if it has not.
+  if (err instanceof Unauthorized) return { text: MESSAGES.sessionEnded, retry: false };
+  if (err instanceof RateLimited) return { text: MESSAGES.slowDown, retry: true };
+  if (err instanceof Network) return { text: MESSAGES.unreachableRetry, retry: true };
+  return { text: fallback, retry: true };
 }
 
 /** Disables `buttons` while `work` runs, so a request is not sent twice. */

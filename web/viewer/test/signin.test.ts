@@ -46,7 +46,8 @@ describe("network sign-in", () => {
     expect(text).toContain("board main");
     expect(text).toContain("you: alice human");
     expect(text).toContain("Sign out");
-    expect(text).toContain("The board appears here in the next step.");
+    // The board's panes open on the session's board.
+    expect(h.calls.map((c) => `${c.method} ${c.url}`)).toContain("GET /v1/boards/main/channel-list");
     expect(h.store.phase).toMatchObject({ kind: "signed-in", state: { mode: "network" } });
     expect(leaks(h, TOKEN)).toEqual([]);
   });
@@ -57,6 +58,20 @@ describe("network sign-in", () => {
     h.type("token", TOKEN);
     await h.enter("token");
     expect(h.text()).toContain("you: alice human");
+  });
+
+  it("shows the board and the name in the header through the same safe text as messages", async () => {
+    const h = harness({
+      ...SIGNED_OUT,
+      "POST /v1/session": { status: 200, body: { ...SESSION_ALICE, principal: "al\u{202E}ice", scope: { board: "ma\u{200B}in" } } },
+    });
+    await h.load();
+    h.type("token", TOKEN);
+    await h.click("Sign in");
+    const header = h.root.descendants().find((e) => e.tagName === "header")!;
+    expect(header.textContent).toContain("board ma\\u{200b}in");
+    expect(header.textContent).toContain("you: al\\u{202e}ice");
+    expect(header.textContent).not.toContain("\u{202E}");
   });
 
   it("names the whole server for the instance credential", async () => {
@@ -117,7 +132,12 @@ describe("network sign-in", () => {
     });
     await h.load();
     expect(h.text()).toContain("you: alice human");
-    expect(h.calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET /v1/whoami", "GET /v1/session"]);
+    // Then the board opens: its channel list (this fake server has none, so nothing more).
+    expect(h.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET /v1/whoami",
+      "GET /v1/session",
+      "GET /v1/boards/main/channel-list",
+    ]);
   });
 
   it("renders server-supplied names with markup as text", async () => {
@@ -204,7 +224,8 @@ describe("after sign-in", () => {
     h.routes["DELETE /v1/session"] = "unreachable";
     await h.click("Sign out");
     expect(h.store.phase.kind).toBe("signed-in");
-    expect(h.root.alerts()).toEqual(["Could not reach the server."]);
+    // The shell's own alert line comes first; the panes have their own.
+    expect(h.root.alerts()[0]).toBe("Could not reach the server.");
   });
 
   it("keeps the request token when sign-out fails, so a retry still sends it", async () => {

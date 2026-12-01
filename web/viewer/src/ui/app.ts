@@ -17,6 +17,8 @@ export type Host = {
   events?: Pick<Document, "addEventListener" | "visibilityState">;
   /** How long after a screen appears its message is announced (ms); tests use 0. */
   announceDelayMs?: number;
+  /** Whether the window is narrow (one pane at a time); the browser's media query by default. */
+  narrow?: () => boolean;
 };
 
 /** Long enough for screen readers to see the empty alert line before its text arrives. */
@@ -76,7 +78,7 @@ export function mount(root: HTMLElement, store: SessionStore, host: Host): void 
         signedOut(phase.notice);
         return;
       case "signed-in":
-        show(shellScreen(store, phase.state));
+        show(shellScreen(store, phase.state, host.narrow === undefined ? {} : { narrow: host.narrow }));
         return;
     }
   };

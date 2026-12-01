@@ -10,7 +10,18 @@ import { FakeElement, fakeDocument, type FakeDocument } from "./fake-dom";
 
 export type Call = { method: string; url: string; headers: Record<string, string>; body: string | null; init: RequestInit };
 export type Reply = { status: number; body?: unknown } | "unreachable";
-export type Routes = Record<string, Reply | ((call: Call) => Reply)>;
+/** A reply the test sends by hand, to hold a request open; settle() does not wait for it. */
+export type Held = { held: true; promise: Promise<Reply>; release(reply: Reply): void };
+export type Routes = Record<string, Reply | Held | ((call: Call) => Reply | Promise<Reply>)>;
+
+/** A route that answers only when the test calls release(reply). */
+export function held(): Held {
+  let release!: (reply: Reply) => void;
+  const promise = new Promise<Reply>((resolve) => (release = resolve));
+  return { held: true, promise, release };
+}
+
+const isHeld = (route: unknown): route is Held => typeof route === "object" && route !== null && "held" in route;
 
 export { CSRF, INVITE, JOINED, NEW_TOKEN, SESSION_ALICE, TOKEN, WHOAMI_ALICE, WHOAMI_LOCAL } from "./fixtures";
 
@@ -37,13 +48,30 @@ export function fakeStorage(initial: Record<string, string> = {}) {
 
 export type Harness = ReturnType<typeof harness>;
 
-/** Lets every pending promise and timer callback run. */
+/** What the fake server of the newest harness is doing, for settle(). */
+const server = { calls: [] as Call[], inFlight: 0, heldInFlight: 0 };
+
+const turn = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+const quiet = (): boolean => server.inFlight === server.heldInFlight;
+
+/**
+ * Waits until the page has nothing left to do: no request in flight except held ones, and a
+ * whole turn of the task queue (answers being parsed, the next request of a chain, a zero-delay
+ * announcement) that starts nothing new. Fails instead of waiting forever.
+ */
 export const settle = async (): Promise<void> => {
-  // A few turns of the task queue: fetch answers, then the screen's zero-delay announcement.
-  for (let i = 0; i < 3; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  for (let i = 0; i < 200; i++) {
+    const before = server.calls.length;
+    await turn();
+    if (quiet() && server.calls.length === before) {
+      await turn();
+      if (quiet() && server.calls.length === before) return;
+    }
+  }
+  throw new Error("settle: the page was still busy after 200 turns");
 };
 
-export function harness(routes: Routes, saved: Record<string, string> = {}) {
+export function harness(routes: Routes, saved: Record<string, string> = {}, options: { narrow?: boolean } = {}) {
   const doc: FakeDocument = fakeDocument();
   vi.stubGlobal("document", doc);
   const local = fakeStorage(saved);
@@ -59,6 +87,9 @@ export function harness(routes: Routes, saved: Record<string, string> = {}) {
     vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void consoleCalls.push(args));
   }
   const calls: Call[] = [];
+  server.calls = calls;
+  server.inFlight = 0;
+  server.heldInFlight = 0;
   const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const headers = { ...(init.headers as Record<string, string>) };
     const call: Call = {
@@ -70,7 +101,16 @@ export function harness(routes: Routes, saved: Record<string, string> = {}) {
     };
     calls.push(call);
     const route = routes[`${call.method} ${call.url}`];
-    const reply = typeof route === "function" ? route(call) : route;
+    server.inFlight++;
+    const holding = isHeld(route);
+    if (holding) server.heldInFlight++;
+    let reply: Reply | undefined;
+    try {
+      reply = holding ? await route.promise : typeof route === "function" ? await route(call) : route;
+    } finally {
+      server.inFlight--;
+      if (holding) server.heldInFlight--;
+    }
     if (reply === undefined) return new Response("{}", { status: 404 });
     if (reply === "unreachable") throw new TypeError("Failed to fetch");
     return new Response(reply.body === undefined ? null : JSON.stringify(reply.body), {
@@ -82,7 +122,8 @@ export function harness(routes: Routes, saved: Record<string, string> = {}) {
   const copy = vi.fn(async (text: string) => void copied.push(text));
   const root = doc.createElement("div");
   const store = new SessionStore(new Api("", fetchFn));
-  mount(root as unknown as HTMLElement, store, { copy, events: doc as unknown as Document, announceDelayMs: 0 });
+  const narrow = options.narrow ?? false;
+  mount(root as unknown as HTMLElement, store, { copy, events: doc as unknown as Document, announceDelayMs: 0, narrow: () => narrow });
 
   return {
     doc,
