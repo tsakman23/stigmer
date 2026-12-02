@@ -46,6 +46,8 @@ var BoardExists = class extends Conflict {
 };
 var BoardProtected = class extends Conflict {
 };
+var NeedsNetworkMode = class extends Conflict {
+};
 var BadRequest = class extends ApiError {
   constructor(status, kind = "bad_request") {
     super(kind, status);
@@ -132,6 +134,12 @@ var isChannelListBody = (v) => isObject(v) && Array.isArray(v.channels) && v.cha
 function isJoinResponse(v) {
   return isObject(v) && typeof v.token === "string" && v.token.length > 0 && typeof v.board === "string" && isRole(v.role) && isKind(v.kind) && typeof v.expires_at_ms === "number";
 }
+var isSeen = (v) => v === null || typeof v === "number";
+var isMemberInfo = (v) => isObject(v) && typeof v.name === "string" && isKind(v.kind) && isRole(v.role) && isSeen(v.last_seen_ms);
+var isMembersBody = (v) => isObject(v) && Array.isArray(v.members) && v.members.every(isMemberInfo);
+var isTokenInfo = (v) => isObject(v) && typeof v.id === "string" && typeof v.principal === "string" && isRole(v.role) && typeof v.expires_at_ms === "number" && typeof v.revoked === "boolean" && isSeen(v.last_seen_ms);
+var isTokensBody = (v) => isObject(v) && Array.isArray(v.tokens) && v.tokens.every(isTokenInfo);
+var isInviteCreated = (v) => isObject(v) && typeof v.invite === "string" && v.invite.length > 0 && typeof v.expires_at_ms === "number";
 
 // src/api.ts
 function retryAfter(response) {
@@ -271,6 +279,48 @@ var Api = class {
       return await this.#call("POST", `${boardPath(board)}/archive`, isBoardInfo);
     } catch (err) {
       throw conflictAs(err, () => new BoardProtected());
+    }
+  }
+  // Members, invites and tokens (a board admin of that board; network mode only, where a local
+  // server answers 409, given as `NeedsNetworkMode`). A 403 is `Forbidden`, a board the caller
+  // cannot see `NotFound`.
+  /** The members of `board`, by name. */
+  async members(board) {
+    return (await this.#manage("GET", `${boardPath(board)}/members`, isMembersBody)).members;
+  }
+  /**
+   * Removes the member `name` from `board`: every token of theirs on the board is revoked in the
+   * same step, so every session started with one ends. An unknown member is `NotFound`.
+   */
+  async removeMember(board, name) {
+    await this.#manage("DELETE", `${boardPath(board)}/members/${encodeURIComponent(name)}`, null);
+  }
+  /**
+   * Mints a single-use invite into `board`. The answer holds the invite's secret, the only copy:
+   * the caller shows it once and keeps it nowhere else. A request the server refuses (a kind and
+   * role that do not go together, minutes out of range) is `InvalidInput` with its explanation.
+   */
+  async createInvite(board, request) {
+    const body = { kind: request.kind, role: request.role, expires_in_minutes: request.expires_in_minutes };
+    return this.#manage("POST", `${boardPath(board)}/invites`, isInviteCreated, { body });
+  }
+  /** The tokens of `board`, oldest first, revoked ones included: metadata only, never a secret. */
+  async tokens(board) {
+    return (await this.#manage("GET", `${boardPath(board)}/tokens`, isTokensBody)).tokens;
+  }
+  /**
+   * Revokes the token `id` of `board`, which ends every session started with it. Revoking a
+   * revoked token succeeds; an unknown id, or another board's, is `NotFound`.
+   */
+  async revokeToken(board, id) {
+    await this.#manage("DELETE", `${boardPath(board)}/tokens/${encodeURIComponent(id)}`, null);
+  }
+  /** A members, invites or tokens call: a plain 409 there means the server is in local mode. */
+  async #manage(method, path, check, options = {}) {
+    try {
+      return await this.#call(method, path, check, options);
+    } catch (err) {
+      throw conflictAs(err, () => new NeedsNetworkMode());
     }
   }
   /** Starts a new thread in `channel` (which need not exist yet: a channel exists once it has a thread). */
