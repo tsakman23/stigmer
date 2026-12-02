@@ -13,8 +13,10 @@
 // The checks the server makes (compose.ts) are made first, with the same limits; the counter
 // shows from 90% of the limit and is announced only when it crosses 90% and 100%.
 //
-// Layout: the fields scroll inside the composer, and a footer with the alert, Send and the
-// counter stays at its bottom, so Send is reachable however short the window. The keyboard
+// Layout: the fields scroll inside the composer, and a footer with the alert and one action row
+// (the Labels button, the chips, the counter and Send) stays at its bottom, so Send is reachable
+// however short the window. The label field lives in a popover the Labels button opens
+// (label-chips.ts); it closes after a send and when another thread opens. The keyboard
 // hint is part of the text field's description and shows only while the text field has focus.
 //
 // On an archived board everything is disabled and the alert line gives the reason. What is
@@ -42,6 +44,7 @@ import { h, setAttr } from "../dom";
 import { realTimers, type Timers } from "../env";
 import { COUNTER_FROM, LIMITS, charCount } from "../limits";
 import { MESSAGES } from "../messages";
+import { displayText } from "../text";
 import { labelChips } from "./label-chips";
 import { button } from "./parts";
 
@@ -84,8 +87,6 @@ export function composerView(state: BoardState, deps: ComposeDeps, hooks: Compos
   /** The targets (by targetKey) with a send under way. */
   const sending = new Set<string>();
   let level: Level = "under";
-  /** The alert says why a label was refused: editing the label field clears it. */
-  let labelError = false;
 
   const text = h("textarea", { id: "compose-text", name: "compose-text", rows: "2", "aria-describedby": "compose-counter compose-send-hint" }) as HTMLTextAreaElement;
   const textLabel = h("label", { for: "compose-text" }, MESSAGES.replyLabel);
@@ -112,13 +113,10 @@ export function composerView(state: BoardState, deps: ComposeDeps, hooks: Compos
   const said = h("p", { class: "visually-hidden", role: "status" });
   const send = button(MESSAGES.send, () => void submit());
   const hint = h("p", { id: "compose-send-hint", class: "hint send-hint" }, MESSAGES.sendHint);
-  const chips = labelChips(
-    () => addLabel(),
-    (i) => removeLabel(i),
-  );
+  const chips = labelChips({ onAdd: () => addLabel(), onRemove: (i) => removeLabel(i), keepOpenOn: [send], fallbackFocus: text });
   const fields = h("div", { class: "composer-fields" });
   const foot = h("div", { class: "composer-foot" });
-  const sendRow = h("div", { class: "composer-send" }, send, counter);
+  const actions = h("div", { class: "composer-send" }, chips.root, chips.list, counter, send);
   const root = h("section", { class: "composer", "aria-label": MESSAGES.replyRegion, "aria-busy": "false" });
   const newThread = button(MESSAGES.newThread, () => enterNewThread(), "plain");
 
@@ -163,7 +161,7 @@ export function composerView(state: BoardState, deps: ComposeDeps, hooks: Compos
   /** Lays the composer out for the current target and fills it from that target's draft. */
   const layout = (): void => {
     const d = draft();
-    labelError = false;
+    chips.close();
     if (d === null) {
       // Nothing to post to; on an archived board the reason still shows.
       foot.replaceChildren(alert);
@@ -179,15 +177,16 @@ export function composerView(state: BoardState, deps: ComposeDeps, hooks: Compos
     chips.draw(d.labels);
     alert.textContent = d.error ?? "";
     updateCounter(false);
-    fields.replaceChildren(...(mode === "new" ? [head, channelField] : []), textLabel, text, chips.root);
-    foot.replaceChildren(alert, sendRow, hint);
+    fields.replaceChildren(...(mode === "new" ? [head, channelField] : []), textLabel, text);
+    // The hint shows only while the text has focus, so it sits above the action row: a click on
+    // Labels or Send blurs the text and hides it, and nothing under the pointer may move then.
+    foot.replaceChildren(hint, alert, actions);
     root.replaceChildren(fields, foot, said);
     applyLocks();
   };
 
   const showError = (message: string, focus: HTMLElement | null): void => {
     alert.textContent = message;
-    labelError = false;
     focus?.focus();
   };
 
@@ -199,14 +198,12 @@ export function composerView(state: BoardState, deps: ComposeDeps, hooks: Compos
     if (raw.trim() === "") return true;
     const parsed = parseLabel(raw, d.labels);
     if ("error" in parsed) {
-      showError(parsed.error, chips.input);
-      labelError = true;
+      chips.refuse(parsed.error);
       return false;
     }
     if ("label" in parsed) d.labels = [...d.labels, parsed.label];
     d.labelInput = "";
     chips.input.value = "";
-    alert.textContent = d.error ?? "";
     chips.draw(d.labels);
     chips.input.focus();
     return true;
@@ -239,7 +236,13 @@ export function composerView(state: BoardState, deps: ComposeDeps, hooks: Compos
     const t = target();
     const d = draft();
     if (t === null || d === null || archived || sending.has(targetKey(t))) return;
-    if (chips.input.value.trim() !== "" && !addLabel()) return;
+    // A label typed but not added is never posted unseen: with the popover open Send adds it as a
+    // chip; with the popover closed Send stops and shows it.
+    const pending = chips.input.value.trim();
+    if (pending !== "") {
+      if (!chips.isOpen) return chips.refuse(MESSAGES.pendingLabel(displayText(pending)));
+      if (!addLabel()) return;
+    }
     const problem = t.kind === "new" ? channelProblem(d.channel) : null;
     if (problem !== null) return showError(problem, channel);
     const textIssue = textProblem(d.text);
@@ -316,10 +319,6 @@ export function composerView(state: BoardState, deps: ComposeDeps, hooks: Compos
   chips.input.addEventListener("input", () => {
     const d = draft();
     if (d !== null) d.labelInput = chips.input.value;
-    if (labelError && !archived) {
-      labelError = false;
-      alert.textContent = d?.error ?? "";
-    }
   });
   chips.input.addEventListener("keydown", (event) => {
     const e = event as KeyboardEvent;
@@ -345,6 +344,7 @@ export function composerView(state: BoardState, deps: ComposeDeps, hooks: Compos
     root,
     newThread,
     dispose(): void {
+      chips.close();
       stop();
     },
   };

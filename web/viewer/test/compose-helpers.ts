@@ -160,6 +160,21 @@ export const chipTexts = (h: Harness): string[] =>
     .filter((e) => e.getAttribute("class") === "chip-text")
     .map((e) => e.textContent);
 
+/** The Labels button, whatever count it shows. */
+export const labelsButton = (h: Harness) => {
+  const found = composer(h)
+    .descendants()
+    .find((e) => e.tagName === "button" && (e.getAttribute("class") ?? "").includes("labels-toggle"));
+  if (found === undefined) throw new Error("no Labels button");
+  return found;
+};
+
+/** Opens the labels popover (as a click on the Labels button) unless it is open already. */
+export function openLabels(h: Harness): void {
+  const toggle = labelsButton(h);
+  if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
+}
+
 /** The Send button, whatever it reads now. */
 export const sendButton = (h: Harness) => {
   const found = composer(h)

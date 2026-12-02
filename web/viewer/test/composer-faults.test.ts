@@ -19,6 +19,7 @@ import {
   composerStatus,
   fill,
   openFirstThread,
+  openLabels,
   press,
   sendButton,
 } from "./compose-helpers";
@@ -103,6 +104,7 @@ describe("a post the server does not answer", () => {
     const hold = held();
     h.routes[POST_URL] = hold;
     fill(h, "compose-text", "did it land?");
+    openLabels(h);
     fill(h, "compose-label", "k=v");
     await press(h, "compose-label");
     await h.click("Send");

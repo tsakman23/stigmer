@@ -21,7 +21,9 @@ export type FakeEvent = {
   shiftKey?: boolean;
   target: unknown;
   defaultPrevented: boolean;
+  propagationStopped: boolean;
   preventDefault(): void;
+  stopPropagation(): void;
 };
 
 function event(type: string, target: unknown, init: KeyInit = {}): FakeEvent {
@@ -30,8 +32,12 @@ function event(type: string, target: unknown, init: KeyInit = {}): FakeEvent {
     ...init,
     target,
     defaultPrevented: false,
+    propagationStopped: false,
     preventDefault() {
       this.defaultPrevented = true;
+    },
+    stopPropagation() {
+      this.propagationStopped = true;
     },
   };
 }
@@ -40,6 +46,8 @@ export class FakeElement {
   readonly attributes = new Map<string, string>();
   childNodes: (FakeElement | FakeText)[] = [];
   readonly listeners = new Map<string, Listener[]>();
+  /** The element this one was appended to, if any: events bubble through it. */
+  parent: FakeElement | null = null;
   disabled = false;
   #value: string | null = null;
 
@@ -90,7 +98,11 @@ export class FakeElement {
     for (const node of nodes) {
       if (typeof node === "string") {
         this.childNodes.push(new FakeText(node));
-      } else if (node instanceof FakeElement || node instanceof FakeText) {
+      } else if (node instanceof FakeElement) {
+        if (node.parent !== null) node.parent.#detach(node);
+        node.parent = this;
+        this.childNodes.push(node);
+      } else if (node instanceof FakeText) {
         this.childNodes.push(node);
       } else {
         throw new Error("append takes nodes or strings only");
@@ -98,11 +110,21 @@ export class FakeElement {
     }
   }
 
+  #detach(node: FakeElement): void {
+    this.childNodes = this.childNodes.filter((n) => n !== node);
+    node.parent = null;
+  }
+
+  #orphanChildren(): void {
+    for (const n of this.childNodes) if (n instanceof FakeElement) n.parent = null;
+    this.childNodes = [];
+  }
+
   prepend(...nodes: (FakeElement | FakeText | string)[]): void {
     const rest = this.childNodes;
     this.childNodes = [];
     this.append(...nodes);
-    this.childNodes.push(...rest);
+    this.childNodes.push(...rest.filter((n) => !this.childNodes.includes(n)));
   }
 
   /** True when `node` is this element or below it. */
@@ -111,7 +133,7 @@ export class FakeElement {
   }
 
   replaceChildren(...nodes: (FakeElement | FakeText | string)[]): void {
-    this.childNodes = [];
+    this.#orphanChildren();
     this.append(...nodes);
   }
 
@@ -120,17 +142,31 @@ export class FakeElement {
   }
 
   set textContent(text: string) {
-    this.childNodes = text === "" ? [] : [new FakeText(text)];
+    this.#orphanChildren();
+    if (text !== "") this.childNodes = [new FakeText(text)];
   }
 
   addEventListener(type: string, fn: Listener): void {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]);
   }
 
+  /**
+   * Fires `type` at this element, then bubbles it through its ancestors and on to the document,
+   * as a browser does, until a listener stops its propagation.
+   */
   dispatch(type: string, init: KeyInit = {}): FakeEvent {
     const e = event(type, this, init);
-    for (const fn of this.listeners.get(type) ?? []) fn(e);
+    for (let at: FakeElement | null = this; at !== null && !e.propagationStopped; at = at.parent) {
+      for (const fn of [...(at.listeners.get(type) ?? [])]) fn(e);
+    }
+    if (!e.propagationStopped) this.owner.deliver(e);
     return e;
+  }
+
+  /** A mouse click as a browser gives it: pointerdown, then click (unless disabled), both bubbling. */
+  press(): void {
+    this.dispatch("pointerdown");
+    this.click();
   }
 
   click(): void {
@@ -219,8 +255,14 @@ export class FakeDocument {
     );
   }
 
-  dispatch(type: string): void {
-    for (const fn of this.listeners.get(type) ?? []) fn(event(type, this));
+  /** Fires `type` at the document's listeners, as if it bubbled up from `target` (the document by default). */
+  dispatch(type: string, target: unknown = this): void {
+    this.deliver(event(type, target));
+  }
+
+  /** Runs the document's listeners for an event bubbling up from an element. */
+  deliver(e: FakeEvent): void {
+    for (const fn of this.listeners.get(e.type) ?? []) fn(e);
   }
 }
 

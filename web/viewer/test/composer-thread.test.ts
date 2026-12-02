@@ -15,7 +15,9 @@ import {
   composerAlert,
   composerStatus,
   fill,
+  labelsButton,
   openFirstThread,
+  openLabels,
   press,
   sendButton,
 } from "./compose-helpers";
@@ -93,7 +95,9 @@ describe("an archived board", () => {
     const h = await openFirstThread(composeRoutes(posts, { [BOARD_URL]: ARCHIVED }));
     expect(composerAlert(h)).toBe("This board is archived. You can still read it.");
     expect(h.root.byId("compose-text").disabled).toBe(true);
-    expect(h.root.byId("compose-label").disabled).toBe(true);
+    expect(labelsButton(h).disabled).toBe(true);
+    labelsButton(h).dispatch("click");
+    expect(() => h.root.byId("compose-label")).toThrow();
     expect(sendButton(h).disabled).toBe(true);
     expect(h.root.button(MESSAGES.newThread).disabled).toBe(true);
     await press(h, "compose-text", { ctrlKey: true });
@@ -110,6 +114,7 @@ describe("an archived board", () => {
     posts.next.push({ status: 409, body: { error: { code: "board_archived", message: "conflict: board is archived" } } });
     const h = await openFirstThread(composeRoutes(posts));
     fill(h, "compose-text", "too late");
+    openLabels(h);
     fill(h, "compose-label", "k=v");
     await press(h, "compose-label");
     await h.click("Send");
@@ -133,6 +138,7 @@ describe("drafts", () => {
   it("are kept per thread and for the new thread while switching", async () => {
     const h = await openFirstThread(composeRoutes(new FakePosts(), { [threadUrl(mid(2))]: ok(second) }));
     fill(h, "compose-text", "for one");
+    openLabels(h);
     fill(h, "compose-label", "half=typed");
     items(pane(h, "Threads"))[1]!.click();
     await h.settle();
@@ -144,6 +150,7 @@ describe("drafts", () => {
     items(pane(h, "Threads"))[0]!.click();
     await h.settle();
     expect(h.root.byId("compose-text").value).toBe("for one");
+    openLabels(h);
     expect(h.root.byId("compose-label").value).toBe("half=typed");
     await h.click(MESSAGES.newThread);
     expect(h.root.byId("compose-channel").value).toBe("x/y");
@@ -173,13 +180,16 @@ describe("drafts", () => {
 describe("labels row", () => {
   it("adds chips with Enter or Add, ignores duplicates and refuses bad labels plainly", async () => {
     const h = await openFirstThread(composeRoutes(new FakePosts()));
+    openLabels(h);
     fill(h, "compose-label", "kind=bug");
     expect(await press(h, "compose-label")).toBe(true);
+    openLabels(h);
     fill(h, "compose-label", "kind=bug");
     await press(h, "compose-label");
     expect(chipTexts(h)).toEqual(["kind=bug"]);
     expect(h.root.byId("compose-label").value).toBe("");
     for (const [bad, words] of [["nope", MESSAGES.labelShape], ["Bad=x", MESSAGES.labelKey], ["k=", MESSAGES.labelValue]]) {
+      openLabels(h);
       fill(h, "compose-label", bad!);
       await h.click("Add");
       expect(composerAlert(h), bad).toBe(words);
@@ -188,6 +198,7 @@ describe("labels row", () => {
     }
     expect(chipTexts(h)).toEqual(["kind=bug"]);
     // Editing the label field clears its error; a send failure is not cleared that way.
+    openLabels(h);
     fill(h, "compose-label", "kind=fine");
     expect(composerAlert(h)).toBe("");
   });
@@ -195,9 +206,11 @@ describe("labels row", () => {
   it("caps at 32 and removes with the button or Delete, moving focus to the next chip", async () => {
     const h = await openFirstThread(composeRoutes(new FakePosts()));
     for (let i = 0; i < 32; i++) {
+      openLabels(h);
       fill(h, "compose-label", `k${i}=v`);
       await press(h, "compose-label");
     }
+    openLabels(h);
     fill(h, "compose-label", "one=more");
     await press(h, "compose-label");
     expect(composerAlert(h)).toBe(MESSAGES.tooManyLabels);
@@ -218,10 +231,12 @@ describe("labels row", () => {
     const posts = new FakePosts();
     const h = await openFirstThread(composeRoutes(posts));
     fill(h, "compose-text", "x");
+    openLabels(h);
     fill(h, "compose-label", "bad label");
     await h.click("Send");
     expect(posts.requests).toHaveLength(0);
     expect(composerAlert(h)).toBe(MESSAGES.labelShape);
+    openLabels(h);
     fill(h, "compose-label", "good=1");
     await h.click("Send");
     expect(posts.bodies[0]?.labels).toEqual([{ key: "good", value: "1" }]);

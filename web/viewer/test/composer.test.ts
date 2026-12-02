@@ -16,7 +16,9 @@ import {
   composerAlert,
   composerStatus,
   fill,
+  labelsButton,
   openFirstThread,
+  openLabels,
   press,
   sendButton,
 } from "./compose-helpers";
@@ -38,8 +40,10 @@ describe("replying", () => {
     expect(h.root.byId("compose-text")).toBeDefined();
     expect(h.text()).toContain(MESSAGES.replyLabel);
     fill(h, "compose-text", "rustls it is");
+    openLabels(h);
     fill(h, "compose-label", "kind=decision");
     await press(h, "compose-label");
+    openLabels(h);
     fill(h, "compose-label", "prio=high");
     await h.click("Add");
     expect(chipTexts(h)).toEqual(["kind=decision", "prio=high"]);
@@ -56,6 +60,7 @@ describe("replying", () => {
     const { h } = await replying();
     const before = messages(h).length;
     fill(h, "compose-text", "done");
+    openLabels(h);
     fill(h, "compose-label", "k=v");
     await press(h, "compose-label");
     await h.click("Send");
@@ -86,6 +91,7 @@ describe("replying", () => {
     const { h } = await replying(posts);
     h.routes[POST_URL] = hold;
     fill(h, "compose-text", "once");
+    openLabels(h);
     h.root.button("Send").click();
     await h.settle();
     const send = sendButton(h);
@@ -93,6 +99,8 @@ describe("replying", () => {
     expect(send.disabled).toBe(true);
     expect(h.root.byId("compose-text").readOnly).toBe(true);
     expect(h.root.byId("compose-label").readOnly).toBe(true);
+    expect(h.root.button(MESSAGES.add).disabled).toBe(true);
+    expect(labelsButton(h).disabled).toBe(true);
     expect(h.root.descendants().find((e) => e.getAttribute("class") === "composer")?.getAttribute("aria-busy")).toBe("true");
     send.dispatch("click");
     await press(h, "compose-text", { ctrlKey: true });
@@ -145,6 +153,7 @@ describe("retries and keys", () => {
     await h.click("Send");
     fill(h, "compose-text", "first, edited");
     await h.click("Send");
+    openLabels(h);
     fill(h, "compose-label", "k=v");
     await press(h, "compose-label");
     await h.click("Send");
@@ -182,6 +191,7 @@ describe("failures keep the draft", () => {
       posts.next.push(reply as never);
       const { h } = await replying(posts);
       fill(h, "compose-text", "keep me\nexactly");
+      openLabels(h);
       fill(h, "compose-label", "a=1");
       await press(h, "compose-label");
       await h.click("Send");
