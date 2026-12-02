@@ -2754,7 +2754,7 @@ function boardSwitcher(api, options) {
     toggle,
     show(board, archived) {
       current = board;
-      label.replaceChildren(displayText(board));
+      label.replaceChildren(h("span", { class: "board-name" }, displayText(board)));
       if (archived) label.append(" ", h("span", { class: "tag board-state", "data-state": "archived" }, MESSAGES.boardArchived));
     },
     open: openPanel,

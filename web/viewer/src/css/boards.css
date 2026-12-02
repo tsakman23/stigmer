@@ -118,8 +118,6 @@
 
 .switcher-label {
   min-width: 0;
-  font-family: var(--mono);
-  font-size: 0.9375rem;
   overflow-wrap: anywhere;
 }
 
@@ -214,12 +212,15 @@
 .screen-title {
   margin: 0;
   font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--ink);
 }
 
 .section-title {
   margin: 0 0 0.75rem;
   font-size: 1rem;
   font-weight: 600;
+  color: var(--ink);
 }
 
 .board-rows {
@@ -279,6 +280,25 @@
 
 .board-create .field {
   margin-bottom: 0.5rem;
+}
+
+/* On a narrow window the switcher's panel spans the header's width, under it, so it never runs
+   off the screen wherever the button has wrapped to. */
+@media (max-width: 600px) {
+  .topbar {
+    position: relative;
+  }
+
+  .switcher {
+    position: static;
+  }
+
+  .switcher-panel {
+    top: calc(100% - 0.25rem);
+    left: 0.75rem;
+    right: 0.75rem;
+    width: auto;
+  }
 }
 
 @media (max-width: 480px) {
