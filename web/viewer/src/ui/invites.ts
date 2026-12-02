@@ -19,13 +19,14 @@ const KIND_WORDS: Record<PrincipalKind, string> = {
   bridge: MESSAGES.kindBridge,
 };
 
-/** A select with `choices` as [value, words], the first chosen. */
+/** An empty select with id `id`, tied to its hint when `hint`; `fill` gives it its options. */
 function select(id: string, hint: boolean): HTMLSelectElement {
   const props: Record<string, string> = { id, name: id };
   if (hint) props["aria-describedby"] = `${id}-hint`;
   return h("select", props) as HTMLSelectElement;
 }
 
+/** Replaces the options of `control` with `choices` as [value, words], and chooses the first. */
 function fill(control: HTMLSelectElement, choices: readonly (readonly [string, string])[]): void {
   control.replaceChildren(...choices.map(([value, words]) => h("option", { value }, words)));
   control.value = choices[0]?.[0] ?? "";

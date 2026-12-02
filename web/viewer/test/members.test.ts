@@ -210,5 +210,8 @@ describe("the remove words", () => {
     expect(MESSAGES.removeEffect).toContain("revoked");
     expect(MESSAGES.removeSelfEffect).toContain("signed out");
     expect(MESSAGES.removeTitle("a\u{202e}b")).toBe("Remove a\\u{202e}b from board?");
+    expect(MESSAGES.memberRemoved("a\u{202e}b")).toBe("a\\u{202e}b was removed from the board. Their tokens were revoked.");
+    expect(MESSAGES.revokeTitle("a\u{202e}b", "c\u{200b}d")).toBe("Revoke token c\\u{200b}d of a\\u{202e}b?");
+    expect(MESSAGES.tokenRevokedDone("c\u{200b}d")).toBe("Token c\\u{200b}d revoked.");
   });
 });

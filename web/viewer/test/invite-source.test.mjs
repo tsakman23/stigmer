@@ -1,9 +1,10 @@
 // Plain JavaScript so it can read files without Node's type definitions as a dependency.
 //
-// A text scan of the invite screen for where the invite's secret goes: the answer's `invite`
-// field is read in one place, handed to show(), and put into the box's value there, and nowhere
-// else (no text, attribute, label, title or status line). A tripwire; the DOM tests in
-// invites.test.ts check the page itself.
+// A tripwire, not a proof: a text scan of the invite screen that fails when a line other than the
+// known ones mentions the secret (the answer's `invite` field handed to show(), and show() putting
+// it into the box's value). It cannot see the secret passed on under another name. The real check
+// is the DOM search in invites.test.ts (leaks()), which looks at every element, attribute, text
+// node, the title, storage, the console and every request URL.
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 

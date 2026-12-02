@@ -2,8 +2,8 @@
    board admin's members, invite form and tokens; local mode's note). One column, scrolling with
    the window; names and ids can be long and unbroken, so they wrap anywhere. */
 
-/* The bar under the header with the two views as tabs; the one shown is underlined and filled, so
-   it is not told by colour alone. */
+/* The bar under the header with the two views as toggle buttons (aria-pressed, not ARIA tabs);
+   the one shown is underlined and filled, so it is not told by colour alone. */
 .view-bar {
   display: flex;
   padding: 0 1rem;
