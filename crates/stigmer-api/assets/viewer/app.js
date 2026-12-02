@@ -480,6 +480,7 @@ var MESSAGES = {
   nameTaken: "That name is already taken on this board. Choose another name.",
   joinLocalMode: "This server runs in local mode, where there is nothing to join. Reload the page.",
   tokenSaveNow: "Save this token now. It is shown once.",
+  copy: "Copy",
   copied: "Copied",
   copyFailed: "Copy did not work. Select the token and copy it yourself.",
   sessionNotStarted: "The session did not start. Keep the token and try again, or sign in with it later.",
@@ -528,6 +529,83 @@ var MESSAGES = {
   mainProtected: "The main board cannot be archived.",
   boardArchivedDone: (name) => `Board ${b(name)} archived.`,
   archivedSignedOut: (name) => `Board ${b(name)} was archived. Its member and bridge tokens were revoked, and nobody can sign in to an archived board on this page, so you are signed out.`,
+  // Members, invites and tokens (a board admin, network mode). Each effect says what the server
+  // does: removing a member revokes every token of theirs on the board in the same step, which
+  // ends every session started with one; revoking a token ends every session started with it. The
+  // server keeps no list of invites and has no way to withdraw one. Names come from the server and
+  // go through displayText.
+  viewConversation: "Conversation",
+  viewManage: "Manage",
+  viewSwitchLabel: "Board view",
+  manageTitle: (name) => `Manage board ${b(name)}`,
+  manageLocalNote: "Members, invites and tokens need network mode, and this server runs in local mode. To switch it, stop the server, run stigmerd admin enable-auth, then start the server again; the README says what network mode needs.",
+  refresh: "Refresh",
+  you: "you",
+  membersTitle: "Members",
+  membersLoading: "Loading members...",
+  membersEmpty: "No members on this board.",
+  membersOnlyYou: "You are the only member of this board. Create an invite below to add someone.",
+  membersFailed: "Could not load the members. Try again.",
+  lastSeen: "last seen ",
+  neverSeen: "not seen yet",
+  removeMember: "Remove",
+  removeMemberConfirm: "Remove member",
+  removing: "Removing...",
+  removeTitle: (name) => `Remove ${b(name)} from board?`,
+  removeEffect: "Every token they have on this board is revoked at once, so their command-line tool, agents and browser sessions stop working here. Their messages stay. To come back they need a new invite.",
+  removeSelfTitle: "Remove yourself from this board?",
+  removeSelfEffect: "Every token you have on this board is revoked at once, including the one this page signed in with, so you will be signed out. If you are the board's last admin, only the instance admin can add an admin again.",
+  memberRemoved: (name) => `${b(name)} was removed from the board. Their tokens were revoked.`,
+  memberGone: "That member is no longer on this board. Refresh to see the current list.",
+  removedSelfSignedOut: (name) => `You removed yourself from board ${b(name)}. Your tokens on it were revoked, so you are signed out.`,
+  invitesTitle: "Invite someone",
+  invitesNote: "An invite lets one person or agent join this board once. The server keeps no list of invites, so an invite cannot be looked up or withdrawn later: it stops working once it is used or expires.",
+  inviteKindLabel: "Who it is for",
+  inviteKindHint: "A bridge is an intake bridge; it always has the bridge role.",
+  inviteRoleLabel: "Role",
+  inviteRoleHint: "Admins also manage members, invites and tokens. Members and bridges read and post.",
+  inviteMinutesLabel: "Expires after (minutes)",
+  inviteMinutesHint: (max, fallback) => `A whole number from 1 to ${n(max)} (7 days). The default is ${fallback} minutes.`,
+  inviteMinutesInvalid: (max) => `Enter a whole number of minutes from 1 to ${n(max)}.`,
+  kindHuman: "a person (human)",
+  kindAgent: "an agent",
+  kindBridge: "a bridge",
+  createInvite: "Create invite",
+  creatingInvite: "Creating...",
+  inviteCreated: "Invite created. Copy it now: it is shown once.",
+  inviteSecretLabel: "New invite (shown once)",
+  inviteOnce: "Copy this invite now. It cannot be shown again: once you close it, it is gone from this page.",
+  inviteFor: (kind, role) => `For ${kind}, role ${role}. Expires `,
+  inviteHowToJoin: "Send it privately. A person opens this page, chooses Join with an invite on the sign-in screen and pastes it; an agent or script uses stigmer join.",
+  inviteDone: "Done",
+  inviteCopyFailed: "Copy did not work. The invite is selected: copy it with Ctrl+C or Cmd+C.",
+  inviteCreateRefused: (detail) => `The server refused the invite: ${displayText(detail)}`,
+  inviteFailed: "Could not create the invite. Try again.",
+  inviteArchived: "This board is archived and takes no new members.",
+  tokensTitle: "Tokens",
+  tokensNote: "Each person or agent signs in with a token. Token secrets are never shown here; only the command-line tool or the join screen gives them out, once.",
+  tokensLoading: "Loading tokens...",
+  tokensEmpty: "No tokens on this board.",
+  tokensFailed: "Could not load the tokens. Try again.",
+  tokenActive: "active",
+  tokenRevoked: "revoked",
+  tokenExpired: "expired",
+  tokenId: "id ",
+  tokenExpires: "expires ",
+  lastUsed: "last used ",
+  neverUsed: "never used",
+  revokeToken: "Revoke",
+  revokeTokenConfirm: "Revoke token",
+  revoking: "Revoking...",
+  revokeTitle: (name, id) => `Revoke token ${b(id)} of ${b(name)}?`,
+  revokeEffect: "It stops working at once, for the command-line tool, agents and every browser session started with it. This cannot be undone. Their other tokens keep working.",
+  revokeOwnEffect: "This is one of your own tokens. It stops working at once, for the command-line tool and every browser session started with it: if this page signed in with it, you will be signed out. This cannot be undone.",
+  tokenRevokedDone: (id) => `Token ${b(id)} revoked.`,
+  tokenGone: "That token was not found on this board. Refresh to see the current list.",
+  ownTokenSignedOut: "You revoked the token this page signed in with, so you are signed out.",
+  manageForbidden: "You do not have permission to manage this board's members, invites and tokens.",
+  manageLocalMode: "This server runs in local mode, which has no members, invites or tokens. Reload the page.",
+  actionFailed: "That did not work. Try again.",
   loading: "Loading...",
   refreshing: "Refreshing...",
   noChannels: "No channels yet. Messages posted to this board appear here.",
@@ -621,7 +699,7 @@ function localState(name) {
 var SessionStore = class {
   constructor(api) {
     this.api = api;
-    api.onSessionEnded = () => this.#set({ kind: "signed-out", notice: MESSAGES.sessionEnded });
+    api.onSessionEnded = () => this.#set({ kind: "signed-out", notice: this.#endedNotice ?? MESSAGES.sessionEnded });
   }
   api;
   #phase = { kind: "loading" };
@@ -633,6 +711,8 @@ var SessionStore = class {
    * storage, nothing in the URL), so a reload opens `main` again; changing name keeps it.
    */
   localBoard = "main";
+  /** What a session ending under the page says, while the page knows a better reason than the generic one. */
+  #endedNotice = null;
   get phase() {
     return this.#phase;
   }
@@ -709,6 +789,38 @@ var SessionStore = class {
   boardArchived(board) {
     this.api.forgetSession();
     this.#set({ kind: "signed-out", notice: MESSAGES.archivedSignedOut(board) });
+  }
+  /**
+   * The signed-in admin removed themselves from `board`. The server revoked every token of theirs
+   * on it in the same step, this page's own included, so the session has ended: sign out at once,
+   * saying why, and forget the request token so a 401 on its way does not replace the notice.
+   */
+  removedSelf(board) {
+    this.api.forgetSession();
+    this.#set({ kind: "signed-out", notice: MESSAGES.removedSelfSignedOut(board) });
+  }
+  /**
+   * One of the signed-in person's own tokens was revoked. The server does not say which token a
+   * session was started with, so the page asks whether its session still holds: if not, it was
+   * this one, and the page signs out saying so (also when another request's 401 got there first).
+   * True when signed out. Any other failure leaves the next request to tell.
+   */
+  async ownTokenRevoked() {
+    this.#endedNotice = MESSAGES.ownTokenSignedOut;
+    try {
+      await this.api.session();
+      return false;
+    } catch (err) {
+      if (!(err instanceof Unauthorized)) return false;
+      const phase = this.#phase;
+      if (!(phase.kind === "signed-out" && phase.notice === MESSAGES.ownTokenSignedOut)) {
+        this.api.forgetSession();
+        this.#set({ kind: "signed-out", notice: MESSAGES.ownTokenSignedOut });
+      }
+      return true;
+    } finally {
+      this.#endedNotice = null;
+    }
   }
   /** Local mode: checks and saves the name, then shows the board. Throws on an invalid name. */
   setLocalName(name) {
@@ -1066,10 +1178,10 @@ var isUnder = (channel, path) => channel === path || channel.startsWith(`${path}
 function mergeThreads(listed, page) {
   const fresh = new Map(page.map((t) => [t.thread_id, t]));
   const merged = listed.map((t) => fresh.get(t.thread_id) ?? t);
-  const seen = new Set(listed.map((t) => t.thread_id));
+  const seen2 = new Set(listed.map((t) => t.thread_id));
   for (const t of page) {
-    if (!seen.has(t.thread_id)) {
-      seen.add(t.thread_id);
+    if (!seen2.has(t.thread_id)) {
+      seen2.add(t.thread_id);
       merged.push(t);
     }
   }
@@ -1824,7 +1936,7 @@ function boardsScreen(api, status) {
   };
   const area = h("div", { class: "board-list-area" });
   const title = h("h2", { id: "boards-title", class: "screen-title", tabindex: "-1" }, MESSAGES.boardsTitle);
-  const row = (board) => {
+  const row2 = (board) => {
     const li = h("li", { class: "board-row" });
     const facts = h(
       "div",
@@ -1884,7 +1996,7 @@ function boardsScreen(api, status) {
     const boards = list.value;
     closeConfirm = () => {
     };
-    const ul = h("ul", { class: "board-rows", "aria-labelledby": "boards-title" }, ...boards.map(row));
+    const ul = h("ul", { class: "board-rows", "aria-labelledby": "boards-title" }, ...boards.map(row2));
     area.replaceChildren(boards.length === 0 ? h("p", { class: "hint" }, MESSAGES.boardsEmpty) : ul);
     if (list.refreshing) setAttr(area, "aria-busy", "true");
     else setAttr(area, "aria-busy", "false");
@@ -1979,6 +2091,453 @@ function liveIndicator(onRetry, fallback) {
       withRetry(status === "limited" || status === "stopped");
     }
   };
+}
+
+// src/manage.ts
+var INVITE_DEFAULT_MINUTES = 60;
+var INVITE_MAX_MINUTES = 7 * 24 * 60;
+var INVITE_KINDS = ["human", "agent", "bridge"];
+var rolesFor = (kind) => kind === "bridge" ? ["bridge"] : ["member", "admin"];
+function parseMinutes(raw) {
+  const text = raw.trim();
+  if (!/^\d{1,6}$/.test(text)) return null;
+  const minutes = Number(text);
+  return minutes >= 1 && minutes <= INVITE_MAX_MINUTES ? minutes : null;
+}
+function tokenState(token, nowMs) {
+  if (token.revoked) return "revoked";
+  return nowMs >= token.expires_at_ms ? "expired" : "active";
+}
+function manageFailure(err, fallback, notFound = MESSAGES.boardNotFound) {
+  if (err instanceof Forbidden) return MESSAGES.manageForbidden;
+  if (err instanceof NotFound) return notFound;
+  if (err instanceof NeedsNetworkMode) return MESSAGES.manageLocalMode;
+  if (err instanceof BoardArchived) return MESSAGES.inviteArchived;
+  if (err instanceof InvalidInput) return MESSAGES.inviteCreateRefused(err.detail);
+  if (err instanceof RateLimited) return MESSAGES.slowDown;
+  if (err instanceof Network) return MESSAGES.unreachable;
+  return fallback;
+}
+var retryable2 = (err) => !(err instanceof Forbidden || err instanceof NotFound || err instanceof NeedsNetworkMode);
+
+// src/ui/invites.ts
+var KIND_WORDS = {
+  human: MESSAGES.kindHuman,
+  agent: MESSAGES.kindAgent,
+  bridge: MESSAGES.kindBridge
+};
+function select(id, hint) {
+  const props = { id, name: id };
+  if (hint) props["aria-describedby"] = `${id}-hint`;
+  return h("select", props);
+}
+function fill(control, choices) {
+  control.replaceChildren(...choices.map(([value, words]) => h("option", { value }, words)));
+  control.value = choices[0]?.[0] ?? "";
+}
+function row(label, control, hint) {
+  return h("div", { class: "field" }, h("label", { for: control.id }, label), control, h("p", { id: `${control.id}-hint`, class: "hint" }, hint));
+}
+function invitesSection(ctx) {
+  let gone = false;
+  const kind = select("invite-kind", true);
+  const role = select("invite-role", true);
+  fill(kind, INVITE_KINDS.map((k) => [k, KIND_WORDS[k]]));
+  const roles = () => fill(role, rolesFor(kind.value).map((r) => [r, r]));
+  roles();
+  kind.addEventListener("change", roles);
+  const minutes = h("input", {
+    id: "invite-minutes",
+    name: "invite-minutes",
+    type: "number",
+    min: "1",
+    max: String(INVITE_MAX_MINUTES),
+    autocomplete: "off",
+    "aria-describedby": "invite-minutes-hint"
+  });
+  minutes.value = String(INVITE_DEFAULT_MINUTES);
+  const error = alertLine();
+  const result = h("div", { class: "invite-result" });
+  let box = null;
+  const clear = () => {
+    if (box !== null) box.value = "";
+    box = null;
+    result.replaceChildren();
+  };
+  const create = button(MESSAGES.createInvite, () => void busy([create], submit));
+  const show = (secret, expiresAtMs, forKind, forRole) => {
+    const shown = input("new-invite", "text", { readOnly: true });
+    shown.value = secret;
+    box = shown;
+    const copied = h("span", { class: "copied", role: "status" });
+    const copyError = alertLine();
+    const copy = button(
+      MESSAGES.copy,
+      () => {
+        const current = box;
+        if (current === null) return;
+        copyError.textContent = "";
+        void ctx.copy(current.value).then(
+          () => {
+            copied.textContent = MESSAGES.copied;
+          },
+          () => {
+            copied.textContent = "";
+            current.focus();
+            current.select();
+            copyError.textContent = MESSAGES.inviteCopyFailed;
+          }
+        );
+      },
+      "plain"
+    );
+    const done = button(MESSAGES.inviteDone, () => {
+      clear();
+      ctx.status.textContent = "";
+      create.focus();
+    });
+    result.replaceChildren(
+      h("p", { class: "warning" }, MESSAGES.inviteOnce),
+      field(MESSAGES.inviteSecretLabel, shown),
+      copyError,
+      h("div", { class: "actions" }, copy, copied, done),
+      h("p", { class: "hint" }, MESSAGES.inviteFor(KIND_WORDS[forKind], forRole), timeLabel(expiresAtMs), "."),
+      h("p", { class: "hint" }, MESSAGES.inviteHowToJoin)
+    );
+    shown.focus();
+  };
+  const submit = async () => {
+    clear();
+    error.textContent = "";
+    const asked = parseMinutes(minutes.value);
+    if (asked === null) {
+      error.textContent = MESSAGES.inviteMinutesInvalid(INVITE_MAX_MINUTES);
+      minutes.focus();
+      return;
+    }
+    const forKind = kind.value;
+    const forRole = role.value;
+    create.textContent = MESSAGES.creatingInvite;
+    try {
+      const made = await ctx.store.api.createInvite(ctx.board, { kind: forKind, role: forRole, expires_in_minutes: asked });
+      if (gone) return;
+      ctx.status.textContent = MESSAGES.inviteCreated;
+      show(made.invite, made.expires_at_ms, forKind, forRole);
+    } catch (err) {
+      if (!gone) error.textContent = manageFailure(err, MESSAGES.inviteFailed);
+    } finally {
+      create.textContent = MESSAGES.createInvite;
+    }
+  };
+  const root2 = h(
+    "section",
+    { class: "manage-section", "aria-labelledby": "invites-title" },
+    h("h2", { id: "invites-title", class: "section-title" }, MESSAGES.invitesTitle),
+    h("p", { class: "hint" }, MESSAGES.invitesNote),
+    h(
+      "div",
+      { class: "invite-form" },
+      row(MESSAGES.inviteKindLabel, kind, MESSAGES.inviteKindHint),
+      row(MESSAGES.inviteRoleLabel, role, MESSAGES.inviteRoleHint),
+      row(MESSAGES.inviteMinutesLabel, minutes, MESSAGES.inviteMinutesHint(INVITE_MAX_MINUTES, INVITE_DEFAULT_MINUTES))
+    ),
+    error,
+    h("div", { class: "actions" }, create),
+    result
+  );
+  return {
+    root: root2,
+    dispose: () => {
+      gone = true;
+      clear();
+    }
+  };
+}
+
+// src/ui/confirm.ts
+function confirmPanel(options) {
+  let working = false;
+  const error = alertLine();
+  const cancel = button(MESSAGES.cancel, () => {
+    if (!working) options.onCancel();
+  }, "plain");
+  const confirm = button(options.action, () => void go(), "primary");
+  setAttr(confirm, "class", "button danger");
+  const sync = () => {
+    confirm.disabled = working;
+    cancel.disabled = working;
+    confirm.textContent = working ? options.working : options.action;
+  };
+  const go = async () => {
+    if (working) return;
+    working = true;
+    error.textContent = "";
+    sync();
+    try {
+      await options.run();
+      working = false;
+      sync();
+    } catch (err) {
+      working = false;
+      sync();
+      error.textContent = options.failure(err);
+      cancel.focus();
+    }
+  };
+  const root2 = h(
+    "section",
+    { class: "action-confirm", role: "alertdialog", "aria-labelledby": "confirm-title", "aria-describedby": "confirm-desc" },
+    h("h3", { id: "confirm-title", class: "section-title" }, options.title),
+    h("p", { id: "confirm-desc" }, options.effect),
+    error,
+    h("div", { class: "actions" }, cancel, confirm)
+  );
+  root2.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    if (!working) options.onCancel();
+  });
+  sync();
+  return { root: root2, cancel };
+}
+
+// src/ui/manage-list.ts
+function listSection(options) {
+  let list = loading;
+  let gen = 0;
+  let gone = false;
+  let closeOpen = () => {
+  };
+  const titleId = `${options.id}-title`;
+  const area = h("div", { class: "manage-list-area" });
+  const ask = (start, slot, confirm) => {
+    closeOpen(false);
+    const close = (refocus) => {
+      slot.replaceChildren();
+      start.disabled = false;
+      closeOpen = () => {
+      };
+      if (refocus) start.focus();
+    };
+    const panel2 = confirmPanel({
+      ...confirm,
+      run: async () => {
+        await confirm.run();
+        close(false);
+      },
+      onCancel: () => close(true)
+    });
+    closeOpen = close;
+    start.disabled = true;
+    slot.replaceChildren(panel2.root);
+    panel2.cancel.focus();
+  };
+  const draw = () => {
+    closeOpen = () => {
+    };
+    if (list.state === "loading") {
+      area.replaceChildren(h("p", { class: "hint" }, options.loadingText));
+      return;
+    }
+    if (list.state === "failed") {
+      const parts3 = [h("p", { class: "error", role: "alert" }, manageFailure(list.error, options.failedText))];
+      if (retryable2(list.error)) parts3.push(button(MESSAGES.retry, () => void load(false), "plain"));
+      area.replaceChildren(...parts3);
+      return;
+    }
+    const items = list.value;
+    const parts2 = [];
+    if (list.refreshError !== void 0) {
+      parts2.push(h("p", { class: "error", role: "alert" }, manageFailure(list.refreshError, options.failedText)));
+    }
+    if (items.length === 0) {
+      parts2.push(h("p", { class: "hint" }, options.emptyText));
+    } else {
+      parts2.push(h("ul", { class: "manage-rows", "aria-labelledby": titleId }, ...items.map((item) => options.row(item, ask))));
+      const extra = options.extra?.(items) ?? null;
+      if (extra !== null) parts2.push(h("p", { class: "hint" }, extra));
+    }
+    area.replaceChildren(...parts2);
+    setAttr(area, "aria-busy", list.refreshing ? "true" : "false");
+  };
+  const load = async (keep) => {
+    const mine = ++gen;
+    list = begin(list, keep);
+    draw();
+    try {
+      const items = await options.load();
+      if (mine === gen && !gone) list = ready(items);
+    } catch (error) {
+      if (mine === gen && !gone) list = failed(list, error);
+    }
+    if (mine === gen && !gone) draw();
+  };
+  const title = h("h2", { id: titleId, class: "section-title", tabindex: "-1" }, options.title);
+  const parts = [title];
+  if (options.note !== void 0) parts.push(h("p", { class: "hint" }, options.note));
+  const root2 = h("section", { class: "manage-section", "aria-labelledby": titleId }, ...parts, area);
+  void load(false);
+  return {
+    root: root2,
+    focus: () => title.focus(),
+    reload: () => load(true),
+    dispose: () => {
+      gone = true;
+    }
+  };
+}
+
+// src/ui/members.ts
+function tags(role, kind, mine) {
+  const out = [];
+  if (mine) out.push(h("span", { class: "tag tag-you" }, MESSAGES.you));
+  out.push(h("span", { class: "tag" }, role));
+  if (kind !== null) out.push(h("span", { class: "tag" }, kind));
+  return out;
+}
+var seen = (atMs) => h("span", { class: "manage-meta" }, ...atMs === null ? [MESSAGES.neverSeen] : [MESSAGES.lastSeen, timeLabel(atMs)]);
+function membersSection(ctx, onRemoved) {
+  const api = ctx.store.api;
+  const row2 = (member, ask) => {
+    const mine = member.name === ctx.me;
+    const slot = h("div", { class: "confirm-slot" });
+    const start = button(
+      MESSAGES.removeMember,
+      () => ask(start, slot, {
+        title: mine ? MESSAGES.removeSelfTitle : MESSAGES.removeTitle(member.name),
+        effect: mine ? MESSAGES.removeSelfEffect : MESSAGES.removeEffect,
+        action: MESSAGES.removeMemberConfirm,
+        working: MESSAGES.removing,
+        failure: (err) => manageFailure(err, MESSAGES.actionFailed, MESSAGES.memberGone),
+        run: async () => {
+          await api.removeMember(ctx.board, member.name);
+          if (mine) {
+            ctx.store.removedSelf(ctx.board);
+            return;
+          }
+          ctx.status.textContent = MESSAGES.memberRemoved(member.name);
+          section.focus();
+          onRemoved();
+        }
+      }),
+      "plain"
+    );
+    return h(
+      "li",
+      { class: "manage-row" },
+      h("div", { class: "manage-facts" }, h("span", { class: "manage-name" }, displayText(member.name)), ...tags(member.role, member.kind, mine), seen(member.last_seen_ms)),
+      h("div", { class: "manage-actions" }, start),
+      slot
+    );
+  };
+  const section = listSection({
+    id: "members",
+    title: MESSAGES.membersTitle,
+    loadingText: MESSAGES.membersLoading,
+    failedText: MESSAGES.membersFailed,
+    emptyText: MESSAGES.membersEmpty,
+    extra: (members) => members.length === 1 && members[0]?.name === ctx.me ? MESSAGES.membersOnlyYou : null,
+    load: () => api.members(ctx.board),
+    row: row2
+  });
+  return section;
+}
+
+// src/ui/tokens.ts
+var STATE_WORDS = {
+  active: MESSAGES.tokenActive,
+  revoked: MESSAGES.tokenRevoked,
+  expired: MESSAGES.tokenExpired
+};
+function tokensSection(ctx) {
+  const api = ctx.store.api;
+  let section = null;
+  const row2 = (token, ask) => {
+    const mine = token.principal === ctx.me;
+    const state = tokenState(token, ctx.now());
+    const facts = h(
+      "div",
+      { class: "manage-facts" },
+      h("span", { class: "manage-name" }, displayText(token.principal)),
+      ...tags(token.role, null, mine),
+      h("span", { class: "tag token-state", "data-state": state }, STATE_WORDS[state]),
+      h("span", { class: "manage-meta" }, MESSAGES.tokenId, h("code", null, displayText(token.id))),
+      h("span", { class: "manage-meta" }, MESSAGES.tokenExpires, timeLabel(token.expires_at_ms)),
+      h("span", { class: "manage-meta" }, ...token.last_seen_ms === null ? [MESSAGES.neverUsed] : [MESSAGES.lastUsed, timeLabel(token.last_seen_ms)])
+    );
+    const li = h("li", { class: "manage-row" }, facts);
+    if (state !== "active") return li;
+    const slot = h("div", { class: "confirm-slot" });
+    const start = button(
+      MESSAGES.revokeToken,
+      () => ask(start, slot, {
+        title: MESSAGES.revokeTitle(token.principal, token.id),
+        effect: mine ? MESSAGES.revokeOwnEffect : MESSAGES.revokeEffect,
+        action: MESSAGES.revokeTokenConfirm,
+        working: MESSAGES.revoking,
+        failure: (err) => manageFailure(err, MESSAGES.actionFailed, MESSAGES.tokenGone),
+        run: async () => {
+          await api.revokeToken(ctx.board, token.id);
+          ctx.status.textContent = MESSAGES.tokenRevokedDone(token.id);
+          if (mine && await ctx.store.ownTokenRevoked()) return;
+          section?.focus();
+          void section?.reload();
+        }
+      }),
+      "plain"
+    );
+    li.append(h("div", { class: "manage-actions" }, start), slot);
+    return li;
+  };
+  section = listSection({
+    id: "tokens",
+    title: MESSAGES.tokensTitle,
+    note: MESSAGES.tokensNote,
+    loadingText: MESSAGES.tokensLoading,
+    failedText: MESSAGES.tokensFailed,
+    emptyText: MESSAGES.tokensEmpty,
+    load: () => api.tokens(ctx.board),
+    row: row2
+  });
+  return section;
+}
+
+// src/ui/manage.ts
+var TITLE_ID = "manage-title";
+function frame(title, ...children) {
+  return h("section", { class: "manage-screen", "aria-labelledby": TITLE_ID }, title, ...children);
+}
+function manageView(ctx) {
+  const title = h("h2", { id: TITLE_ID, class: "screen-title", tabindex: "-1" }, MESSAGES.manageTitle(ctx.board));
+  const tokens = tokensSection(ctx);
+  const members = membersSection(ctx, () => {
+    void members.reload();
+    void tokens.reload();
+  });
+  const invites = invitesSection(ctx);
+  const refresh = button(
+    MESSAGES.refresh,
+    () => {
+      void members.reload();
+      void tokens.reload();
+    },
+    "plain"
+  );
+  const head = h("div", { class: "manage-head" }, title, refresh);
+  return {
+    root: frame(head, members.root, invites.root, tokens.root),
+    focus: title,
+    dispose: () => {
+      members.dispose();
+      invites.dispose();
+      tokens.dispose();
+    }
+  };
+}
+function localManageView() {
+  const title = h("h2", { id: TITLE_ID, class: "screen-title", tabindex: "-1" }, MESSAGES.viewManage);
+  return { root: frame(title, h("p", { class: "lede manage-note" }, MESSAGES.manageLocalNote)), focus: title, dispose: () => {
+  } };
 }
 
 // src/ui/list.ts
@@ -2873,6 +3432,19 @@ function boardSwitcher(api, options) {
   };
 }
 
+// src/ui/view-switch.ts
+function viewSwitch(onChange) {
+  const conversation = button(MESSAGES.viewConversation, () => onChange("conversation"), "plain");
+  const manage = button(MESSAGES.viewManage, () => onChange("manage"), "plain");
+  const show = (view) => {
+    setAttr(conversation, "aria-pressed", view === "conversation" ? "true" : "false");
+    setAttr(manage, "aria-pressed", view === "manage" ? "true" : "false");
+  };
+  show("conversation");
+  const root2 = h("nav", { class: "view-switch", "aria-label": MESSAGES.viewSwitchLabel }, conversation, manage);
+  return { root: root2, show };
+}
+
 // src/ui/shell.ts
 function scopeText(state) {
   if (state.mode === "local") return "local mode";
@@ -2934,7 +3506,8 @@ function boardBody(store, board, state, env, title) {
     }
   };
 }
-function shellScreen(store, state, env) {
+var canManage = (state) => state.mode === "local" || state.me?.scope === "board" && state.me.role === "admin";
+function shellScreen(store, state, env, copy) {
   const error = alertLine();
   const notice = h("p", { class: "notice", role: "status" });
   const title = heading(scopeText(state), { class: "scope" });
@@ -2955,7 +3528,8 @@ function shellScreen(store, state, env) {
   );
   const bar = h("header", { class: "topbar" }, brand(), title);
   const main = h("main", { class: "board" }, notice, error);
-  const root2 = h("div", { class: "shell" }, bar, main);
+  const viewBar = h("div", { class: "view-bar" });
+  const root2 = h("div", { class: "shell" }, bar, viewBar, main);
   const tail = (...extra2) => bar.append(h("span", { class: "spacer" }), ...extra2, who, leave);
   const board = boardOf(state, store.localBoard);
   if (board === null) {
@@ -2970,6 +3544,33 @@ function shellScreen(store, state, env) {
   let body = null;
   let unwatch = () => {
   };
+  let view = "conversation";
+  let manage = null;
+  let toggle = null;
+  const place = () => {
+    const shown = manage !== null ? manage.root : body?.root;
+    main.replaceChildren(notice, error, confirmSlot, ...shown === void 0 ? [] : [shown]);
+    toggle?.show(view);
+  };
+  const leaveManage = () => {
+    manage?.dispose();
+    manage = null;
+    view = "conversation";
+  };
+  const choose = (next) => {
+    if (next === view || body === null) return;
+    notice.textContent = "";
+    if (next === "conversation") {
+      leaveManage();
+      place();
+      return;
+    }
+    view = "manage";
+    const opened = state.mode === "local" ? localManageView() : manageView({ store, board: body.state.board, me: state.me?.principal ?? "", status: notice, now: () => Date.now(), copy });
+    manage = opened;
+    place();
+    opened.focus.focus();
+  };
   const open = (name) => {
     unwatch();
     body?.dispose();
@@ -2977,7 +3578,8 @@ function shellScreen(store, state, env) {
     body = next;
     liveSlot.replaceChildren(next.status);
     confirmSlot.replaceChildren();
-    main.replaceChildren(notice, error, confirmSlot, next.root);
+    leaveManage();
+    place();
     if (switcher !== null) {
       const shown = switcher;
       let archived = next.state.snapshot.archived;
@@ -3044,6 +3646,10 @@ function shellScreen(store, state, env) {
     bar.append(switcher.root);
   }
   bar.append(liveSlot);
+  if (canManage(state)) {
+    toggle = viewSwitch(choose);
+    viewBar.append(toggle.root);
+  }
   const extra = [];
   if (state.mode === "network" && state.me?.role === "admin") {
     if (!archivable(board)) {
@@ -3065,6 +3671,7 @@ function shellScreen(store, state, env) {
     focus: title,
     dispose: () => {
       unwatch();
+      leaveManage();
       body?.dispose();
     }
   };
@@ -3174,7 +3781,7 @@ function mount(root2, store, host) {
         return;
       case "signed-in":
         if (shown !== null && sameSignIn(shown, phase.state)) return;
-        show(shellScreen(store, phase.state, env));
+        show(shellScreen(store, phase.state, env, host.copy));
         shown = phase.state;
         return;
     }

@@ -110,7 +110,7 @@ export function mount(root: HTMLElement, store: SessionStore, host: Host): { dis
         // A session check that finds the same session keeps the board as it is (and its live
         // updates and unread counts); only a change of who or what is signed in rebuilds it.
         if (shown !== null && sameSignIn(shown, phase.state)) return;
-        show(shellScreen(store, phase.state, env));
+        show(shellScreen(store, phase.state, env, host.copy));
         shown = phase.state;
         return;
     }

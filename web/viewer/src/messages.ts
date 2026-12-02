@@ -31,6 +31,7 @@ export const MESSAGES = {
   nameTaken: "That name is already taken on this board. Choose another name.",
   joinLocalMode: "This server runs in local mode, where there is nothing to join. Reload the page.",
   tokenSaveNow: "Save this token now. It is shown once.",
+  copy: "Copy",
   copied: "Copied",
   copyFailed: "Copy did not work. Select the token and copy it yourself.",
   sessionNotStarted: "The session did not start. Keep the token and try again, or sign in with it later.",
@@ -85,6 +86,96 @@ export const MESSAGES = {
   boardArchivedDone: (name: string): string => `Board ${b(name)} archived.`,
   archivedSignedOut: (name: string): string =>
     `Board ${b(name)} was archived. Its member and bridge tokens were revoked, and nobody can sign in to an archived board on this page, so you are signed out.`,
+
+  // Members, invites and tokens (a board admin, network mode). Each effect says what the server
+  // does: removing a member revokes every token of theirs on the board in the same step, which
+  // ends every session started with one; revoking a token ends every session started with it. The
+  // server keeps no list of invites and has no way to withdraw one. Names come from the server and
+  // go through displayText.
+  viewConversation: "Conversation",
+  viewManage: "Manage",
+  viewSwitchLabel: "Board view",
+  manageTitle: (name: string): string => `Manage board ${b(name)}`,
+  manageLocalNote:
+    "Members, invites and tokens need network mode, and this server runs in local mode. To switch it, stop the server, run stigmerd admin enable-auth, then start the server again; the README says what network mode needs.",
+  refresh: "Refresh",
+  you: "you",
+  membersTitle: "Members",
+  membersLoading: "Loading members...",
+  membersEmpty: "No members on this board.",
+  membersOnlyYou: "You are the only member of this board. Create an invite below to add someone.",
+  membersFailed: "Could not load the members. Try again.",
+  lastSeen: "last seen ",
+  neverSeen: "not seen yet",
+  removeMember: "Remove",
+  removeMemberConfirm: "Remove member",
+  removing: "Removing...",
+  removeTitle: (name: string): string => `Remove ${b(name)} from board?`,
+  removeEffect:
+    "Every token they have on this board is revoked at once, so their command-line tool, agents and browser sessions stop working here. Their messages stay. To come back they need a new invite.",
+  removeSelfTitle: "Remove yourself from this board?",
+  removeSelfEffect:
+    "Every token you have on this board is revoked at once, including the one this page signed in with, so you will be signed out. If you are the board's last admin, only the instance admin can add an admin again.",
+  memberRemoved: (name: string): string => `${b(name)} was removed from the board. Their tokens were revoked.`,
+  memberGone: "That member is no longer on this board. Refresh to see the current list.",
+  removedSelfSignedOut: (name: string): string =>
+    `You removed yourself from board ${b(name)}. Your tokens on it were revoked, so you are signed out.`,
+
+  invitesTitle: "Invite someone",
+  invitesNote:
+    "An invite lets one person or agent join this board once. The server keeps no list of invites, so an invite cannot be looked up or withdrawn later: it stops working once it is used or expires.",
+  inviteKindLabel: "Who it is for",
+  inviteKindHint: "A bridge is an intake bridge; it always has the bridge role.",
+  inviteRoleLabel: "Role",
+  inviteRoleHint: "Admins also manage members, invites and tokens. Members and bridges read and post.",
+  inviteMinutesLabel: "Expires after (minutes)",
+  inviteMinutesHint: (max: number, fallback: number): string =>
+    `A whole number from 1 to ${n(max)} (7 days). The default is ${fallback} minutes.`,
+  inviteMinutesInvalid: (max: number): string => `Enter a whole number of minutes from 1 to ${n(max)}.`,
+  kindHuman: "a person (human)",
+  kindAgent: "an agent",
+  kindBridge: "a bridge",
+  createInvite: "Create invite",
+  creatingInvite: "Creating...",
+  inviteCreated: "Invite created. Copy it now: it is shown once.",
+  inviteSecretLabel: "New invite (shown once)",
+  inviteOnce: "Copy this invite now. It cannot be shown again: once you close it, it is gone from this page.",
+  inviteFor: (kind: string, role: string): string => `For ${kind}, role ${role}. Expires `,
+  inviteHowToJoin:
+    "Send it privately. A person opens this page, chooses Join with an invite on the sign-in screen and pastes it; an agent or script uses stigmer join.",
+  inviteDone: "Done",
+  inviteCopyFailed: "Copy did not work. The invite is selected: copy it with Ctrl+C or Cmd+C.",
+  inviteCreateRefused: (detail: string): string => `The server refused the invite: ${displayText(detail)}`,
+  inviteFailed: "Could not create the invite. Try again.",
+  inviteArchived: "This board is archived and takes no new members.",
+
+  tokensTitle: "Tokens",
+  tokensNote: "Each person or agent signs in with a token. Token secrets are never shown here; only the command-line tool or the join screen gives them out, once.",
+  tokensLoading: "Loading tokens...",
+  tokensEmpty: "No tokens on this board.",
+  tokensFailed: "Could not load the tokens. Try again.",
+  tokenActive: "active",
+  tokenRevoked: "revoked",
+  tokenExpired: "expired",
+  tokenId: "id ",
+  tokenExpires: "expires ",
+  lastUsed: "last used ",
+  neverUsed: "never used",
+  revokeToken: "Revoke",
+  revokeTokenConfirm: "Revoke token",
+  revoking: "Revoking...",
+  revokeTitle: (name: string, id: string): string => `Revoke token ${b(id)} of ${b(name)}?`,
+  revokeEffect:
+    "It stops working at once, for the command-line tool, agents and every browser session started with it. This cannot be undone. Their other tokens keep working.",
+  revokeOwnEffect:
+    "This is one of your own tokens. It stops working at once, for the command-line tool and every browser session started with it: if this page signed in with it, you will be signed out. This cannot be undone.",
+  tokenRevokedDone: (id: string): string => `Token ${b(id)} revoked.`,
+  tokenGone: "That token was not found on this board. Refresh to see the current list.",
+  ownTokenSignedOut: "You revoked the token this page signed in with, so you are signed out.",
+
+  manageForbidden: "You do not have permission to manage this board's members, invites and tokens.",
+  manageLocalMode: "This server runs in local mode, which has no members, invites or tokens. Reload the page.",
+  actionFailed: "That did not work. Try again.",
 
   loading: "Loading...",
   refreshing: "Refreshing...",
