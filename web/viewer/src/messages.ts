@@ -5,6 +5,10 @@
 
 import { MAX_NAME_CHARS } from "./local-name";
 import { LIMITS } from "./limits";
+import { displayText } from "./text";
+
+/** A board name from the server, made safe to look at; it still only ever goes into a text node. */
+const b = (name: string): string => displayText(name);
 
 const n = (x: number): string => x.toLocaleString("en-US");
 
@@ -34,7 +38,31 @@ export const MESSAGES = {
   nameHint: `Lowercase letters, digits, dots, underscores and hyphens, up to ${MAX_NAME_CHARS} characters.`,
   nameInvalid: `Choose a name of lowercase letters, digits, dots, underscores or hyphens, up to ${MAX_NAME_CHARS} characters.`,
 
-  boardsLater: "Boards are chosen in a later step. Sign in with a board's token to read it.",
+  boardsTitle: "Boards",
+  boardsReadNote: "Reading a board needs that board's token. Sign out and sign in with it.",
+  boardsLoading: "Loading boards...",
+  boardsFailed: "Could not load the boards. Try again.",
+  boardsEmpty: "No boards yet.",
+  boardActive: "active",
+  boardArchived: "archived",
+  boardCurrent: "current",
+  boardCreatedAt: "created ",
+  boardMenu: "Board",
+  boardMenuTitle: "Switch board",
+  newBoard: "New board",
+  createTitle: "Create a board",
+  boardNameLabel: "Board name",
+  boardNameHint: "1 to 64 lowercase letters, digits, dots, underscores or hyphens, not only dots. A board's name cannot be changed later.",
+  boardNameEmpty: "Enter a board name.",
+  boardNameTooLong: "A board name is at most 64 characters.",
+  boardNameChars: "A board name uses only lowercase letters, digits, dots, underscores and hyphens.",
+  boardNameDots: "A board name cannot be only dots.",
+  createBoard: "Create board",
+  boardExists: "A board with that name already exists.",
+  createForbidden: "You do not have permission to create boards.",
+  createRefused: (detail: string): string => `The server refused the name: ${displayText(detail)}`,
+  createFailed: "Could not create the board. Try again.",
+  boardCreated: (name: string): string => `Board ${b(name)} created.`,
 
   loading: "Loading...",
   refreshing: "Refreshing...",

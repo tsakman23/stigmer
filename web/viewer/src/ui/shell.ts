@@ -1,5 +1,9 @@
 // The signed-in frame: a header naming the board, who you are, the live-update status and how to
-// leave, and the board's panes below it. Every name here comes from the server or the person and
+// leave, and below it what the session reads (design decision 13, one credential per session):
+// a board credential its own board's panes; the instance credential the boards screen (it may
+// not read board content); local mode a board chosen with the header's switcher, `main` first.
+// Switching board in local mode stops the old board's live updates and drops its unread counts
+// and drafts before the new board opens. Every name here comes from the server or the person and
 // is only ever text.
 
 import { h } from "../dom";
@@ -11,9 +15,11 @@ import { Live } from "../live";
 import { MESSAGES } from "../messages";
 import { displayText } from "../text";
 import type { SessionStore, SignInState } from "../session";
+import { boardsScreen } from "./boards";
 import { liveIndicator } from "./live-status";
 import { panesView } from "./panes";
 import { alertLine, brand, busy, button, heading, type Screen } from "./parts";
+import { boardSwitcher, type Switcher } from "./switcher";
 
 /** What the header says the session covers. */
 function scopeText(state: SignInState): string {
@@ -23,25 +29,23 @@ function scopeText(state: SignInState): string {
 }
 
 /**
- * The board this session reads: its own board for a board credential, `main` in local mode
- * (which has only that board for now), none for the instance credential, which the server does
- * not let read board data.
+ * The board this session reads: its own board for a board credential, the chosen one in local
+ * mode (`localBoard`, `main` until another is chosen), none for the instance credential, which
+ * the server does not let read board data.
  */
-export function boardOf(state: SignInState): string | null {
-  if (state.mode === "local") return "main";
+export function boardOf(state: SignInState, localBoard = "main"): string | null {
+  if (state.mode === "local") return localBoard;
   return state.me?.scope === "board" ? (state.me.board ?? null) : null;
 }
 
-type BoardBody = { root: HTMLElement; status: HTMLElement | null; dispose(): void };
+type BoardBody = { root: HTMLElement; status: HTMLElement; state: BoardState; dispose(): void };
 
 /**
  * The open board's panes, loading as soon as they are made, and its live updates: one Live per
  * board, started once the first channel list has loaded and stopped by dispose(). A note when
  * there is no board.
  */
-function boardBody(store: SessionStore, state: SignInState, env: Env, title: HTMLElement): BoardBody {
-  const board = boardOf(state);
-  if (board === null) return { root: h("p", { class: "placeholder" }, MESSAGES.boardsLater), status: null, dispose: () => {} };
+function boardBody(store: SessionStore, board: string, state: SignInState, env: Env, title: HTMLElement): BoardBody {
   const boardState = new BoardState(store.api, board, { me: state.me?.principal ?? null, timers: env.timers });
   const live = new Live(
     store.api,
@@ -85,6 +89,7 @@ function boardBody(store: SessionStore, state: SignInState, env: Env, title: HTM
   return {
     root: view.root,
     status: indicator.root,
+    state: boardState,
     dispose: () => {
       gone = true;
       live.stop();
@@ -98,6 +103,8 @@ function boardBody(store: SessionStore, state: SignInState, env: Env, title: HTM
 
 export function shellScreen(store: SessionStore, state: SignInState, env: Env): Screen {
   const error = alertLine();
+  // What just happened (a board created or archived), said politely.
+  const notice = h("p", { class: "notice", role: "status" });
   // The header's heading names what is open; focus lands on it after sign-in.
   const title = heading(scopeText(state), { class: "scope" });
   const me = state.me;
@@ -120,10 +127,69 @@ export function shellScreen(store: SessionStore, state: SignInState, env: Env): 
             }),
           "plain",
         );
-  const body = boardBody(store, state, env, title);
   const bar = h("header", { class: "topbar" }, brand(), title);
-  if (body.status !== null) bar.append(body.status);
-  bar.append(h("span", { class: "spacer" }), who, leave);
-  const root = h("div", { class: "shell" }, bar, h("main", { class: "board" }, error, body.root));
-  return { root, focus: title, dispose: body.dispose };
+  const main = h("main", { class: "board" }, notice, error);
+  const root = h("div", { class: "shell" }, bar, main);
+  const tail = (): void => bar.append(h("span", { class: "spacer" }), who, leave);
+
+  const board = boardOf(state, store.localBoard);
+  if (board === null) {
+    // The instance credential: the boards screen, and no board, so no live status.
+    const screen = boardsScreen(store.api, notice);
+    tail();
+    main.append(screen.root);
+    return { root, focus: title, dispose: screen.dispose };
+  }
+
+  // The live status of the open board; local mode swaps it when the board changes.
+  const liveSlot = h("span", { class: "live-slot" });
+  let switcher: Switcher | null = null;
+  let body: BoardBody | null = null;
+  let unwatch = (): void => {};
+  const open = (name: string): void => {
+    unwatch();
+    body?.dispose();
+    const next = boardBody(store, name, state, env, title);
+    body = next;
+    liveSlot.replaceChildren(next.status);
+    main.replaceChildren(notice, error, next.root);
+    if (switcher !== null) {
+      const shown = switcher;
+      let archived = next.state.snapshot.archived;
+      shown.show(name, archived);
+      unwatch = next.state.subscribe((snap) => {
+        if (snap.archived === archived) return;
+        archived = snap.archived;
+        shown.show(name, archived);
+      });
+    }
+  };
+
+  if (state.mode === "local") {
+    switcher = boardSwitcher(store.api, {
+      onSelect: (name) => {
+        notice.textContent = "";
+        store.localBoard = name;
+        open(name);
+      },
+      onCreated: (created) => {
+        store.localBoard = created.id;
+        open(created.id);
+        notice.textContent = MESSAGES.boardCreated(created.id);
+      },
+      boardActions: () => null,
+    });
+    bar.append(switcher.root);
+  }
+  bar.append(liveSlot);
+  tail();
+  open(board);
+  return {
+    root,
+    focus: title,
+    dispose: () => {
+      unwatch();
+      body?.dispose();
+    },
+  };
 }

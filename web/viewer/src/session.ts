@@ -74,6 +74,11 @@ export class SessionStore {
   readonly #listeners = new Set<(phase: Phase) => void>();
   /** The server's mode, once known: a 401 from whoami means network mode. */
   #mode: Mode | null = null;
+  /**
+   * Local mode: the board the page shows, chosen with the board switcher. Kept in memory only (no
+   * storage, nothing in the URL), so a reload opens `main` again; changing name keeps it.
+   */
+  localBoard = "main";
 
   constructor(readonly api: Api) {
     api.onSessionEnded = () => this.#set({ kind: "signed-out", notice: MESSAGES.sessionEnded });
