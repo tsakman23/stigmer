@@ -4,7 +4,8 @@
 // MESSAGE_PAGE before them each time, above the ones shown, keeping the reader's place. A
 // refresh that only adds replies appends them; nothing already drawn is drawn again.
 //
-// New replies (live updates or a refresh) keep the reader's place: a reader at the bottom follows
+// The person's own reply (follow()) always scrolls to the bottom, where it appears. Other new
+// replies (live updates or a refresh) keep the reader's place: a reader at the bottom follows
 // them; a reader scrolled up stays where they are and gets a "N new messages" button that jumps
 // to the bottom, announced by a polite status line ("N new messages in this thread"). Following
 // along at the bottom is not announced: the reader is already where the messages appear. While
@@ -27,6 +28,8 @@ export type ConversationView = {
   update(thread: Thread): boolean;
   /** Call when the scroller scrolls: reaching the bottom clears the new-messages button. */
   scrolled(): void;
+  /** The next update follows its new messages to the bottom wherever the reader is (after posting). */
+  follow(): void;
 };
 
 type Scroller = HTMLElement & { scrollTop: number; scrollHeight: number; clientHeight: number };
@@ -54,6 +57,8 @@ export function conversationView(thread: Thread, scroller: HTMLElement, heading:
   let start = Math.max(0, messages.length - MESSAGE_PAGE);
   /** Replies that arrived while the reader was scrolled up. */
   let unseen = 0;
+  /** Set by follow(): the next update scrolls to its new messages. */
+  let following = false;
   const list = h("ol", { class: "messages" }, ...messages.slice(start).map(messageItem));
   const earlier = h("button", { type: "button", class: "button plain earlier" }, "Show earlier messages") as HTMLButtonElement;
   const top = h("div", { class: "earlier-bar" });
@@ -111,10 +116,13 @@ export function conversationView(thread: Thread, scroller: HTMLElement, heading:
       const added = all.length - messages.length;
       if (added === 0) return true;
       // Measured before the new messages make the list taller.
-      const following = atBottom(pane);
+      const toEnd = following || atBottom(pane);
+      following = false;
       list.append(...all.slice(messages.length).map(messageItem));
       messages = all;
-      if (following) {
+      if (toEnd) {
+        unseen = 0;
+        markUnseen();
         toBottom(pane);
       } else {
         unseen += added;
@@ -122,6 +130,9 @@ export function conversationView(thread: Thread, scroller: HTMLElement, heading:
         said.textContent = `${newMessages(unseen)} in this thread`;
       }
       return true;
+    },
+    follow(): void {
+      following = true;
     },
     scrolled(): void {
       if (unseen > 0 && atBottom(pane)) {

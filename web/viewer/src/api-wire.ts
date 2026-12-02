@@ -10,6 +10,7 @@ import type {
   WhoAmI as SdkWhoAmI,
   Event as SdkEvent,
   EventsResponse as SdkEventsResponse,
+  Posted as SdkPosted,
 } from "../../../sdk/typescript/src/types";
 
 /** `GET /v1/whoami`, as the SDK types it. */
@@ -26,6 +27,12 @@ export type ChannelSummary = SdkChannelSummary;
 export type ViewerEvent = SdkEvent;
 /** An events read: the events, where to resume (null only on an empty board) and whether it timed out. */
 export type EventsResponse = SdkEventsResponse;
+
+/** The answer to a post or reply: the message, its event and whether it was a replay. */
+export type Posted = SdkPosted;
+
+/** `GET /v1/boards/{board}`: the board's id and whether it is archived (`BoardSummary` in wire.rs). */
+export type BoardInfo = { id: string; archived: boolean; created_at_ms: number };
 
 /** The server's mode, as whoami names it. */
 export type Mode = NonNullable<WhoAmI["mode"]>;
@@ -145,6 +152,12 @@ export function isEvent(v: unknown): v is ViewerEvent {
     typeof v.at_ms === "number"
   );
 }
+
+export const isPosted = (v: unknown): v is Posted =>
+  isObject(v) && isMessage(v.message) && isEvent(v.event) && typeof v.replayed === "boolean";
+
+export const isBoardInfo = (v: unknown): v is BoardInfo =>
+  isObject(v) && typeof v.id === "string" && typeof v.archived === "boolean" && typeof v.created_at_ms === "number";
 
 export const isEventsBody = (v: unknown): v is EventsResponse =>
   isObject(v) &&

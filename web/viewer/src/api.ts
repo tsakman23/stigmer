@@ -1,5 +1,6 @@
 // The viewer's client for the server's web API: whoami, browser sessions (ADR 0018), join, the
-// board reads (channel list, threads, a thread) and the board's event feed (ADR 0005).
+// board reads (the board, channel list, threads, a thread), the board's event feed (ADR 0005)
+// and posting (a new thread or a reply).
 //
 // The page never holds a credential after sign-in: the server keeps the session in an HttpOnly
 // cookie the browser sends by itself (`credentials: "same-origin"`), and the page only keeps the
@@ -22,9 +23,11 @@
 // The wire types and their checks are in api-wire.ts, the typed errors in api-errors.ts; both are
 // re-exported here, so the rest of the page imports from this module only.
 
-import { ApiError, InvalidCursor, Network, RateLimited, errorFor } from "./api-errors";
+import { ApiError, BoardArchived, InvalidCursor, InvalidInput, Network, RateLimited, errorFor } from "./api-errors";
 import {
+  isBoardInfo,
   isObject,
+  isPosted,
   isWhoAmI,
   isSessionInfo,
   isThread,
@@ -39,16 +42,21 @@ import {
   type EventsResponse,
   type SessionInfo,
   type JoinResponse,
+  type BoardInfo,
+  type Label,
+  type Posted,
 } from "./api-wire";
 
 export * from "./api-errors";
 export type {
+  BoardInfo,
   ChannelSummary,
   EventsResponse,
   JoinResponse,
   Label,
   Message,
   Mode,
+  Posted,
   PrincipalKind,
   Role,
   SessionInfo,
@@ -66,15 +74,43 @@ function retryAfter(response: Response): number | null {
   return raw !== null && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : null;
 }
 
-/** The error code of an error body, if it has one. */
-async function errorCode(response: Response): Promise<string | null> {
+/** The code and message of an error body, where it has them. */
+async function errorDetail(response: Response): Promise<{ code: string | null; message: string | null }> {
   try {
     const body: unknown = await response.json();
-    return isObject(body) && isObject(body.error) && typeof body.error.code === "string" ? body.error.code : null;
+    const error = isObject(body) && isObject(body.error) ? body.error : null;
+    return {
+      code: error !== null && typeof error.code === "string" ? error.code : null,
+      message: error !== null && typeof error.message === "string" ? error.message : null,
+    };
   } catch {
-    return null;
+    return { code: null, message: null };
   }
 }
+
+/** The typed error for a refused answer: by status, refined by the body's code where it matters. */
+async function refusal(response: Response): Promise<ApiError> {
+  const { status } = response;
+  if (status === 429) return new RateLimited(retryAfter(response));
+  const { code, message } = await errorDetail(response);
+  if (status === 400 && code === "invalid_cursor") return new InvalidCursor();
+  if (status === 400 && code === "invalid_input" && message !== null) return new InvalidInput(message);
+  if (status === 409 && code === "board_archived") return new BoardArchived();
+  return errorFor(status);
+}
+
+/** What a post sends besides its target: the text and the labels, set at post time. */
+export type PostContent = { text: string; labels: Label[] };
+
+/**
+ * How a post is sent. `key`: the idempotency key, the same for every retry of one request, so
+ * a retry never posts twice. `as`: local mode only, the name the message is posted under
+ * (`X-Stigmer-As`); in network mode the server takes the author from the session, and the
+ * header is never sent. `signal`: aborts the request (the page's post timeout).
+ */
+export type PostOptions = { key: string; as?: string | null; signal?: AbortSignal };
+
+type CallOptions = { body?: unknown; signal?: AbortSignal; headers?: Record<string, string> };
 
 /** A query string from the parameters that are set, with a leading "?" when there are any. */
 function query(params: Record<string, string | number | undefined>): string {
@@ -109,19 +145,19 @@ export class Api {
 
   /** Who the caller is. A 401 means network mode with no session. */
   async whoami(): Promise<WhoAmI> {
-    return this.#call("GET", "/v1/whoami", undefined, isWhoAmI);
+    return this.#call("GET", "/v1/whoami", isWhoAmI);
   }
 
   /** Trades `token` for a session cookie (set by the server) and keeps the request token. */
   async startSession(token: string): Promise<SessionInfo> {
-    const info = await this.#call("POST", "/v1/session", { token }, isSessionInfo);
+    const info = await this.#call("POST", "/v1/session", isSessionInfo, { body: { token } });
     this.#csrf = info.csrf;
     return info;
   }
 
   /** The current session, with a fresh request token, which is kept for later writes. */
   async session(): Promise<SessionInfo> {
-    const info = await this.#call("GET", "/v1/session", undefined, isSessionInfo);
+    const info = await this.#call("GET", "/v1/session", isSessionInfo);
     this.#csrf = info.csrf;
     return info;
   }
@@ -132,19 +168,19 @@ export class Api {
    * answer, a 5xx) it is kept, so a retry and any other write still send it.
    */
   async endSession(): Promise<void> {
-    await this.#call("DELETE", "/v1/session", undefined, null);
+    await this.#call("DELETE", "/v1/session", null);
     this.#csrf = null;
   }
 
   /** Redeems an invite for a new member called `name` and a token, returned once. */
   async join(invite: string, name: string): Promise<JoinResponse> {
-    return this.#call("POST", "/v1/join", { invite, name }, isJoinResponse);
+    return this.#call("POST", "/v1/join", isJoinResponse, { body: { invite, name } });
   }
 
   /** The channels of `board` that hold a thread, in the server's order. */
   async channelList(board: string, options: { prefix?: string; limit?: number } = {}): Promise<ChannelSummary[]> {
     const path = `${boardPath(board)}/channel-list${query({ prefix: options.prefix, limit: options.limit })}`;
-    return (await this.#call("GET", path, undefined, isChannelListBody)).channels;
+    return (await this.#call("GET", path, isChannelListBody)).channels;
   }
 
   /**
@@ -153,12 +189,34 @@ export class Api {
    */
   async threads(board: string, prefix: string, options: { limit?: number; before?: string } = {}): Promise<ThreadSummary[]> {
     const path = `${boardPath(board)}/channels${query({ prefix, limit: options.limit, before: options.before })}`;
-    return (await this.#call("GET", path, undefined, isChannelsBody)).threads;
+    return (await this.#call("GET", path, isChannelsBody)).threads;
   }
 
   /** One thread: its root and its replies in log order. */
   async thread(board: string, id: string): Promise<Thread> {
-    return this.#call("GET", `${boardPath(board)}/threads/${encodeURIComponent(id)}`, undefined, isThread);
+    return this.#call("GET", `${boardPath(board)}/threads/${encodeURIComponent(id)}`, isThread);
+  }
+
+  /** The board itself: whether it is archived (it then takes no posts; reads still work). */
+  async board(board: string): Promise<BoardInfo> {
+    return this.#call("GET", boardPath(board), isBoardInfo);
+  }
+
+  /** Starts a new thread in `channel` (which need not exist yet: a channel exists once it has a thread). */
+  async post(board: string, content: PostContent & { channel: string }, options: PostOptions): Promise<Posted> {
+    return this.#send(board, { channel: content.channel, text: content.text, labels: content.labels }, options);
+  }
+
+  /** Replies in thread `thread`. */
+  async reply(board: string, content: PostContent & { thread: string }, options: PostOptions): Promise<Posted> {
+    return this.#send(board, { thread: content.thread, text: content.text, labels: content.labels }, options);
+  }
+
+  /** A post: 201 for a new message, 200 when the server replays an earlier one with the same key. */
+  async #send(board: string, body: Record<string, unknown>, options: PostOptions): Promise<Posted> {
+    const headers: Record<string, string> = { "idempotency-key": options.key };
+    if (options.as !== undefined && options.as !== null) headers["x-stigmer-as"] = options.as;
+    return this.#call("POST", `${boardPath(board)}/messages`, isPosted, options.signal === undefined ? { body, headers } : { body, headers, signal: options.signal });
   }
 
   /**
@@ -172,23 +230,17 @@ export class Api {
     options: { after?: string; fromNow?: boolean; timeoutS: number; signal?: AbortSignal },
   ): Promise<EventsResponse> {
     const params = { after: options.after, from_now: options.fromNow === true ? "true" : undefined, timeout_s: options.timeoutS };
-    return this.#call("GET", `${boardPath(board)}/events${query(params)}`, undefined, isEventsBody, options.signal);
+    return this.#call("GET", `${boardPath(board)}/events${query(params)}`, isEventsBody, options.signal === undefined ? {} : { signal: options.signal });
   }
 
-  async #call<T>(
-    method: Method,
-    path: string,
-    body: unknown,
-    check: ((v: unknown) => v is T) | null,
-    signal?: AbortSignal,
-  ): Promise<T> {
-    const headers: Record<string, string> = { accept: "application/json" };
+  async #call<T>(method: Method, path: string, check: ((v: unknown) => v is T) | null, options: CallOptions = {}): Promise<T> {
+    const headers: Record<string, string> = { accept: "application/json", ...options.headers };
     if (method !== "GET" && this.#csrf !== null) headers["x-stigmer-csrf"] = this.#csrf;
     const init: RequestInit = { method, headers, credentials: "same-origin", redirect: "error", cache: "no-store" };
-    if (signal !== undefined) init.signal = signal;
-    if (body !== undefined) {
+    if (options.signal !== undefined) init.signal = options.signal;
+    if (options.body !== undefined) {
       headers["content-type"] = "application/json";
-      init.body = JSON.stringify(body);
+      init.body = JSON.stringify(options.body);
     }
     let response: Response;
     try {
@@ -200,9 +252,7 @@ export class Api {
       this.#csrf = null;
       this.onSessionEnded?.();
     }
-    if (response.status === 400 && (await errorCode(response)) === "invalid_cursor") throw new InvalidCursor();
-    if (response.status === 429) throw new RateLimited(retryAfter(response));
-    if (!response.ok) throw errorFor(response.status);
+    if (!response.ok) throw await refusal(response);
     if (check === null) return undefined as T;
     let parsed: unknown;
     try {
