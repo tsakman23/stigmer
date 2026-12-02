@@ -26,10 +26,12 @@ describe("who sees which board controls", () => {
     expect(notes(h)).toEqual([]);
   });
 
-  it("a board admin of main: no Archive, a note saying why", async () => {
+  it("a board admin of main: no Archive, and no standing note in the header", async () => {
     const h = await page(boardTokenRoutes("main", "admin"));
     expect(archiveButtons(h)).toEqual([]);
-    expect(notes(h)).toEqual([MESSAGES.mainProtected]);
+    expect(h.root.descendants().some((e) => e.tagName === "button" && e.textContent === MESSAGES.archiveBoard)).toBe(false);
+    expect(notes(h)).toEqual([]);
+    expect(h.text()).not.toContain(MESSAGES.mainProtected);
   });
 
   it.each(["member", "bridge"] as const)("a %s: no Archive, no note, no switcher, no create", async (role) => {

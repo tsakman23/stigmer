@@ -62,6 +62,11 @@ export class BoardArchived extends Conflict {
 export class BoardExists extends Conflict {}
 /** A 409 on archiving a board: the board `main` cannot be archived (ADR 0008). */
 export class BoardProtected extends Conflict {}
+/**
+ * A 409 on a members, invites or tokens route: the server is in local mode, which has no members,
+ * invites or tokens (they need `stigmerd admin enable-auth`).
+ */
+export class NeedsNetworkMode extends Conflict {}
 export class BadRequest extends ApiError {
   constructor(status: number, kind: "bad_request" | "invalid_input" | "too_large" = "bad_request") {
     super(kind, status);

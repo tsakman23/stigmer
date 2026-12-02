@@ -1,14 +1,12 @@
-// Archiving a board, which cannot be undone: an inline panel (role alertdialog, labelled and
-// described; dom.ts allows no <dialog>) that says what archiving does, in words true for the
-// mode and the person, and asks for the board's name typed exactly (case matters) before Archive
-// is enabled. The focus starts on Cancel, the safe choice; Escape cancels; only Cancel, Escape or
-// a finished archive close it, never a click elsewhere. While the request is out nothing in it can
-// be used; a refusal keeps it open with the reason.
+// Archiving a board, which cannot be undone: the shared confirmation (ui/confirm.ts) saying what
+// archiving does, in words true for the mode and the person, with the board's name to type
+// exactly (case matters) before Archive is enabled. Enter in the field archives once the name
+// matches; a refusal puts the focus back in the field.
 
-import { h, setAttr } from "../dom";
 import { archiveFailure } from "../boards";
 import { MESSAGES } from "../messages";
-import { alertLine, button, field, input, onEnter } from "./parts";
+import { confirmPanel } from "./confirm";
+import { field, input, onEnter } from "./parts";
 
 /** Whose archive this is: local mode, a board admin's own board, or the instance credential's. */
 export type ArchiveEffect = "local" | "own" | "instance";
@@ -26,53 +24,23 @@ export type ArchivePanel = { root: HTMLElement; cancel: HTMLButtonElement };
  * remove then); a failure it throws is shown here. `onCancel` removes the panel.
  */
 export function archivePanel(board: string, effect: ArchiveEffect, archive: () => Promise<void>, onCancel: () => void): ArchivePanel {
-  let working = false;
   const name = input("archive-confirm-name", "text");
-  const error = alertLine();
-  const cancel = button(MESSAGES.cancel, () => {
-    if (!working) onCancel();
-  }, "plain");
-  const confirm = button(MESSAGES.archiveBoard, () => void run(), "primary");
-  setAttr(confirm, "class", "button danger");
-  const typed = (): boolean => name.value === board;
-  const sync = (): void => {
-    confirm.disabled = working || !typed();
-    cancel.disabled = working;
-    name.disabled = working;
-    confirm.textContent = working ? MESSAGES.archiving : MESSAGES.archiveBoard;
-  };
-  const run = async (): Promise<void> => {
-    if (working || !typed()) return;
-    working = true;
-    error.textContent = "";
-    sync();
-    try {
-      await archive();
-      working = false;
-      sync();
-    } catch (err) {
-      working = false;
-      sync();
-      error.textContent = archiveFailure(err);
-      name.focus();
-    }
-  };
-  name.addEventListener("input", sync);
-  onEnter(name, () => void run());
-  const root = h(
-    "section",
-    { class: "archive-confirm", role: "alertdialog", "aria-labelledby": "archive-title", "aria-describedby": "archive-desc" },
-    h("h2", { id: "archive-title", class: "section-title" }, MESSAGES.archiveTitle(board)),
-    h("p", { id: "archive-desc" }, EFFECT[effect]),
-    field(MESSAGES.archiveTypeLabel(board), name),
-    error,
-    h("div", { class: "actions" }, cancel, confirm),
-  );
-  root.addEventListener("keydown", (event) => {
-    if ((event as KeyboardEvent).key !== "Escape") return;
-    event.preventDefault();
-    if (!working) onCancel();
+  const panel = confirmPanel({
+    id: "archive",
+    className: "archive-confirm",
+    title: MESSAGES.archiveTitle(board),
+    effect: EFFECT[effect],
+    action: MESSAGES.archiveBoard,
+    working: MESSAGES.archiving,
+    field: field(MESSAGES.archiveTypeLabel(board), name),
+    controls: [name],
+    ready: () => name.value === board,
+    run: archive,
+    failure: archiveFailure,
+    afterError: () => name,
+    onCancel,
   });
-  sync();
-  return { root, cancel };
+  name.addEventListener("input", () => panel.sync());
+  onEnter(name, () => void panel.go());
+  return { root: panel.root, cancel: panel.cancel };
 }

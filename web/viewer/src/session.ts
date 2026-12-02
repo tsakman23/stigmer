@@ -79,9 +79,11 @@ export class SessionStore {
    * storage, nothing in the URL), so a reload opens `main` again; changing name keeps it.
    */
   localBoard = "main";
+  /** What a session ending under the page says, while the page knows a better reason than the generic one. */
+  #endedNotice: string | null = null;
 
   constructor(readonly api: Api) {
-    api.onSessionEnded = () => this.#set({ kind: "signed-out", notice: MESSAGES.sessionEnded });
+    api.onSessionEnded = () => this.#set({ kind: "signed-out", notice: this.#endedNotice ?? MESSAGES.sessionEnded });
   }
 
   get phase(): Phase {
@@ -169,6 +171,40 @@ export class SessionStore {
   boardArchived(board: string): void {
     this.api.forgetSession();
     this.#set({ kind: "signed-out", notice: MESSAGES.archivedSignedOut(board) });
+  }
+
+  /**
+   * The signed-in admin removed themselves from `board`. The server revoked every token of theirs
+   * on it in the same step, this page's own included, so the session has ended: sign out at once,
+   * saying why, and forget the request token so a 401 on its way does not replace the notice.
+   */
+  removedSelf(board: string): void {
+    this.api.forgetSession();
+    this.#set({ kind: "signed-out", notice: MESSAGES.removedSelfSignedOut(board) });
+  }
+
+  /**
+   * One of the signed-in person's own tokens was revoked. The server does not say which token a
+   * session was started with, so the page asks whether its session still holds: if not, it was
+   * this one, and the page signs out saying so (also when another request's 401 got there first).
+   * True when signed out. Any other failure leaves the next request to tell.
+   */
+  async ownTokenRevoked(): Promise<boolean> {
+    this.#endedNotice = MESSAGES.ownTokenSignedOut;
+    try {
+      await this.api.session();
+      return false;
+    } catch (err) {
+      if (!(err instanceof Unauthorized)) return false;
+      const phase = this.#phase;
+      if (!(phase.kind === "signed-out" && phase.notice === MESSAGES.ownTokenSignedOut)) {
+        this.api.forgetSession();
+        this.#set({ kind: "signed-out", notice: MESSAGES.ownTokenSignedOut });
+      }
+      return true;
+    } finally {
+      this.#endedNotice = null;
+    }
   }
 
   /** Local mode: checks and saves the name, then shows the board. Throws on an invalid name. */

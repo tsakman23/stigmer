@@ -173,6 +173,13 @@ export class FakeElement {
     if (!this.disabled) this.dispatch("click");
   }
 
+  /** Whether select() was called (a text field's text selected for copying). */
+  selected = false;
+
+  select(): void {
+    this.selected = true;
+  }
+
   /** The options of the last focus() call, such as preventScroll. */
   focusOptions: { preventScroll?: boolean } | undefined;
 

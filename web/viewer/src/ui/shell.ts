@@ -18,10 +18,13 @@ import type { SessionStore, SignInState } from "../session";
 import { archivable } from "../boards";
 import { archivePanel, type ArchiveEffect } from "./board-archive";
 import { boardsScreen } from "./boards";
+import type { Clipboard } from "./join";
 import { liveIndicator } from "./live-status";
+import { localManageView, manageView, type ManageView } from "./manage";
 import { panesView } from "./panes";
 import { alertLine, brand, busy, button, heading, type Screen } from "./parts";
 import { boardSwitcher, type Switcher } from "./switcher";
+import { viewSwitch, type View, type ViewSwitch } from "./view-switch";
 
 /** What the header says the session covers. */
 function scopeText(state: SignInState): string {
@@ -103,7 +106,15 @@ function boardBody(store: SessionStore, board: string, state: SignInState, env: 
   };
 }
 
-export function shellScreen(store: SessionStore, state: SignInState, env: Env): Screen {
+/**
+ * Who gets the Manage view: a board admin of their own board in network mode, and everyone in
+ * local mode (where it is only a note). Members, bridges and the instance credential do not.
+ */
+export const canManage = (state: SignInState): boolean =>
+  state.mode === "local" || (state.me?.scope === "board" && state.me.role === "admin");
+
+/** `copy` writes to the clipboard (Manage's Copy of a new invite). */
+export function shellScreen(store: SessionStore, state: SignInState, env: Env, copy: Clipboard): Screen {
   const error = alertLine();
   // What just happened (a board created or archived), said politely.
   const notice = h("p", { class: "notice", role: "status" });
@@ -131,7 +142,9 @@ export function shellScreen(store: SessionStore, state: SignInState, env: Env): 
         );
   const bar = h("header", { class: "topbar" }, brand(), title);
   const main = h("main", { class: "board" }, notice, error);
-  const root = h("div", { class: "shell" }, bar, main);
+  // Under the header: the switch between the conversation and Manage, for those who have both.
+  const viewBar = h("div", { class: "view-bar" });
+  const root = h("div", { class: "shell" }, bar, viewBar, main);
   /** The spacer, then `extra` (the board admin's action), who you are and how to leave. */
   const tail = (...extra: Node[]): void => bar.append(h("span", { class: "spacer" }), ...extra, who, leave);
 
@@ -151,6 +164,40 @@ export function shellScreen(store: SessionStore, state: SignInState, env: Env): 
   let switcher: Switcher | null = null;
   let body: BoardBody | null = null;
   let unwatch = (): void => {};
+  // The conversation or the Manage view, one at a time. The board's live updates go on while
+  // Manage is shown, so its unread counts and drafts are as they were on coming back.
+  let view: View = "conversation";
+  let manage: ManageView | null = null;
+  let toggle: ViewSwitch | null = null;
+  /** Puts the current view under the page's notices. */
+  const place = (): void => {
+    const shown = manage !== null ? manage.root : body?.root;
+    main.replaceChildren(notice, error, confirmSlot, ...(shown === undefined ? [] : [shown]));
+    toggle?.show(view);
+  };
+  /** Disposes of the Manage view (any invite secret goes with it). */
+  const leaveManage = (): void => {
+    manage?.dispose();
+    manage = null;
+    view = "conversation";
+  };
+  const choose = (next: View): void => {
+    if (next === view || body === null) return;
+    notice.textContent = "";
+    if (next === "conversation") {
+      leaveManage();
+      place();
+      return;
+    }
+    view = "manage";
+    const opened =
+      state.mode === "local"
+        ? localManageView()
+        : manageView({ store, board: body.state.board, me: state.me?.principal ?? "", status: notice, now: () => Date.now(), copy });
+    manage = opened;
+    place();
+    opened.focus.focus();
+  };
   const open = (name: string): void => {
     unwatch();
     body?.dispose();
@@ -158,7 +205,8 @@ export function shellScreen(store: SessionStore, state: SignInState, env: Env): 
     body = next;
     liveSlot.replaceChildren(next.status);
     confirmSlot.replaceChildren();
-    main.replaceChildren(notice, error, confirmSlot, next.root);
+    leaveManage();
+    place();
     if (switcher !== null) {
       const shown = switcher;
       let archived = next.state.snapshot.archived;
@@ -232,20 +280,21 @@ export function shellScreen(store: SessionStore, state: SignInState, env: Env): 
     bar.append(switcher.root);
   }
   bar.append(liveSlot);
+  if (canManage(state)) {
+    toggle = viewSwitch(choose);
+    viewBar.append(toggle.root);
+  }
   const extra: Node[] = [];
-  if (state.mode === "network" && state.me?.role === "admin") {
-    // A board admin may archive their own board, never main; members and bridges see nothing.
-    if (!archivable(board)) {
-      extra.push(h("span", { class: "hint protected" }, MESSAGES.mainProtected));
-    } else {
-      const archive = button(
-        MESSAGES.archiveBoard,
-        // The server ends this session once its board is archived: sign out, saying why.
-        () => confirmArchive("own", () => archive, (name) => store.boardArchived(name)),
-        "plain",
-      );
-      extra.push(archive);
-    }
+  // A board admin may archive their own board, never main (the header says nothing about main:
+  // a standing note there would describe a button that is not there); members and bridges see nothing.
+  if (state.mode === "network" && state.me?.role === "admin" && archivable(board)) {
+    const archive = button(
+      MESSAGES.archiveBoard,
+      // The server ends this session once its board is archived: sign out, saying why.
+      () => confirmArchive("own", () => archive, (name) => store.boardArchived(name)),
+      "plain",
+    );
+    extra.push(archive);
   }
   tail(...extra);
   open(board);
@@ -254,6 +303,7 @@ export function shellScreen(store: SessionStore, state: SignInState, env: Env): 
     focus: title,
     dispose: () => {
       unwatch();
+      leaveManage();
       body?.dispose();
     },
   };

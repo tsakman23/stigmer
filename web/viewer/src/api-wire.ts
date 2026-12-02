@@ -63,6 +63,36 @@ export type SessionInfo = {
   expires_at_ms: number;
 };
 
+/**
+ * One member of a board (`MemberInfo` in wire.rs), from `GET /v1/boards/{board}/members`.
+ * `last_seen_ms`: the latest use of any of their tokens on the board (revoked ones included), null
+ * when none was ever used. The name is shown only through displayText.
+ */
+export type MemberInfo = { name: string; kind: PrincipalKind; role: Role; last_seen_ms: number | null };
+
+/**
+ * One token of a board (`TokenInfo` in wire.rs), from `GET /v1/boards/{board}/tokens`: metadata
+ * only. The server sends no secret and no hash, and leaves out the tokens of removed members. It
+ * sends no creation time and no kind either.
+ */
+export type TokenInfo = {
+  id: string;
+  principal: string;
+  role: Role;
+  expires_at_ms: number;
+  revoked: boolean;
+  last_seen_ms: number | null;
+};
+
+/**
+ * The body of `POST /v1/boards/{board}/invites` (`InviteRequest`): the kind bridge goes with the
+ * role bridge and only with it; the server takes 1 to `INVITE_MAX_MINUTES` minutes.
+ */
+export type InviteRequest = { kind: PrincipalKind; role: Role; expires_in_minutes: number };
+
+/** The answer to creating an invite (`InviteResponse`): the invite's secret, shown once, and its expiry. */
+export type InviteCreated = { invite: string; expires_at_ms: number };
+
 /** The body of `POST /v1/join`: the new token, shown once. */
 export type JoinResponse = {
   token: string;
@@ -190,3 +220,25 @@ export function isJoinResponse(v: unknown): v is JoinResponse {
   );
 }
 
+const isSeen = (v: unknown): boolean => v === null || typeof v === "number";
+
+export const isMemberInfo = (v: unknown): v is MemberInfo =>
+  isObject(v) && typeof v.name === "string" && isKind(v.kind) && isRole(v.role) && isSeen(v.last_seen_ms);
+
+export const isMembersBody = (v: unknown): v is { members: MemberInfo[] } =>
+  isObject(v) && Array.isArray(v.members) && v.members.every(isMemberInfo);
+
+export const isTokenInfo = (v: unknown): v is TokenInfo =>
+  isObject(v) &&
+  typeof v.id === "string" &&
+  typeof v.principal === "string" &&
+  isRole(v.role) &&
+  typeof v.expires_at_ms === "number" &&
+  typeof v.revoked === "boolean" &&
+  isSeen(v.last_seen_ms);
+
+export const isTokensBody = (v: unknown): v is { tokens: TokenInfo[] } =>
+  isObject(v) && Array.isArray(v.tokens) && v.tokens.every(isTokenInfo);
+
+export const isInviteCreated = (v: unknown): v is InviteCreated =>
+  isObject(v) && typeof v.invite === "string" && v.invite.length > 0 && typeof v.expires_at_ms === "number";
