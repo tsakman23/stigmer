@@ -31,7 +31,11 @@ export type EventsResponse = SdkEventsResponse;
 /** The answer to a post or reply: the message, its event and whether it was a replay. */
 export type Posted = SdkPosted;
 
-/** `GET /v1/boards/{board}`: the board's id and whether it is archived (`BoardSummary` in wire.rs). */
+/**
+ * A board as the server lists it (`BoardSummary` in wire.rs): its id, whether it is archived, and
+ * when it was made. `GET /v1/boards/{board}`, each entry of `GET /v1/boards`, and the answer to
+ * creating or archiving one. The id is the board's name; it is shown only through displayText.
+ */
 export type BoardInfo = { id: string; archived: boolean; created_at_ms: number };
 
 /** The server's mode, as whoami names it. */
@@ -158,6 +162,9 @@ export const isPosted = (v: unknown): v is Posted =>
 
 export const isBoardInfo = (v: unknown): v is BoardInfo =>
   isObject(v) && typeof v.id === "string" && typeof v.archived === "boolean" && typeof v.created_at_ms === "number";
+
+export const isBoardsBody = (v: unknown): v is { boards: BoardInfo[] } =>
+  isObject(v) && Array.isArray(v.boards) && v.boards.every(isBoardInfo);
 
 export const isEventsBody = (v: unknown): v is EventsResponse =>
   isObject(v) &&

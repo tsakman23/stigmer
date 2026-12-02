@@ -42,6 +42,10 @@ var BoardArchived = class extends Conflict {
     super("board_archived");
   }
 };
+var BoardExists = class extends Conflict {
+};
+var BoardProtected = class extends Conflict {
+};
 var BadRequest = class extends ApiError {
   constructor(status, kind = "bad_request") {
     super(kind, status);
@@ -121,6 +125,7 @@ function isEvent(v) {
 }
 var isPosted = (v) => isObject(v) && isMessage(v.message) && isEvent(v.event) && typeof v.replayed === "boolean";
 var isBoardInfo = (v) => isObject(v) && typeof v.id === "string" && typeof v.archived === "boolean" && typeof v.created_at_ms === "number";
+var isBoardsBody = (v) => isObject(v) && Array.isArray(v.boards) && v.boards.every(isBoardInfo);
 var isEventsBody = (v) => isObject(v) && Array.isArray(v.events) && v.events.every(isEvent) && (v.cursor === null || typeof v.cursor === "string") && typeof v.timed_out === "boolean";
 var isChannelsBody = (v) => isObject(v) && Array.isArray(v.threads) && v.threads.every(isThreadSummary);
 var isChannelListBody = (v) => isObject(v) && Array.isArray(v.channels) && v.channels.every(isChannelSummary);
@@ -153,6 +158,9 @@ async function refusal(response) {
   if (status === 400 && code === "invalid_input" && message !== null) return new InvalidInput(message);
   if (status === 409 && code === "board_archived") return new BoardArchived();
   return errorFor(status);
+}
+function conflictAs(err, make) {
+  return err instanceof Conflict && !(err instanceof BoardArchived) ? make() : err;
 }
 function query(params) {
   const q = new URLSearchParams();
@@ -201,6 +209,14 @@ var Api = class {
     await this.#call("DELETE", "/v1/session", null);
     this.#csrf = null;
   }
+  /**
+   * Forgets the request token without asking the server, for a session the page knows has ended
+   * (its board was archived from this page): a later 401 then does not report the session as
+   * ended a second time, with the generic words.
+   */
+  forgetSession() {
+    this.#csrf = null;
+  }
   /** Redeems an invite for a new member called `name` and a token, returned once. */
   async join(invite, name) {
     return this.#call("POST", "/v1/join", isJoinResponse, { body: { invite, name } });
@@ -225,6 +241,37 @@ var Api = class {
   /** The board itself: whether it is archived (it then takes no posts; reads still work). */
   async board(board) {
     return this.#call("GET", boardPath(board), isBoardInfo);
+  }
+  /**
+   * The boards the caller may see, archived ones included: every board for the instance
+   * credential and in local mode, only its own board for a board credential.
+   */
+  async boards() {
+    return (await this.#call("GET", "/v1/boards", isBoardsBody)).boards;
+  }
+  /**
+   * Creates the board `name` (the instance credential, or anyone in local mode). A name taken by
+   * any board, archived or not, is `BoardExists`; a name the server refuses is `InvalidInput`
+   * with its explanation.
+   */
+  async createBoard(name) {
+    try {
+      return await this.#call("POST", "/v1/boards", isBoardInfo, { body: { name } });
+    } catch (err) {
+      throw conflictAs(err, () => new BoardExists());
+    }
+  }
+  /**
+   * Archives `board` (its own admin, the instance credential, or anyone in local mode): it takes
+   * no more posts, and in network mode its member and bridge tokens are revoked. `main` is
+   * `BoardProtected`. Archiving an archived board answers it as it is.
+   */
+  async archiveBoard(board) {
+    try {
+      return await this.#call("POST", `${boardPath(board)}/archive`, isBoardInfo);
+    } catch (err) {
+      throw conflictAs(err, () => new BoardProtected());
+    }
   }
   /** Starts a new thread in `channel` (which need not exist yet: a channel exists once it has a thread). */
   async post(board, content, options) {
