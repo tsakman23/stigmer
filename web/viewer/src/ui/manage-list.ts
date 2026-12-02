@@ -26,7 +26,7 @@ export type ManageContext = {
 };
 
 /** Opens a confirmation in `slot` for the action `start` began; closes any other first. */
-export type Ask = (start: HTMLButtonElement, slot: HTMLElement, options: Omit<ConfirmOptions, "onCancel">) => void;
+export type Ask = (start: HTMLButtonElement, slot: HTMLElement, options: Omit<ConfirmOptions, "onCancel" | "id">) => void;
 
 export type ListOptions<T> = {
   /** A prefix for the section's ids, such as "members". */
@@ -69,6 +69,7 @@ export function listSection<T>(options: ListOptions<T>): ListSection {
     };
     const panel = confirmPanel({
       ...confirm,
+      id: "confirm",
       run: async () => {
         await confirm.run();
         close(false);

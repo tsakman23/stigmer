@@ -1814,6 +1814,64 @@ function createFailure(err) {
   return MESSAGES.createFailed;
 }
 
+// src/ui/confirm.ts
+function confirmPanel(options) {
+  let working = false;
+  const ready2 = () => options.ready?.() ?? true;
+  const error = alertLine();
+  const cancel = button(MESSAGES.cancel, () => {
+    if (!working) options.onCancel();
+  }, "plain");
+  const confirm = button(options.action, () => void go(), "primary");
+  setAttr(confirm, "class", "button danger");
+  const sync = () => {
+    confirm.disabled = working || !ready2();
+    cancel.disabled = working;
+    for (const control of options.controls ?? []) control.disabled = working;
+    confirm.textContent = working ? options.working : options.action;
+  };
+  const go = async () => {
+    if (working || !ready2()) return;
+    working = true;
+    error.textContent = "";
+    sync();
+    try {
+      await options.run();
+      working = false;
+      sync();
+    } catch (err) {
+      working = false;
+      sync();
+      error.textContent = options.failure(err);
+      (options.afterError?.() ?? cancel).focus();
+    }
+  };
+  const parts = [
+    h("h2", { id: `${options.id}-title`, class: "section-title" }, options.title),
+    h("p", { id: `${options.id}-desc` }, options.effect)
+  ];
+  if (options.field !== void 0) parts.push(options.field);
+  const root2 = h(
+    "section",
+    {
+      class: options.className ?? "action-confirm",
+      role: "alertdialog",
+      "aria-labelledby": `${options.id}-title`,
+      "aria-describedby": `${options.id}-desc`
+    },
+    ...parts,
+    error,
+    h("div", { class: "actions" }, cancel, confirm)
+  );
+  root2.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    if (!working) options.onCancel();
+  });
+  sync();
+  return { root: root2, cancel, sync, go, working: () => working };
+}
+
 // src/ui/board-archive.ts
 var EFFECT = {
   local: MESSAGES.archiveEffectLocal,
@@ -1821,55 +1879,25 @@ var EFFECT = {
   instance: MESSAGES.archiveEffectInstance
 };
 function archivePanel(board, effect, archive, onCancel) {
-  let working = false;
   const name = input("archive-confirm-name", "text");
-  const error = alertLine();
-  const cancel = button(MESSAGES.cancel, () => {
-    if (!working) onCancel();
-  }, "plain");
-  const confirm = button(MESSAGES.archiveBoard, () => void run(), "primary");
-  setAttr(confirm, "class", "button danger");
-  const typed = () => name.value === board;
-  const sync = () => {
-    confirm.disabled = working || !typed();
-    cancel.disabled = working;
-    name.disabled = working;
-    confirm.textContent = working ? MESSAGES.archiving : MESSAGES.archiveBoard;
-  };
-  const run = async () => {
-    if (working || !typed()) return;
-    working = true;
-    error.textContent = "";
-    sync();
-    try {
-      await archive();
-      working = false;
-      sync();
-    } catch (err) {
-      working = false;
-      sync();
-      error.textContent = archiveFailure(err);
-      name.focus();
-    }
-  };
-  name.addEventListener("input", sync);
-  onEnter(name, () => void run());
-  const root2 = h(
-    "section",
-    { class: "archive-confirm", role: "alertdialog", "aria-labelledby": "archive-title", "aria-describedby": "archive-desc" },
-    h("h2", { id: "archive-title", class: "section-title" }, MESSAGES.archiveTitle(board)),
-    h("p", { id: "archive-desc" }, EFFECT[effect]),
-    field(MESSAGES.archiveTypeLabel(board), name),
-    error,
-    h("div", { class: "actions" }, cancel, confirm)
-  );
-  root2.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    if (!working) onCancel();
+  const panel2 = confirmPanel({
+    id: "archive",
+    className: "archive-confirm",
+    title: MESSAGES.archiveTitle(board),
+    effect: EFFECT[effect],
+    action: MESSAGES.archiveBoard,
+    working: MESSAGES.archiving,
+    field: field(MESSAGES.archiveTypeLabel(board), name),
+    controls: [name],
+    ready: () => name.value === board,
+    run: archive,
+    failure: archiveFailure,
+    afterError: () => name,
+    onCancel
   });
-  sync();
-  return { root: root2, cancel };
+  name.addEventListener("input", () => panel2.sync());
+  onEnter(name, () => void panel2.go());
+  return { root: panel2.root, cancel: panel2.cancel };
 }
 
 // src/ui/board-create.ts
@@ -2254,53 +2282,6 @@ function invitesSection(ctx) {
   };
 }
 
-// src/ui/confirm.ts
-function confirmPanel(options) {
-  let working = false;
-  const error = alertLine();
-  const cancel = button(MESSAGES.cancel, () => {
-    if (!working) options.onCancel();
-  }, "plain");
-  const confirm = button(options.action, () => void go(), "primary");
-  setAttr(confirm, "class", "button danger");
-  const sync = () => {
-    confirm.disabled = working;
-    cancel.disabled = working;
-    confirm.textContent = working ? options.working : options.action;
-  };
-  const go = async () => {
-    if (working) return;
-    working = true;
-    error.textContent = "";
-    sync();
-    try {
-      await options.run();
-      working = false;
-      sync();
-    } catch (err) {
-      working = false;
-      sync();
-      error.textContent = options.failure(err);
-      cancel.focus();
-    }
-  };
-  const root2 = h(
-    "section",
-    { class: "action-confirm", role: "alertdialog", "aria-labelledby": "confirm-title", "aria-describedby": "confirm-desc" },
-    h("h3", { id: "confirm-title", class: "section-title" }, options.title),
-    h("p", { id: "confirm-desc" }, options.effect),
-    error,
-    h("div", { class: "actions" }, cancel, confirm)
-  );
-  root2.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    if (!working) options.onCancel();
-  });
-  sync();
-  return { root: root2, cancel };
-}
-
 // src/ui/manage-list.ts
 function listSection(options) {
   let list = loading;
@@ -2321,6 +2302,7 @@ function listSection(options) {
     };
     const panel2 = confirmPanel({
       ...confirm,
+      id: "confirm",
       run: async () => {
         await confirm.run();
         close(false);
