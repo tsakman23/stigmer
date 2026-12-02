@@ -1,8 +1,9 @@
 // Boards: the server's rules for a board's name (BoardId in crates/stigmer-core/src/ids.rs), checked
-// before sending so the person learns at once, and the plain words for a refused create. The
+// before sending so the person learns at once, which boards may be archived, and the plain words
+// for a refused create or archive. The
 // server checks again; a name it refuses all the same shows its own explanation.
 
-import { BoardExists, Forbidden, InvalidInput, Network, RateLimited } from "./api";
+import { BoardExists, BoardProtected, Forbidden, InvalidInput, Network, NotFound, RateLimited } from "./api";
 import { MESSAGES } from "./messages";
 
 /** The longest board name the server takes. */
@@ -21,6 +22,19 @@ export function boardNameProblem(name: string): string | null {
   if (name.length > BOARD_NAME_MAX) return MESSAGES.boardNameTooLong;
   if (DOTS_ONLY.test(name)) return MESSAGES.boardNameDots;
   return null;
+}
+
+/** Whether a board may be archived at all: `main` never may (ADR 0008). */
+export const archivable = (board: string): boolean => board !== "main";
+
+/** Plain words for a refused archive. A 401 has already sent the page to sign-in. */
+export function archiveFailure(err: unknown): string {
+  if (err instanceof BoardProtected) return MESSAGES.mainProtected;
+  if (err instanceof Forbidden) return MESSAGES.archiveForbidden;
+  if (err instanceof NotFound) return MESSAGES.boardNotFound;
+  if (err instanceof RateLimited) return MESSAGES.slowDown;
+  if (err instanceof Network) return MESSAGES.unreachable;
+  return MESSAGES.archiveFailed;
 }
 
 /** Plain words for a refused create. A 401 has already sent the page to sign-in. */

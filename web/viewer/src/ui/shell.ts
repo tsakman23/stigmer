@@ -15,6 +15,8 @@ import { Live } from "../live";
 import { MESSAGES } from "../messages";
 import { displayText } from "../text";
 import type { SessionStore, SignInState } from "../session";
+import { archivable } from "../boards";
+import { archivePanel, type ArchiveEffect } from "./board-archive";
 import { boardsScreen } from "./boards";
 import { liveIndicator } from "./live-status";
 import { panesView } from "./panes";
@@ -130,7 +132,8 @@ export function shellScreen(store: SessionStore, state: SignInState, env: Env): 
   const bar = h("header", { class: "topbar" }, brand(), title);
   const main = h("main", { class: "board" }, notice, error);
   const root = h("div", { class: "shell" }, bar, main);
-  const tail = (): void => bar.append(h("span", { class: "spacer" }), who, leave);
+  /** The spacer, then `extra` (the board admin's action), who you are and how to leave. */
+  const tail = (...extra: Node[]): void => bar.append(h("span", { class: "spacer" }), ...extra, who, leave);
 
   const board = boardOf(state, store.localBoard);
   if (board === null) {
@@ -143,6 +146,8 @@ export function shellScreen(store: SessionStore, state: SignInState, env: Env): 
 
   // The live status of the open board; local mode swaps it when the board changes.
   const liveSlot = h("span", { class: "live-slot" });
+  // Where the archive confirmation shows, above the board.
+  const confirmSlot = h("div", { class: "confirm-slot" });
   let switcher: Switcher | null = null;
   let body: BoardBody | null = null;
   let unwatch = (): void => {};
@@ -152,7 +157,8 @@ export function shellScreen(store: SessionStore, state: SignInState, env: Env): 
     const next = boardBody(store, name, state, env, title);
     body = next;
     liveSlot.replaceChildren(next.status);
-    main.replaceChildren(notice, error, next.root);
+    confirmSlot.replaceChildren();
+    main.replaceChildren(notice, error, confirmSlot, next.root);
     if (switcher !== null) {
       const shown = switcher;
       let archived = next.state.snapshot.archived;
@@ -163,6 +169,32 @@ export function shellScreen(store: SessionStore, state: SignInState, env: Env): 
         shown.show(name, archived);
       });
     }
+  };
+
+  /**
+   * Asks to archive the open board, in the confirmation above it; `done` follows a success.
+   * `back` takes the focus when the confirmation closes without archiving.
+   */
+  const confirmArchive = (effect: ArchiveEffect, back: () => HTMLElement, done: (name: string) => void): void => {
+    if (body === null) return;
+    const name = body.state.board;
+    const close = (): void => confirmSlot.replaceChildren();
+    const panel = archivePanel(
+      name,
+      effect,
+      async () => {
+        await store.api.archiveBoard(name);
+        close();
+        done(name);
+      },
+      () => {
+        close();
+        back().focus();
+      },
+    );
+    notice.textContent = "";
+    confirmSlot.replaceChildren(panel.root);
+    panel.cancel.focus();
   };
 
   if (state.mode === "local") {
@@ -177,12 +209,45 @@ export function shellScreen(store: SessionStore, state: SignInState, env: Env): 
         open(created.id);
         notice.textContent = MESSAGES.boardCreated(created.id);
       },
-      boardActions: () => null,
+      boardActions: () => {
+        if (body === null || body.state.snapshot.archived) return null;
+        if (!archivable(body.state.board)) return h("p", { class: "hint protected" }, MESSAGES.mainProtected);
+        return button(
+          MESSAGES.archiveBoard,
+          () => {
+            const shown = switcher;
+            if (shown === null) return;
+            shown.close();
+            // Local mode: the board stays open, read-only.
+            confirmArchive("local", () => shown.toggle, (name) => {
+              if (body?.state.board === name) body.state.markArchived();
+              notice.textContent = MESSAGES.boardArchivedDone(name);
+              shown.toggle.focus();
+            });
+          },
+          "plain",
+        );
+      },
     });
     bar.append(switcher.root);
   }
   bar.append(liveSlot);
-  tail();
+  const extra: Node[] = [];
+  if (state.mode === "network" && state.me?.role === "admin") {
+    // A board admin may archive their own board, never main; members and bridges see nothing.
+    if (!archivable(board)) {
+      extra.push(h("span", { class: "hint protected" }, MESSAGES.mainProtected));
+    } else {
+      const archive = button(
+        MESSAGES.archiveBoard,
+        // The server ends this session once its board is archived: sign out, saying why.
+        () => confirmArchive("own", () => archive, (name) => store.boardArchived(name)),
+        "plain",
+      );
+      extra.push(archive);
+    }
+  }
+  tail(...extra);
   open(board);
   return {
     root,

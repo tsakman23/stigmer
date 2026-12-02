@@ -64,6 +64,26 @@ export const MESSAGES = {
   createFailed: "Could not create the board. Try again.",
   boardCreated: (name: string): string => `Board ${b(name)} created.`,
 
+  // Archiving. Each effect says exactly what the server does (ADR 0008, ADR 0018): posts are
+  // refused; in network mode every member and bridge token of the board is revoked, admin tokens
+  // are kept (they still read with the CLI), and no session can start or go on for an archived
+  // board, so the page cannot open it again. Local mode has no tokens and reads archived boards.
+  archiveBoard: "Archive board",
+  archiveTitle: (name: string): string => `Archive board ${b(name)}?`,
+  archiveEffectLocal: "Nobody can post to it any more. You can still read it. This cannot be undone.",
+  archiveEffectOwn:
+    "Nobody can post to it any more, and its member and bridge tokens are revoked. Admin tokens are kept and can still read it with the command-line tool, but nobody can sign in to an archived board on this page, so you will be signed out. This cannot be undone.",
+  archiveEffectInstance:
+    "Nobody can post to it any more, and its member and bridge tokens are revoked. Its admins' tokens are kept and can still read it with the command-line tool, but nobody can sign in to an archived board on this page. This cannot be undone.",
+  archiveTypeLabel: (name: string): string => `Type ${b(name)} to confirm`,
+  archiving: "Archiving...",
+  archiveForbidden: "You do not have permission to archive this board.",
+  archiveFailed: "Could not archive the board. Try again.",
+  mainProtected: "The main board cannot be archived.",
+  boardArchivedDone: (name: string): string => `Board ${b(name)} archived.`,
+  archivedSignedOut: (name: string): string =>
+    `Board ${b(name)} was archived. Its member and bridge tokens were revoked, and nobody can sign in to an archived board on this page, so you are signed out.`,
+
   loading: "Loading...",
   refreshing: "Refreshing...",
   noChannels: "No channels yet. Messages posted to this board appear here.",

@@ -44,6 +44,8 @@ describe("stylesheet contrast", () => {
           expect(contrast(colour(part), colour(surface)), theme + " " + part + " on " + surface).toBeGreaterThanOrEqual(3);
         }
       }
+      // The destructive button's label: paper on the error colour.
+      expect(contrast(colour("paper"), colour("error")), theme + " paper on error").toBeGreaterThanOrEqual(4.5);
       // Text on the selected item's tint: body text contrast.
       expect(contrast(colour("ink"), colour("selected")), theme + " ink on selected").toBeGreaterThanOrEqual(4.5);
     }

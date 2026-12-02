@@ -933,6 +933,40 @@ textarea:focus-visible {
   color: var(--accent);
   border-color: var(--accent);
 }
+.button.danger {
+  background: var(--error);
+  border-color: var(--error);
+  color: var(--paper);
+}
+.hint.protected {
+  margin: 0;
+  font-size: 0.875rem;
+}
+.archive-confirm {
+  max-width: 40rem;
+  margin: 0.75rem 1rem 0;
+  padding: 1rem;
+  background: var(--paper);
+  border: 1px solid var(--error);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.archive-confirm .section-title {
+  margin-bottom: 0.5rem;
+}
+.archive-confirm .field {
+  margin: 0.75rem 0 0.5rem;
+}
+.confirm-slot:empty {
+  display: none;
+}
+.board-row > .confirm-slot {
+  flex: 1 1 100%;
+}
+.board-row .archive-confirm {
+  margin: 0;
+}
 .switcher {
   position: relative;
   min-width: 0;

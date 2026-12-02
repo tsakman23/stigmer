@@ -461,6 +461,22 @@ var MESSAGES = {
   createRefused: (detail) => `The server refused the name: ${displayText(detail)}`,
   createFailed: "Could not create the board. Try again.",
   boardCreated: (name) => `Board ${b(name)} created.`,
+  // Archiving. Each effect says exactly what the server does (ADR 0008, ADR 0018): posts are
+  // refused; in network mode every member and bridge token of the board is revoked, admin tokens
+  // are kept (they still read with the CLI), and no session can start or go on for an archived
+  // board, so the page cannot open it again. Local mode has no tokens and reads archived boards.
+  archiveBoard: "Archive board",
+  archiveTitle: (name) => `Archive board ${b(name)}?`,
+  archiveEffectLocal: "Nobody can post to it any more. You can still read it. This cannot be undone.",
+  archiveEffectOwn: "Nobody can post to it any more, and its member and bridge tokens are revoked. Admin tokens are kept and can still read it with the command-line tool, but nobody can sign in to an archived board on this page, so you will be signed out. This cannot be undone.",
+  archiveEffectInstance: "Nobody can post to it any more, and its member and bridge tokens are revoked. Its admins' tokens are kept and can still read it with the command-line tool, but nobody can sign in to an archived board on this page. This cannot be undone.",
+  archiveTypeLabel: (name) => `Type ${b(name)} to confirm`,
+  archiving: "Archiving...",
+  archiveForbidden: "You do not have permission to archive this board.",
+  archiveFailed: "Could not archive the board. Try again.",
+  mainProtected: "The main board cannot be archived.",
+  boardArchivedDone: (name) => `Board ${b(name)} archived.`,
+  archivedSignedOut: (name) => `Board ${b(name)} was archived. Its member and bridge tokens were revoked, and nobody can sign in to an archived board on this page, so you are signed out.`,
   loading: "Loading...",
   refreshing: "Refreshing...",
   noChannels: "No channels yet. Messages posted to this board appear here.",
@@ -629,6 +645,16 @@ var SessionStore = class {
       throw err;
     }
     this.#set({ kind: "signed-out", notice: null });
+  }
+  /**
+   * The board this session's credential belongs to was archived from this page. The server ends
+   * every session of an archived board (ADR 0018), so the page signs out at once, saying why, and
+   * forgets the request token without a request: a 401 still on its way does not replace the
+   * notice with the generic one.
+   */
+  boardArchived(board) {
+    this.api.forgetSession();
+    this.#set({ kind: "signed-out", notice: MESSAGES.archivedSignedOut(board) });
   }
   /** Local mode: checks and saves the name, then shows the board. Throws on an invalid name. */
   setLocalName(name) {
@@ -1604,6 +1630,15 @@ function boardNameProblem(name) {
   if (DOTS_ONLY.test(name)) return MESSAGES.boardNameDots;
   return null;
 }
+var archivable = (board) => board !== "main";
+function archiveFailure(err) {
+  if (err instanceof BoardProtected) return MESSAGES.mainProtected;
+  if (err instanceof Forbidden) return MESSAGES.archiveForbidden;
+  if (err instanceof NotFound) return MESSAGES.boardNotFound;
+  if (err instanceof RateLimited) return MESSAGES.slowDown;
+  if (err instanceof Network) return MESSAGES.unreachable;
+  return MESSAGES.archiveFailed;
+}
 function createFailure(err) {
   if (err instanceof BoardExists) return MESSAGES.boardExists;
   if (err instanceof Forbidden) return MESSAGES.createForbidden;
@@ -1611,6 +1646,64 @@ function createFailure(err) {
   if (err instanceof RateLimited) return MESSAGES.slowDown;
   if (err instanceof Network) return MESSAGES.unreachable;
   return MESSAGES.createFailed;
+}
+
+// src/ui/board-archive.ts
+var EFFECT = {
+  local: MESSAGES.archiveEffectLocal,
+  own: MESSAGES.archiveEffectOwn,
+  instance: MESSAGES.archiveEffectInstance
+};
+function archivePanel(board, effect, archive, onCancel) {
+  let working = false;
+  const name = input("archive-confirm-name", "text");
+  const error = alertLine();
+  const cancel = button(MESSAGES.cancel, () => {
+    if (!working) onCancel();
+  }, "plain");
+  const confirm = button(MESSAGES.archiveBoard, () => void run(), "primary");
+  setAttr(confirm, "class", "button danger");
+  const typed = () => name.value === board;
+  const sync = () => {
+    confirm.disabled = working || !typed();
+    cancel.disabled = working;
+    name.disabled = working;
+    confirm.textContent = working ? MESSAGES.archiving : MESSAGES.archiveBoard;
+  };
+  const run = async () => {
+    if (working || !typed()) return;
+    working = true;
+    error.textContent = "";
+    sync();
+    try {
+      await archive();
+      working = false;
+      sync();
+    } catch (err) {
+      working = false;
+      sync();
+      error.textContent = archiveFailure(err);
+      name.focus();
+    }
+  };
+  name.addEventListener("input", sync);
+  onEnter(name, () => void run());
+  const root2 = h(
+    "section",
+    { class: "archive-confirm", role: "alertdialog", "aria-labelledby": "archive-title", "aria-describedby": "archive-desc" },
+    h("h2", { id: "archive-title", class: "section-title" }, MESSAGES.archiveTitle(board)),
+    h("p", { id: "archive-desc" }, EFFECT[effect]),
+    field(MESSAGES.archiveTypeLabel(board), name),
+    error,
+    h("div", { class: "actions" }, cancel, confirm)
+  );
+  root2.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    if (!working) onCancel();
+  });
+  sync();
+  return { root: root2, cancel };
 }
 
 // src/ui/board-create.ts
@@ -1669,10 +1762,12 @@ function timeLabel(atMs) {
 function stateTag(archived) {
   return h("span", { class: "tag board-state", "data-state": archived ? "archived" : "active" }, archived ? MESSAGES.boardArchived : MESSAGES.boardActive);
 }
-function boardsScreen(api, status, rowActions = () => null) {
+function boardsScreen(api, status) {
   let list = loading;
   let gen = 0;
   let gone = false;
+  let closeConfirm = () => {
+  };
   const area = h("div", { class: "board-list-area" });
   const title = h("h2", { id: "boards-title", class: "screen-title", tabindex: "-1" }, MESSAGES.boardsTitle);
   const row = (board) => {
@@ -1685,8 +1780,39 @@ function boardsScreen(api, status, rowActions = () => null) {
       h("span", { class: "board-created" }, MESSAGES.boardCreatedAt, timeLabel(board.created_at_ms))
     );
     li.append(facts);
-    const actions = rowActions(board, { row: li, update: (next) => update(next), announce: (text) => void (status.textContent = text) });
-    if (actions !== null) li.append(h("div", { class: "board-actions" }, actions));
+    if (board.archived) return li;
+    if (!archivable(board.id)) {
+      li.append(h("div", { class: "board-actions" }, h("p", { class: "hint protected" }, MESSAGES.mainProtected)));
+      return li;
+    }
+    const slot = h("div", { class: "confirm-slot" });
+    const start = button(MESSAGES.archiveBoard, () => {
+      closeConfirm();
+      const panel2 = archivePanel(
+        board.id,
+        "instance",
+        async () => {
+          const archived = await api.archiveBoard(board.id);
+          closeConfirm = () => {
+          };
+          update(archived);
+          status.textContent = MESSAGES.boardArchivedDone(archived.id);
+          title.focus();
+        },
+        () => closeConfirm(true)
+      );
+      closeConfirm = (refocus = false) => {
+        slot.replaceChildren();
+        start.disabled = false;
+        closeConfirm = () => {
+        };
+        if (refocus) start.focus();
+      };
+      start.disabled = true;
+      slot.replaceChildren(panel2.root);
+      panel2.cancel.focus();
+    }, "plain");
+    li.append(h("div", { class: "board-actions" }, start), slot);
     return li;
   };
   const draw = () => {
@@ -1702,6 +1828,8 @@ function boardsScreen(api, status, rowActions = () => null) {
       return;
     }
     const boards = list.value;
+    closeConfirm = () => {
+    };
     const ul = h("ul", { class: "board-rows", "aria-labelledby": "boards-title" }, ...boards.map(row));
     area.replaceChildren(boards.length === 0 ? h("p", { class: "hint" }, MESSAGES.boardsEmpty) : ul);
     if (list.refreshing) setAttr(area, "aria-busy", "true");
@@ -2720,7 +2848,7 @@ function shellScreen(store, state, env) {
   const bar = h("header", { class: "topbar" }, brand(), title);
   const main = h("main", { class: "board" }, notice, error);
   const root2 = h("div", { class: "shell" }, bar, main);
-  const tail = () => bar.append(h("span", { class: "spacer" }), who, leave);
+  const tail = (...extra2) => bar.append(h("span", { class: "spacer" }), ...extra2, who, leave);
   const board = boardOf(state, store.localBoard);
   if (board === null) {
     const screen = boardsScreen(store.api, notice);
@@ -2729,6 +2857,7 @@ function shellScreen(store, state, env) {
     return { root: root2, focus: title, dispose: screen.dispose };
   }
   const liveSlot = h("span", { class: "live-slot" });
+  const confirmSlot = h("div", { class: "confirm-slot" });
   let switcher = null;
   let body = null;
   let unwatch = () => {
@@ -2739,7 +2868,8 @@ function shellScreen(store, state, env) {
     const next = boardBody(store, name, state, env, title);
     body = next;
     liveSlot.replaceChildren(next.status);
-    main.replaceChildren(notice, error, next.root);
+    confirmSlot.replaceChildren();
+    main.replaceChildren(notice, error, confirmSlot, next.root);
     if (switcher !== null) {
       const shown = switcher;
       let archived = next.state.snapshot.archived;
@@ -2750,6 +2880,27 @@ function shellScreen(store, state, env) {
         shown.show(name, archived);
       });
     }
+  };
+  const confirmArchive = (effect, back, done) => {
+    if (body === null) return;
+    const name = body.state.board;
+    const close = () => confirmSlot.replaceChildren();
+    const panel2 = archivePanel(
+      name,
+      effect,
+      async () => {
+        await store.api.archiveBoard(name);
+        close();
+        done(name);
+      },
+      () => {
+        close();
+        back().focus();
+      }
+    );
+    notice.textContent = "";
+    confirmSlot.replaceChildren(panel2.root);
+    panel2.cancel.focus();
   };
   if (state.mode === "local") {
     switcher = boardSwitcher(store.api, {
@@ -2763,12 +2914,43 @@ function shellScreen(store, state, env) {
         open(created.id);
         notice.textContent = MESSAGES.boardCreated(created.id);
       },
-      boardActions: () => null
+      boardActions: () => {
+        if (body === null || body.state.snapshot.archived) return null;
+        if (!archivable(body.state.board)) return h("p", { class: "hint protected" }, MESSAGES.mainProtected);
+        return button(
+          MESSAGES.archiveBoard,
+          () => {
+            const shown = switcher;
+            if (shown === null) return;
+            shown.close();
+            confirmArchive("local", () => shown.toggle, (name) => {
+              if (body?.state.board === name) body.state.markArchived();
+              notice.textContent = MESSAGES.boardArchivedDone(name);
+              shown.toggle.focus();
+            });
+          },
+          "plain"
+        );
+      }
     });
     bar.append(switcher.root);
   }
   bar.append(liveSlot);
-  tail();
+  const extra = [];
+  if (state.mode === "network" && state.me?.role === "admin") {
+    if (!archivable(board)) {
+      extra.push(h("span", { class: "hint protected" }, MESSAGES.mainProtected));
+    } else {
+      const archive = button(
+        MESSAGES.archiveBoard,
+        // The server ends this session once its board is archived: sign out, saying why.
+        () => confirmArchive("own", () => archive, (name) => store.boardArchived(name)),
+        "plain"
+      );
+      extra.push(archive);
+    }
+  }
+  tail(...extra);
   open(board);
   return {
     root: root2,

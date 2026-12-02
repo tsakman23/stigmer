@@ -160,6 +160,17 @@ export class SessionStore {
     this.#set({ kind: "signed-out", notice: null });
   }
 
+  /**
+   * The board this session's credential belongs to was archived from this page. The server ends
+   * every session of an archived board (ADR 0018), so the page signs out at once, saying why, and
+   * forgets the request token without a request: a 401 still on its way does not replace the
+   * notice with the generic one.
+   */
+  boardArchived(board: string): void {
+    this.api.forgetSession();
+    this.#set({ kind: "signed-out", notice: MESSAGES.archivedSignedOut(board) });
+  }
+
   /** Local mode: checks and saves the name, then shows the board. Throws on an invalid name. */
   setLocalName(name: string): void {
     saveLocalName(name);

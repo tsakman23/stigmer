@@ -38,6 +38,26 @@ export function localBoardsRoutes(boards: BoardInfo[] = BOARDS, extra: Routes = 
   return { ...routes, ...extra };
 }
 
+/** Network mode, signed in with a board token for `name` with `role`; the board is empty. */
+export function boardTokenRoutes(name: string, role: "admin" | "member" | "bridge", extra: Routes = {}): Routes {
+  const routes: Routes = name === "main" ? { ...boardRoutes() } : {};
+  return {
+    ...routes,
+    "GET /v1/whoami": ok({ principal: "ann", kind: role === "bridge" ? "bridge" : "human", board: name, role, instance_admin: false, mode: "network" }),
+    "GET /v1/session": ok({ ...SESSION_ALICE, principal: "ann", kind: role === "bridge" ? "bridge" : "human", role, scope: { board: name } }),
+    [`GET /v1/boards/${name}`]: ok(board(name)),
+    ...(name === "main" ? {} : { [`GET /v1/boards/${name}/channel-list`]: ok({ channels: [] }) }),
+    ...extra,
+  };
+}
+
+/** The archive confirmation, if one is open. */
+export const confirmPanel = (h: Harness): FakeElement | undefined => h.root.descendants().find((e) => e.getAttribute("role") === "alertdialog");
+
+/** The Archive buttons on the page (the header's, a row's or the switcher's, and the panel's). */
+export const archiveButtons = (h: Harness): FakeElement[] =>
+  h.root.descendants().filter((e) => e.tagName === "button" && e.textContent === "Archive board");
+
 /** Every method and URL the page asked for, in order. */
 export const requests = (h: Harness, since = 0): string[] => h.calls.slice(since).map((c) => `${c.method} ${c.url}`);
 
