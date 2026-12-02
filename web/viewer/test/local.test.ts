@@ -20,9 +20,14 @@ describe("local mode", () => {
     expect(h.doc.activeElement).toBe(h.root.byId("local-name"));
     h.type("local-name", "alice");
     await h.click("Continue");
-    // Then the board opens: the feed's position, then board main's channel list (this fake server
-    // has none, so nothing more).
-    expect(h.calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET /v1/whoami", "GET /v1/boards/main/events?from_now=true&timeout_s=0", "GET /v1/boards/main/channel-list"]);
+    // Then the board opens: the feed's position, then board main's channel list and whether it is
+    // archived (this fake server has neither, so nothing more).
+    expect(h.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET /v1/whoami",
+      "GET /v1/boards/main/events?from_now=true&timeout_s=0",
+      "GET /v1/boards/main/channel-list",
+      "GET /v1/boards/main",
+    ]);
   });
 
   it("saves only a valid name, under its key, and nothing else", async () => {
@@ -70,8 +75,10 @@ describe("local mode", () => {
       "GET /v1/whoami",
       "GET /v1/boards/main/events?from_now=true&timeout_s=0",
       "GET /v1/boards/main/channel-list",
+      "GET /v1/boards/main",
       "GET /v1/boards/main/events?from_now=true&timeout_s=0",
       "GET /v1/boards/main/channel-list",
+      "GET /v1/boards/main",
     ]);
   });
 

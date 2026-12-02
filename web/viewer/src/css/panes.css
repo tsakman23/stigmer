@@ -4,9 +4,14 @@
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(10rem, 14rem) minmax(14rem, 20rem) minmax(0, 1fr);
+  /* One row as tall as the board, so a pane or the composer scrolls inside it, never the page. */
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .pane {
+  /* Contains the visually hidden status lines (position: absolute), which would otherwise sit at
+     their place in the scrolled content and make the whole page scroll. */
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;

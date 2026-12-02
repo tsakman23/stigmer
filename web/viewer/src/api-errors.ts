@@ -7,7 +7,10 @@ export type ErrorKind =
   | "not_found"
   | "rate_limited"
   | "conflict"
+  | "board_archived"
   | "bad_request"
+  | "invalid_input"
+  | "too_large"
   | "invalid_cursor"
   | "network"
   | "bad_response";
@@ -45,13 +48,36 @@ export class RateLimited extends ApiError {
   }
 }
 export class Conflict extends ApiError {
+  constructor(kind: "conflict" | "board_archived" = "conflict") {
+    super(kind, 409);
+  }
+}
+/** A 409 whose code is `board_archived`: the board takes no more posts (reads still work). */
+export class BoardArchived extends Conflict {
   constructor() {
-    super("conflict", 409);
+    super("board_archived");
   }
 }
 export class BadRequest extends ApiError {
-  constructor(status: number) {
-    super("bad_request", status);
+  constructor(status: number, kind: "bad_request" | "invalid_input" | "too_large" = "bad_request") {
+    super(kind, status);
+  }
+}
+/**
+ * A 400 whose code is `invalid_input`. `detail` is the server's plain explanation (such as
+ * "invalid label: ..."), kept apart from the error's own message. It never holds a credential,
+ * but it can quote what the person typed, so it is untrusted text: shown only through
+ * displayText, as a text node.
+ */
+export class InvalidInput extends BadRequest {
+  constructor(readonly detail: string) {
+    super(400, "invalid_input");
+  }
+}
+/** A 413: the message or the request is larger than the server takes. */
+export class TooLarge extends BadRequest {
+  constructor() {
+    super(413, "too_large");
   }
 }
 /** A 400 whose code is `invalid_cursor`: the cursor is malformed or past the board's head (ADR 0005). */
@@ -77,6 +103,8 @@ export function errorFor(status: number): ApiError {
       return new NotFound();
     case 409:
       return new Conflict();
+    case 413:
+      return new TooLarge();
     case 429:
       return new RateLimited();
     default:
