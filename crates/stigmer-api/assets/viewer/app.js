@@ -2283,40 +2283,68 @@ function invitesSection(ctx) {
 }
 
 // src/ui/manage-list.ts
-function listSection(options) {
-  let list = loading;
-  let gen = 0;
-  let gone = false;
-  let closeOpen = () => {
-  };
-  const titleId = `${options.id}-title`;
-  const area = h("div", { class: "manage-list-area" });
-  const ask = (start, slot, confirm) => {
-    closeOpen(false);
+var Confirmations = class {
+  #open = null;
+  #count = 0;
+  #listeners = /* @__PURE__ */ new Set();
+  /** True while a confirmation is open. */
+  get isOpen() {
+    return this.#open !== null;
+  }
+  /** Calls `fn` when a confirmation opens or closes. */
+  subscribe(fn) {
+    this.#listeners.add(fn);
+  }
+  #changed() {
+    for (const fn of this.#listeners) fn();
+  }
+  ask = (start, slot, confirm) => {
+    if (this.#open?.working() === true) return;
+    this.#open?.close(false);
     const close = (refocus) => {
       slot.replaceChildren();
       start.disabled = false;
-      closeOpen = () => {
-      };
+      if (this.#open?.slot === slot) {
+        this.#open = null;
+        this.#changed();
+      }
       if (refocus) start.focus();
     };
     const panel2 = confirmPanel({
       ...confirm,
-      id: "confirm",
+      id: `confirm-${++this.#count}`,
       run: async () => {
         await confirm.run();
         close(false);
+        confirm.done?.();
       },
       onCancel: () => close(true)
     });
-    closeOpen = close;
+    this.#open = { slot, close, working: panel2.working };
     start.disabled = true;
     slot.replaceChildren(panel2.root);
+    this.#changed();
     panel2.cancel.focus();
   };
+  /** Closes the open confirmation if it is inside `area` (whose rows are being redrawn) and idle. */
+  dropWithin(area) {
+    const open = this.#open;
+    if (open !== null && !open.working() && area.contains(open.slot)) open.close(false);
+  }
+  /** Closes whatever is open (the view is going). */
+  closeAll() {
+    this.#open?.close(false);
+  }
+};
+function listSection(options) {
+  let list = loading;
+  let gen = 0;
+  let gone = false;
+  const titleId = `${options.id}-title`;
+  const area = h("div", { class: "manage-list-area" });
+  const ask = options.confirmations.ask;
   const draw = () => {
-    closeOpen = () => {
-    };
+    options.confirmations.dropWithin(area);
     if (list.state === "loading") {
       area.replaceChildren(h("p", { class: "hint" }, options.loadingText));
       return;
@@ -2368,8 +2396,6 @@ function listSection(options) {
     }
   };
 }
-
-// src/ui/members.ts
 function tags(role, kind, mine) {
   const out = [];
   if (mine) out.push(h("span", { class: "tag tag-you" }, MESSAGES.you));
@@ -2377,6 +2403,8 @@ function tags(role, kind, mine) {
   if (kind !== null) out.push(h("span", { class: "tag" }, kind));
   return out;
 }
+
+// src/ui/members.ts
 var seen = (atMs) => h("span", { class: "manage-meta" }, ...atMs === null ? [MESSAGES.neverSeen] : [MESSAGES.lastSeen, timeLabel(atMs)]);
 function membersSection(ctx, onRemoved) {
   const api = ctx.store.api;
@@ -2393,11 +2421,12 @@ function membersSection(ctx, onRemoved) {
         failure: (err) => manageFailure(err, MESSAGES.actionFailed, MESSAGES.memberGone),
         run: async () => {
           await api.removeMember(ctx.board, member.name);
-          if (mine) {
-            ctx.store.removedSelf(ctx.board);
-            return;
-          }
-          ctx.status.textContent = MESSAGES.memberRemoved(member.name);
+          if (mine) ctx.store.removedSelf(ctx.board);
+          else ctx.status.textContent = MESSAGES.memberRemoved(member.name);
+        },
+        // After the panel has closed: the lists are read again (the page has gone if it was you).
+        done: () => {
+          if (mine) return;
           section.focus();
           onRemoved();
         }
@@ -2420,7 +2449,8 @@ function membersSection(ctx, onRemoved) {
     emptyText: MESSAGES.membersEmpty,
     extra: (members) => members.length === 1 && members[0]?.name === ctx.me ? MESSAGES.membersOnlyYou : null,
     load: () => api.members(ctx.board),
-    row: row2
+    row: row2,
+    confirmations: ctx.confirmations
   });
   return section;
 }
@@ -2448,6 +2478,7 @@ function tokensSection(ctx) {
       h("span", { class: "manage-meta" }, ...token.last_seen_ms === null ? [MESSAGES.neverUsed] : [MESSAGES.lastUsed, timeLabel(token.last_seen_ms)])
     );
     const li = h("li", { class: "manage-row" }, facts);
+    let signedOut = false;
     if (state !== "active") return li;
     const slot = h("div", { class: "confirm-slot" });
     const start = button(
@@ -2461,7 +2492,10 @@ function tokensSection(ctx) {
         run: async () => {
           await api.revokeToken(ctx.board, token.id);
           ctx.status.textContent = MESSAGES.tokenRevokedDone(token.id);
-          if (mine && await ctx.store.ownTokenRevoked()) return;
+          signedOut = mine && await ctx.store.ownTokenRevoked();
+        },
+        done: () => {
+          if (signedOut) return;
           section?.focus();
           void section?.reload();
         }
@@ -2479,7 +2513,8 @@ function tokensSection(ctx) {
     failedText: MESSAGES.tokensFailed,
     emptyText: MESSAGES.tokensEmpty,
     load: () => api.tokens(ctx.board),
-    row: row2
+    row: row2,
+    confirmations: ctx.confirmations
   });
   return section;
 }
@@ -2489,7 +2524,8 @@ var TITLE_ID = "manage-title";
 function frame(title, ...children) {
   return h("section", { class: "manage-screen", "aria-labelledby": TITLE_ID }, title, ...children);
 }
-function manageView(ctx) {
+function manageView(given) {
+  const ctx = { ...given, confirmations: new Confirmations() };
   const title = h("h2", { id: TITLE_ID, class: "screen-title", tabindex: "-1" }, MESSAGES.manageTitle(ctx.board));
   const tokens = tokensSection(ctx);
   const members = membersSection(ctx, () => {
@@ -2505,11 +2541,15 @@ function manageView(ctx) {
     },
     "plain"
   );
+  ctx.confirmations.subscribe(() => {
+    refresh.disabled = ctx.confirmations.isOpen;
+  });
   const head = h("div", { class: "manage-head" }, title, refresh);
   return {
     root: frame(head, members.root, invites.root, tokens.root),
     focus: title,
     dispose: () => {
+      ctx.confirmations.closeAll();
       members.dispose();
       invites.dispose();
       tokens.dispose();

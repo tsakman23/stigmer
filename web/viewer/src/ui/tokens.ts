@@ -10,8 +10,7 @@ import { manageFailure, tokenState, type TokenState } from "../manage";
 import { MESSAGES } from "../messages";
 import { displayText } from "../text";
 import { timeLabel } from "./format";
-import { listSection, type Ask, type ListSection, type ManageContext } from "./manage-list";
-import { tags } from "./members";
+import { listSection, tags, type Ask, type ListSection, type ManageContext } from "./manage-list";
 import { button } from "./parts";
 
 const STATE_WORDS: Record<TokenState, string> = {
@@ -37,6 +36,7 @@ export function tokensSection(ctx: ManageContext): ListSection {
       h("span", { class: "manage-meta" }, ...(token.last_seen_ms === null ? [MESSAGES.neverUsed] : [MESSAGES.lastUsed, timeLabel(token.last_seen_ms)])),
     );
     const li = h("li", { class: "manage-row" }, facts);
+    let signedOut = false;
     if (state !== "active") return li;
     const slot = h("div", { class: "confirm-slot" });
     const start = button(
@@ -52,7 +52,10 @@ export function tokensSection(ctx: ManageContext): ListSection {
             await api.revokeToken(ctx.board, token.id);
             ctx.status.textContent = MESSAGES.tokenRevokedDone(token.id);
             // Signed out if it was this page's own token; the lists go with the page then.
-            if (mine && (await ctx.store.ownTokenRevoked())) return;
+            signedOut = mine && (await ctx.store.ownTokenRevoked());
+          },
+          done: () => {
+            if (signedOut) return;
             section?.focus();
             void section?.reload();
           },
@@ -71,6 +74,7 @@ export function tokensSection(ctx: ManageContext): ListSection {
     emptyText: MESSAGES.tokensEmpty,
     load: () => api.tokens(ctx.board),
     row,
+    confirmations: ctx.confirmations,
   });
   return section;
 }

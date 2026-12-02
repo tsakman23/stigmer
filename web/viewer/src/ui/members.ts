@@ -9,17 +9,8 @@ import { manageFailure } from "../manage";
 import { MESSAGES } from "../messages";
 import { displayText } from "../text";
 import { timeLabel } from "./format";
-import { listSection, type Ask, type ListSection, type ManageContext } from "./manage-list";
+import { listSection, tags, type Ask, type ListSection, type ManageContext } from "./manage-list";
 import { button } from "./parts";
-
-/** "you", the role and the kind, as tags. */
-export function tags(role: string, kind: string | null, mine: boolean): HTMLElement[] {
-  const out: HTMLElement[] = [];
-  if (mine) out.push(h("span", { class: "tag tag-you" }, MESSAGES.you));
-  out.push(h("span", { class: "tag" }, role));
-  if (kind !== null) out.push(h("span", { class: "tag" }, kind));
-  return out;
-}
 
 /** "last seen <time>" or "not seen yet". */
 const seen = (atMs: number | null): HTMLElement =>
@@ -42,11 +33,12 @@ export function membersSection(ctx: ManageContext, onRemoved: () => void): ListS
           failure: (err) => manageFailure(err, MESSAGES.actionFailed, MESSAGES.memberGone),
           run: async () => {
             await api.removeMember(ctx.board, member.name);
-            if (mine) {
-              ctx.store.removedSelf(ctx.board);
-              return;
-            }
-            ctx.status.textContent = MESSAGES.memberRemoved(member.name);
+            if (mine) ctx.store.removedSelf(ctx.board);
+            else ctx.status.textContent = MESSAGES.memberRemoved(member.name);
+          },
+          // After the panel has closed: the lists are read again (the page has gone if it was you).
+          done: () => {
+            if (mine) return;
             section.focus();
             onRemoved();
           },
@@ -70,6 +62,7 @@ export function membersSection(ctx: ManageContext, onRemoved: () => void): ListS
     extra: (members) => (members.length === 1 && members[0]?.name === ctx.me ? MESSAGES.membersOnlyYou : null),
     load: () => api.members(ctx.board),
     row,
+    confirmations: ctx.confirmations,
   });
   return section;
 }

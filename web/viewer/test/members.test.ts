@@ -16,6 +16,8 @@ import {
   adminRoutes,
   asked,
   confirmation,
+  confirmDesc,
+  confirmTitle,
   managing,
   notices,
   removeUrl,
@@ -103,10 +105,11 @@ describe("removing a member", () => {
     await askRemove(h, "agent-x");
     const panel = confirmation(h)!;
     expect(panel.tagName).toBe("section");
-    expect(panel.getAttribute("aria-labelledby")).toBe("confirm-title");
-    expect(panel.getAttribute("aria-describedby")).toBe("confirm-desc");
-    expect(h.root.byId("confirm-title").textContent).toBe(MESSAGES.removeTitle("agent-x"));
-    expect(h.root.byId("confirm-desc").textContent).toBe(MESSAGES.removeEffect);
+    expect(confirmTitle(h, panel).tagName).toBe("h2");
+    expect(panel.descendants()).toContain(confirmTitle(h, panel));
+    expect(panel.descendants()).toContain(confirmDesc(h, panel));
+    expect(confirmTitle(h).textContent).toBe(MESSAGES.removeTitle("agent-x"));
+    expect(confirmDesc(h).textContent).toBe(MESSAGES.removeEffect);
     expect(h.doc.activeElement?.textContent).toBe(MESSAGES.cancel);
     expect(h.root.descendants().some((e) => e.tagName === "dialog")).toBe(false);
     expect(removes(h)).toEqual([]);
@@ -178,8 +181,8 @@ describe("removing a member", () => {
   it("removing yourself says you will be signed out, and then signs out saying why", async () => {
     const h = await managing(adminRoutes({ [removeUrl("ann")]: { status: 204 } }));
     await askRemove(h, "ann");
-    expect(h.root.byId("confirm-title").textContent).toBe(MESSAGES.removeSelfTitle);
-    expect(h.root.byId("confirm-desc").textContent).toBe(MESSAGES.removeSelfEffect);
+    expect(confirmTitle(h).textContent).toBe(MESSAGES.removeSelfTitle);
+    expect(confirmDesc(h).textContent).toBe(MESSAGES.removeSelfEffect);
     confirmButton(h).click();
     await h.settle();
     expect(h.root.byId("token")).toBeDefined();
@@ -198,7 +201,7 @@ describe("removing a member", () => {
     await askRemove(h, "agent-x");
     await askRemove(h, "intake");
     expect(h.root.descendants().filter((e) => e.getAttribute("role") === "alertdialog").length).toBe(1);
-    expect(h.root.byId("confirm-title").textContent).toBe(MESSAGES.removeTitle("intake"));
+    expect(confirmTitle(h).textContent).toBe(MESSAGES.removeTitle("intake"));
   });
 });
 

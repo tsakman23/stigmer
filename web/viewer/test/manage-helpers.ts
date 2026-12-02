@@ -47,6 +47,11 @@ export function rowNamed(h: Harness, id: string, name: string, nth = 0): FakeEle
 /** The button with `label` inside `el`. */
 export const buttonIn = (el: FakeElement, label: string): FakeElement => el.button(label);
 
+/** The heading that labels `panel` (the open confirmation by default). */
+export const confirmTitle = (h: Harness, panel?: FakeElement): FakeElement => h.root.byId((panel ?? confirmation(h))!.getAttribute("aria-labelledby")!);
+/** The text that describes `panel` (the open confirmation by default). */
+export const confirmDesc = (h: Harness, panel?: FakeElement): FakeElement => h.root.byId((panel ?? confirmation(h))!.getAttribute("aria-describedby")!);
+
 /** The open confirmation, if any. */
 export const confirmation = (h: Harness): FakeElement | undefined => h.root.descendants().find((e) => e.getAttribute("role") === "alertdialog");
 

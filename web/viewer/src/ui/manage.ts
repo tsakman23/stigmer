@@ -7,7 +7,7 @@
 import { h } from "../dom";
 import { MESSAGES } from "../messages";
 import { invitesSection } from "./invites";
-import type { ManageContext } from "./manage-list";
+import { Confirmations, type ManageContext } from "./manage-list";
 import { membersSection } from "./members";
 import { button } from "./parts";
 import { tokensSection } from "./tokens";
@@ -20,7 +20,9 @@ function frame(title: HTMLElement, ...children: Node[]): HTMLElement {
   return h("section", { class: "manage-screen", "aria-labelledby": TITLE_ID }, title, ...children);
 }
 
-export function manageView(ctx: ManageContext): ManageView {
+/** `ctx` without the view's own confirmations, which the view makes. */
+export function manageView(given: Omit<ManageContext, "confirmations">): ManageView {
+  const ctx: ManageContext = { ...given, confirmations: new Confirmations() };
   const title = h("h2", { id: TITLE_ID, class: "screen-title", tabindex: "-1" }, MESSAGES.manageTitle(ctx.board));
   const tokens = tokensSection(ctx);
   // Removing a member revokes their tokens: both lists are read again.
@@ -37,11 +39,16 @@ export function manageView(ctx: ManageContext): ManageView {
     },
     "plain",
   );
+  // A reload redraws the rows: it waits until no confirmation is open.
+  ctx.confirmations.subscribe(() => {
+    refresh.disabled = ctx.confirmations.isOpen;
+  });
   const head = h("div", { class: "manage-head" }, title, refresh);
   return {
     root: frame(head, members.root, invites.root, tokens.root),
     focus: title,
     dispose: () => {
+      ctx.confirmations.closeAll();
       members.dispose();
       invites.dispose();
       tokens.dispose();

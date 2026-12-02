@@ -10,7 +10,7 @@ import { ok } from "./board-fixtures";
 import { refusal } from "./boards-helpers";
 import { CSRF, isSecret } from "./fixtures";
 import type { Harness } from "./harness";
-import { TOKENS, TOKENS_URL, adminRoutes, asked, confirmation, managing, notices, revokeUrl, rowNamed, rowsOf, section } from "./manage-helpers";
+import { TOKENS, TOKENS_URL, adminRoutes, asked, confirmation, confirmDesc, confirmTitle, managing, notices, revokeUrl, rowNamed, rowsOf, section } from "./manage-helpers";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -87,8 +87,8 @@ describe("revoking a token", () => {
   it("asks first, with Cancel focused, and sends nothing until confirmed", async () => {
     const h = await managing();
     await askRevoke(h, "agent-x");
-    expect(h.root.byId("confirm-title").textContent).toBe(MESSAGES.revokeTitle("agent-x", AGENT));
-    expect(h.root.byId("confirm-desc").textContent).toBe(MESSAGES.revokeEffect);
+    expect(confirmTitle(h).textContent).toBe(MESSAGES.revokeTitle("agent-x", AGENT));
+    expect(confirmDesc(h).textContent).toBe(MESSAGES.revokeEffect);
     expect(h.doc.activeElement?.textContent).toBe(MESSAGES.cancel);
     confirmation(h)!.dispatch("keydown", { key: "Escape" });
     expect(confirmation(h)).toBeUndefined();
@@ -123,7 +123,7 @@ describe("revoking a token", () => {
   it("your own token: the confirmation warns; if it was this page's, the page signs out saying so", async () => {
     const h = await managing(adminRoutes({ [revokeUrl(ANN)]: { status: 204 } }));
     await askRevoke(h, "ann");
-    expect(h.root.byId("confirm-desc").textContent).toBe(MESSAGES.revokeOwnEffect);
+    expect(confirmDesc(h).textContent).toBe(MESSAGES.revokeOwnEffect);
     // The server ended this page's session with the token.
     h.routes["GET /v1/session"] = refusal(401, "unauthorized");
     confirmButton(h).click();
