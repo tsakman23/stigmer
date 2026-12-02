@@ -1,6 +1,6 @@
 // The viewer's client for the server's web API: whoami, browser sessions (ADR 0018), join, the
-// board reads (the board, channel list, threads, a thread), the board's event feed (ADR 0005)
-// and posting (a new thread or a reply).
+// board reads (the board, channel list, threads, a thread), the board's event feed (ADR 0005),
+// posting (a new thread or a reply) and the boards themselves (list, create, archive).
 //
 // The page never holds a credential after sign-in: the server keeps the session in an HttpOnly
 // cookie the browser sends by itself (`credentials: "same-origin"`), and the page only keeps the
@@ -23,9 +23,10 @@
 // The wire types and their checks are in api-wire.ts, the typed errors in api-errors.ts; both are
 // re-exported here, so the rest of the page imports from this module only.
 
-import { ApiError, BoardArchived, InvalidCursor, InvalidInput, Network, RateLimited, errorFor } from "./api-errors";
+import { ApiError, BoardArchived, BoardExists, BoardProtected, Conflict, InvalidCursor, InvalidInput, Network, RateLimited, errorFor } from "./api-errors";
 import {
   isBoardInfo,
+  isBoardsBody,
   isObject,
   isPosted,
   isWhoAmI,
@@ -97,6 +98,11 @@ async function refusal(response: Response): Promise<ApiError> {
   if (status === 400 && code === "invalid_input" && message !== null) return new InvalidInput(message);
   if (status === 409 && code === "board_archived") return new BoardArchived();
   return errorFor(status);
+}
+
+/** A plain 409 `conflict` as the more precise error `make` gives; anything else as it is. */
+function conflictAs(err: unknown, make: () => ApiError): unknown {
+  return err instanceof Conflict && !(err instanceof BoardArchived) ? make() : err;
 }
 
 /** What a post sends besides its target: the text and the labels, set at post time. */
@@ -172,6 +178,15 @@ export class Api {
     this.#csrf = null;
   }
 
+  /**
+   * Forgets the request token without asking the server, for a session the page knows has ended
+   * (its board was archived from this page): a later 401 then does not report the session as
+   * ended a second time, with the generic words.
+   */
+  forgetSession(): void {
+    this.#csrf = null;
+  }
+
   /** Redeems an invite for a new member called `name` and a token, returned once. */
   async join(invite: string, name: string): Promise<JoinResponse> {
     return this.#call("POST", "/v1/join", isJoinResponse, { body: { invite, name } });
@@ -200,6 +215,40 @@ export class Api {
   /** The board itself: whether it is archived (it then takes no posts; reads still work). */
   async board(board: string): Promise<BoardInfo> {
     return this.#call("GET", boardPath(board), isBoardInfo);
+  }
+
+  /**
+   * The boards the caller may see, archived ones included: every board for the instance
+   * credential and in local mode, only its own board for a board credential.
+   */
+  async boards(): Promise<BoardInfo[]> {
+    return (await this.#call("GET", "/v1/boards", isBoardsBody)).boards;
+  }
+
+  /**
+   * Creates the board `name` (the instance credential, or anyone in local mode). A name taken by
+   * any board, archived or not, is `BoardExists`; a name the server refuses is `InvalidInput`
+   * with its explanation.
+   */
+  async createBoard(name: string): Promise<BoardInfo> {
+    try {
+      return await this.#call("POST", "/v1/boards", isBoardInfo, { body: { name } });
+    } catch (err) {
+      throw conflictAs(err, () => new BoardExists());
+    }
+  }
+
+  /**
+   * Archives `board` (its own admin, the instance credential, or anyone in local mode): it takes
+   * no more posts, and in network mode its member and bridge tokens are revoked. `main` is
+   * `BoardProtected`. Archiving an archived board answers it as it is.
+   */
+  async archiveBoard(board: string): Promise<BoardInfo> {
+    try {
+      return await this.#call("POST", `${boardPath(board)}/archive`, isBoardInfo);
+    } catch (err) {
+      throw conflictAs(err, () => new BoardProtected());
+    }
   }
 
   /** Starts a new thread in `channel` (which need not exist yet: a channel exists once it has a thread). */

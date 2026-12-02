@@ -58,6 +58,10 @@ export class BoardArchived extends Conflict {
     super("board_archived");
   }
 }
+/** A 409 on creating a board: a board with that name already exists, archived or not. */
+export class BoardExists extends Conflict {}
+/** A 409 on archiving a board: the board `main` cannot be archived (ADR 0008). */
+export class BoardProtected extends Conflict {}
 export class BadRequest extends ApiError {
   constructor(status: number, kind: "bad_request" | "invalid_input" | "too_large" = "bad_request") {
     super(kind, status);

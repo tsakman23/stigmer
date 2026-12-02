@@ -42,6 +42,10 @@ var BoardArchived = class extends Conflict {
     super("board_archived");
   }
 };
+var BoardExists = class extends Conflict {
+};
+var BoardProtected = class extends Conflict {
+};
 var BadRequest = class extends ApiError {
   constructor(status, kind = "bad_request") {
     super(kind, status);
@@ -121,6 +125,7 @@ function isEvent(v) {
 }
 var isPosted = (v) => isObject(v) && isMessage(v.message) && isEvent(v.event) && typeof v.replayed === "boolean";
 var isBoardInfo = (v) => isObject(v) && typeof v.id === "string" && typeof v.archived === "boolean" && typeof v.created_at_ms === "number";
+var isBoardsBody = (v) => isObject(v) && Array.isArray(v.boards) && v.boards.every(isBoardInfo);
 var isEventsBody = (v) => isObject(v) && Array.isArray(v.events) && v.events.every(isEvent) && (v.cursor === null || typeof v.cursor === "string") && typeof v.timed_out === "boolean";
 var isChannelsBody = (v) => isObject(v) && Array.isArray(v.threads) && v.threads.every(isThreadSummary);
 var isChannelListBody = (v) => isObject(v) && Array.isArray(v.channels) && v.channels.every(isChannelSummary);
@@ -153,6 +158,9 @@ async function refusal(response) {
   if (status === 400 && code === "invalid_input" && message !== null) return new InvalidInput(message);
   if (status === 409 && code === "board_archived") return new BoardArchived();
   return errorFor(status);
+}
+function conflictAs(err, make) {
+  return err instanceof Conflict && !(err instanceof BoardArchived) ? make() : err;
 }
 function query(params) {
   const q = new URLSearchParams();
@@ -201,6 +209,14 @@ var Api = class {
     await this.#call("DELETE", "/v1/session", null);
     this.#csrf = null;
   }
+  /**
+   * Forgets the request token without asking the server, for a session the page knows has ended
+   * (its board was archived from this page): a later 401 then does not report the session as
+   * ended a second time, with the generic words.
+   */
+  forgetSession() {
+    this.#csrf = null;
+  }
   /** Redeems an invite for a new member called `name` and a token, returned once. */
   async join(invite, name) {
     return this.#call("POST", "/v1/join", isJoinResponse, { body: { invite, name } });
@@ -225,6 +241,37 @@ var Api = class {
   /** The board itself: whether it is archived (it then takes no posts; reads still work). */
   async board(board) {
     return this.#call("GET", boardPath(board), isBoardInfo);
+  }
+  /**
+   * The boards the caller may see, archived ones included: every board for the instance
+   * credential and in local mode, only its own board for a board credential.
+   */
+  async boards() {
+    return (await this.#call("GET", "/v1/boards", isBoardsBody)).boards;
+  }
+  /**
+   * Creates the board `name` (the instance credential, or anyone in local mode). A name taken by
+   * any board, archived or not, is `BoardExists`; a name the server refuses is `InvalidInput`
+   * with its explanation.
+   */
+  async createBoard(name) {
+    try {
+      return await this.#call("POST", "/v1/boards", isBoardInfo, { body: { name } });
+    } catch (err) {
+      throw conflictAs(err, () => new BoardExists());
+    }
+  }
+  /**
+   * Archives `board` (its own admin, the instance credential, or anyone in local mode): it takes
+   * no more posts, and in network mode its member and bridge tokens are revoked. `main` is
+   * `BoardProtected`. Archiving an archived board answers it as it is.
+   */
+  async archiveBoard(board) {
+    try {
+      return await this.#call("POST", `${boardPath(board)}/archive`, isBoardInfo);
+    } catch (err) {
+      throw conflictAs(err, () => new BoardProtected());
+    }
   }
   /** Starts a new thread in `channel` (which need not exist yet: a channel exists once it has a thread). */
   async post(board, content, options) {
@@ -341,7 +388,31 @@ function saveLocalName(name, storage = defaultStorage()) {
   }
 }
 
+// src/text.ts
+var FORMAT = /^\p{Cf}$/u;
+function isEscaped(ch) {
+  return needsEscape(ch, ch.codePointAt(0) ?? 0);
+}
+function needsEscape(ch, cp) {
+  if (cp === 10 || cp === 9) return false;
+  if (cp < 32 || cp >= 127 && cp <= 159) return true;
+  if (cp === 8232 || cp === 8233) return true;
+  if (cp >= 55296 && cp <= 57343) return true;
+  if (cp >= 917504 && cp <= 917631) return true;
+  return FORMAT.test(ch);
+}
+function displayText(raw) {
+  const text = raw.replace(/\r\n/g, "\n");
+  const out = [];
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    out.push(needsEscape(ch, cp) ? "\\u{" + cp.toString(16) + "}" : ch);
+  }
+  return out.join("");
+}
+
 // src/messages.ts
+var b = (name) => displayText(name);
 var n = (x) => x.toLocaleString("en-US");
 var MESSAGES = {
   unreachable: "Could not reach the server.",
@@ -350,7 +421,7 @@ var MESSAGES = {
   notUnderstood: "The server's answer was not understood.",
   serverAnswered: (status) => `The server answered ${status}.`,
   // Every refusal reads the same, so nothing is revealed about which reason applied.
-  tokenRefused: "That token is not valid, has expired or was revoked. (Archiving a board revokes its tokens.)",
+  tokenRefused: "That token is not valid, has expired or was revoked. (Archiving a board revokes its member and bridge tokens, and nobody can sign in to an archived board here.)",
   tokenEmpty: "Paste your token first.",
   signInFailed: "Sign-in did not work. Try again.",
   signOutFailed: "Sign-out did not work. Try again.",
@@ -365,7 +436,48 @@ var MESSAGES = {
   namePrompt: "Choose the name your messages are posted under",
   nameHint: `Lowercase letters, digits, dots, underscores and hyphens, up to ${MAX_NAME_CHARS} characters.`,
   nameInvalid: `Choose a name of lowercase letters, digits, dots, underscores or hyphens, up to ${MAX_NAME_CHARS} characters.`,
-  boardsLater: "Boards are chosen in a later step. Sign in with a board's token to read it.",
+  retry: "Retry",
+  boardsTitle: "Boards",
+  boardsReadNote: "Reading a board needs that board's token. Sign out and sign in with it.",
+  boardsLoading: "Loading boards...",
+  boardsFailed: "Could not load the boards. Try again.",
+  boardsEmpty: "No boards yet.",
+  boardActive: "active",
+  boardArchived: "archived",
+  boardCurrent: "current",
+  boardCreatedAt: "created ",
+  boardMenu: "Board",
+  boardMenuTitle: "Switch board",
+  newBoard: "New board",
+  createTitle: "Create a board",
+  boardNameLabel: "Board name",
+  boardNameHint: "1 to 64 lowercase letters, digits, dots, underscores or hyphens, not only dots. A board's name cannot be changed later.",
+  boardNameEmpty: "Enter a board name.",
+  boardNameTooLong: "A board name is at most 64 characters.",
+  boardNameChars: "A board name uses only lowercase letters, digits, dots, underscores and hyphens.",
+  boardNameDots: "A board name cannot be only dots.",
+  createBoard: "Create board",
+  boardExists: "A board with that name already exists.",
+  createForbidden: "You do not have permission to create boards.",
+  createRefused: (detail) => `The server refused the name: ${displayText(detail)}`,
+  createFailed: "Could not create the board. Try again.",
+  boardCreated: (name) => `Board ${b(name)} created.`,
+  // Archiving. Each effect says exactly what the server does (ADR 0008, ADR 0018): posts are
+  // refused; in network mode every member and bridge token of the board is revoked, admin tokens
+  // are kept (they still read with the CLI), and no session can start or go on for an archived
+  // board, so the page cannot open it again. Local mode has no tokens and reads archived boards.
+  archiveBoard: "Archive board",
+  archiveTitle: (name) => `Archive board ${b(name)}?`,
+  archiveEffectLocal: "Nobody can post to it any more. You can still read it. This cannot be undone.",
+  archiveEffectOwn: "Nobody can post to it any more, and its member and bridge tokens are revoked. Admin tokens are kept and can still read it with the command-line tool, but nobody can sign in to an archived board on this page, so you will be signed out. This cannot be undone.",
+  archiveEffectInstance: "Nobody can post to it any more, and its member and bridge tokens are revoked. Its admins' tokens are kept and can still read it with the command-line tool, but nobody can sign in to an archived board on this page. This cannot be undone.",
+  archiveTypeLabel: (name) => `Type ${b(name)} to confirm`,
+  archiving: "Archiving...",
+  archiveForbidden: "You do not have permission to archive this board.",
+  archiveFailed: "Could not archive the board. Try again.",
+  mainProtected: "The main board cannot be archived.",
+  boardArchivedDone: (name) => `Board ${b(name)} archived.`,
+  archivedSignedOut: (name) => `Board ${b(name)} was archived. Its member and bridge tokens were revoked, and nobody can sign in to an archived board on this page, so you are signed out.`,
   loading: "Loading...",
   refreshing: "Refreshing...",
   noChannels: "No channels yet. Messages posted to this board appear here.",
@@ -463,6 +575,11 @@ var SessionStore = class {
   #listeners = /* @__PURE__ */ new Set();
   /** The server's mode, once known: a 401 from whoami means network mode. */
   #mode = null;
+  /**
+   * Local mode: the board the page shows, chosen with the board switcher. Kept in memory only (no
+   * storage, nothing in the URL), so a reload opens `main` again; changing name keeps it.
+   */
+  localBoard = "main";
   get phase() {
     return this.#phase;
   }
@@ -529,6 +646,16 @@ var SessionStore = class {
       throw err;
     }
     this.#set({ kind: "signed-out", notice: null });
+  }
+  /**
+   * The board this session's credential belongs to was archived from this page. The server ends
+   * every session of an archived board (ADR 0018), so the page signs out at once, saying why, and
+   * forgets the request token without a request: a 401 still on its way does not replace the
+   * notice with the generic one.
+   */
+  boardArchived(board) {
+    this.api.forgetSession();
+    this.#set({ kind: "signed-out", notice: MESSAGES.archivedSignedOut(board) });
   }
   /** Local mode: checks and saves the name, then shows the board. Throws on an invalid name. */
   setLocalName(name) {
@@ -737,12 +864,12 @@ function readError(err, fallback, notFound = MESSAGES.boardNotFound) {
   return { text: fallback, retry: true };
 }
 async function busy(buttons, work) {
-  if (buttons.some((b) => b.disabled)) return;
-  for (const b of buttons) b.disabled = true;
+  if (buttons.some((b2) => b2.disabled)) return;
+  for (const b2 of buttons) b2.disabled = true;
   try {
     await work();
   } finally {
-    for (const b of buttons) b.disabled = false;
+    for (const b2 of buttons) b2.disabled = false;
   }
 }
 
@@ -1185,29 +1312,6 @@ var BoardState = class {
   }
 };
 
-// src/text.ts
-var FORMAT = /^\p{Cf}$/u;
-function isEscaped(ch) {
-  return needsEscape(ch, ch.codePointAt(0) ?? 0);
-}
-function needsEscape(ch, cp) {
-  if (cp === 10 || cp === 9) return false;
-  if (cp < 32 || cp >= 127 && cp <= 159) return true;
-  if (cp === 8232 || cp === 8233) return true;
-  if (cp >= 55296 && cp <= 57343) return true;
-  if (cp >= 917504 && cp <= 917631) return true;
-  return FORMAT.test(ch);
-}
-function displayText(raw) {
-  const text = raw.replace(/\r\n/g, "\n");
-  const out = [];
-  for (const ch of text) {
-    const cp = ch.codePointAt(0) ?? 0;
-    out.push(needsEscape(ch, cp) ? "\\u{" + cp.toString(16) + "}" : ch);
-  }
-  return out.join("");
-}
-
 // src/compose.ts
 var POST_TIMEOUT_MS = 3e4;
 var targetKey = (t) => t.kind === "reply" ? `thread:${t.thread}` : "new";
@@ -1242,7 +1346,7 @@ function randomKey(source = globalThis) {
   if (typeof crypto?.randomUUID === "function") return crypto.randomUUID();
   if (typeof crypto?.getRandomValues === "function") {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return Array.from(bytes, (b2) => b2.toString(16).padStart(2, "0")).join("");
   }
   lastResort++;
   return `k-${Date.now().toString(36)}-${lastResort.toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -1516,6 +1620,266 @@ function retryable(err) {
   return err instanceof Network || err instanceof RateLimited || err instanceof ApiError && err.status >= 500;
 }
 
+// src/boards.ts
+var BOARD_NAME_MAX = 64;
+var NAME_CHARS = /^[a-z0-9._-]+$/;
+var DOTS_ONLY = /^\.+$/;
+function boardNameProblem(name) {
+  if (name === "") return MESSAGES.boardNameEmpty;
+  if (!NAME_CHARS.test(name)) return MESSAGES.boardNameChars;
+  if (name.length > BOARD_NAME_MAX) return MESSAGES.boardNameTooLong;
+  if (DOTS_ONLY.test(name)) return MESSAGES.boardNameDots;
+  return null;
+}
+var archivable = (board) => board !== "main";
+function archiveFailure(err) {
+  if (err instanceof BoardProtected) return MESSAGES.mainProtected;
+  if (err instanceof Forbidden) return MESSAGES.archiveForbidden;
+  if (err instanceof NotFound) return MESSAGES.boardNotFound;
+  if (err instanceof RateLimited) return MESSAGES.slowDown;
+  if (err instanceof Network) return MESSAGES.unreachable;
+  return MESSAGES.archiveFailed;
+}
+function createFailure(err) {
+  if (err instanceof BoardExists) return MESSAGES.boardExists;
+  if (err instanceof Forbidden) return MESSAGES.createForbidden;
+  if (err instanceof InvalidInput) return MESSAGES.createRefused(err.detail);
+  if (err instanceof RateLimited) return MESSAGES.slowDown;
+  if (err instanceof Network) return MESSAGES.unreachable;
+  return MESSAGES.createFailed;
+}
+
+// src/ui/board-archive.ts
+var EFFECT = {
+  local: MESSAGES.archiveEffectLocal,
+  own: MESSAGES.archiveEffectOwn,
+  instance: MESSAGES.archiveEffectInstance
+};
+function archivePanel(board, effect, archive, onCancel) {
+  let working = false;
+  const name = input("archive-confirm-name", "text");
+  const error = alertLine();
+  const cancel = button(MESSAGES.cancel, () => {
+    if (!working) onCancel();
+  }, "plain");
+  const confirm = button(MESSAGES.archiveBoard, () => void run(), "primary");
+  setAttr(confirm, "class", "button danger");
+  const typed = () => name.value === board;
+  const sync = () => {
+    confirm.disabled = working || !typed();
+    cancel.disabled = working;
+    name.disabled = working;
+    confirm.textContent = working ? MESSAGES.archiving : MESSAGES.archiveBoard;
+  };
+  const run = async () => {
+    if (working || !typed()) return;
+    working = true;
+    error.textContent = "";
+    sync();
+    try {
+      await archive();
+      working = false;
+      sync();
+    } catch (err) {
+      working = false;
+      sync();
+      error.textContent = archiveFailure(err);
+      name.focus();
+    }
+  };
+  name.addEventListener("input", sync);
+  onEnter(name, () => void run());
+  const root2 = h(
+    "section",
+    { class: "archive-confirm", role: "alertdialog", "aria-labelledby": "archive-title", "aria-describedby": "archive-desc" },
+    h("h2", { id: "archive-title", class: "section-title" }, MESSAGES.archiveTitle(board)),
+    h("p", { id: "archive-desc" }, EFFECT[effect]),
+    field(MESSAGES.archiveTypeLabel(board), name),
+    error,
+    h("div", { class: "actions" }, cancel, confirm)
+  );
+  root2.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    if (!working) onCancel();
+  });
+  sync();
+  return { root: root2, cancel };
+}
+
+// src/ui/board-create.ts
+function createBoardForm(create, onCreated) {
+  const name = input("board-name", "text", { withHint: true });
+  const error = alertLine();
+  setAttr(error, "id", "board-name-error");
+  setAttr(name, "aria-describedby", "board-name-hint board-name-error");
+  const refuse = (text) => {
+    error.textContent = text;
+    setAttr(name, "aria-invalid", "true");
+    name.focus();
+  };
+  const submit = async () => {
+    const value = name.value;
+    const problem = boardNameProblem(value);
+    if (problem !== null) {
+      refuse(problem);
+      return;
+    }
+    error.textContent = "";
+    setAttr(name, "aria-invalid", "false");
+    let board;
+    try {
+      board = await create(value);
+    } catch (err) {
+      refuse(createFailure(err));
+      return;
+    }
+    name.value = "";
+    onCreated(board);
+  };
+  const send = button(MESSAGES.createBoard, () => void busy([send], submit));
+  onEnter(name, () => void busy([send], submit));
+  const root2 = h(
+    "section",
+    { class: "board-create", "aria-labelledby": "board-create-title" },
+    h("h2", { id: "board-create-title", class: "section-title" }, MESSAGES.createTitle),
+    field(MESSAGES.boardNameLabel, name, MESSAGES.boardNameHint),
+    error,
+    h("div", { class: "actions" }, send)
+  );
+  return { root: root2, field: name };
+}
+
+// src/ui/format.ts
+var DATE_TIME = new Intl.DateTimeFormat(void 0, { dateStyle: "medium", timeStyle: "short" });
+var count = (n2, one, many) => `${n2} ${n2 === 1 ? one : many}`;
+function timeLabel(atMs) {
+  const date = new Date(atMs);
+  const valid = !Number.isNaN(date.getTime());
+  return h("span", { class: "time", title: valid ? date.toISOString() : "" }, valid ? DATE_TIME.format(date) : "unknown time");
+}
+
+// src/ui/boards.ts
+function stateTag(archived) {
+  return h("span", { class: "tag board-state", "data-state": archived ? "archived" : "active" }, archived ? MESSAGES.boardArchived : MESSAGES.boardActive);
+}
+function boardsScreen(api, status) {
+  let list = loading;
+  let gen = 0;
+  let gone = false;
+  let closeConfirm = () => {
+  };
+  const area = h("div", { class: "board-list-area" });
+  const title = h("h2", { id: "boards-title", class: "screen-title", tabindex: "-1" }, MESSAGES.boardsTitle);
+  const row = (board) => {
+    const li = h("li", { class: "board-row" });
+    const facts = h(
+      "div",
+      { class: "board-facts" },
+      h("span", { class: "board-name" }, displayText(board.id)),
+      stateTag(board.archived),
+      h("span", { class: "board-created" }, MESSAGES.boardCreatedAt, timeLabel(board.created_at_ms))
+    );
+    li.append(facts);
+    if (board.archived) return li;
+    if (!archivable(board.id)) {
+      li.append(h("div", { class: "board-actions" }, h("p", { class: "hint protected" }, MESSAGES.mainProtected)));
+      return li;
+    }
+    const slot = h("div", { class: "confirm-slot" });
+    const start = button(MESSAGES.archiveBoard, () => {
+      closeConfirm();
+      const panel2 = archivePanel(
+        board.id,
+        "instance",
+        async () => {
+          const archived = await api.archiveBoard(board.id);
+          closeConfirm = () => {
+          };
+          update(archived);
+          status.textContent = MESSAGES.boardArchivedDone(archived.id);
+          title.focus();
+        },
+        () => closeConfirm(true)
+      );
+      closeConfirm = (refocus = false) => {
+        slot.replaceChildren();
+        start.disabled = false;
+        closeConfirm = () => {
+        };
+        if (refocus) start.focus();
+      };
+      start.disabled = true;
+      slot.replaceChildren(panel2.root);
+      panel2.cancel.focus();
+    }, "plain");
+    li.append(h("div", { class: "board-actions" }, start), slot);
+    return li;
+  };
+  const draw = () => {
+    if (list.state === "loading") {
+      area.replaceChildren(h("p", { class: "hint" }, MESSAGES.boardsLoading));
+      return;
+    }
+    if (list.state === "failed") {
+      const { text, retry } = readError(list.error, MESSAGES.boardsFailed);
+      const parts = [h("p", { class: "error", role: "alert" }, text)];
+      if (retry) parts.push(button(MESSAGES.retry, () => void load(), "plain"));
+      area.replaceChildren(...parts);
+      return;
+    }
+    const boards = list.value;
+    closeConfirm = () => {
+    };
+    const ul = h("ul", { class: "board-rows", "aria-labelledby": "boards-title" }, ...boards.map(row));
+    area.replaceChildren(boards.length === 0 ? h("p", { class: "hint" }, MESSAGES.boardsEmpty) : ul);
+    if (list.refreshing) setAttr(area, "aria-busy", "true");
+    else setAttr(area, "aria-busy", "false");
+  };
+  const load = async () => {
+    const mine = ++gen;
+    list = begin(list, true);
+    draw();
+    try {
+      const boards = await api.boards();
+      if (mine === gen && !gone) list = ready(boards);
+    } catch (error) {
+      if (mine === gen && !gone) list = failed(list, error);
+    }
+    if (!gone) draw();
+  };
+  const update = (board) => {
+    gen++;
+    if (list.state !== "ready") return void load();
+    const has = list.value.some((x) => x.id === board.id);
+    list = ready(has ? list.value.map((x) => x.id === board.id ? board : x) : [...list.value, board]);
+    draw();
+  };
+  const create = createBoardForm(
+    (name) => api.createBoard(name),
+    (board) => {
+      update(board);
+      status.textContent = MESSAGES.boardCreated(board.id);
+    }
+  );
+  const root2 = h(
+    "section",
+    { class: "boards-screen", "aria-labelledby": "boards-title" },
+    title,
+    h("p", { class: "lede" }, MESSAGES.boardsReadNote),
+    area,
+    create.root
+  );
+  void load();
+  return {
+    root: root2,
+    focus: title,
+    dispose: () => {
+      gone = true;
+    }
+  };
+}
+
 // src/ui/live-status.ts
 function stopNote(reason) {
   if (reason === "forbidden") return MESSAGES.stoppedForbidden;
@@ -1527,7 +1891,7 @@ function liveIndicator(onRetry, fallback) {
   const pill = h("span", { class: "live-pill", "data-state": "none" }, h("span", { class: "live-dot", "aria-hidden": "true" }), text);
   const note2 = h("span", { class: "live-note" });
   const region = h("span", { class: "live-status", role: "status" }, pill, note2);
-  const retry = button("Retry", onRetry, "plain");
+  const retry = button(MESSAGES.retry, onRetry, "plain");
   setAttr(retry, "class", "button plain live-retry");
   setAttr(retry, "aria-describedby", "live-hint");
   const hint = h("span", { id: "live-hint", class: "visually-hidden" }, MESSAGES.limitedHint);
@@ -1562,15 +1926,6 @@ function liveIndicator(onRetry, fallback) {
       withRetry(status === "limited" || status === "stopped");
     }
   };
-}
-
-// src/ui/format.ts
-var DATE_TIME = new Intl.DateTimeFormat(void 0, { dateStyle: "medium", timeStyle: "short" });
-var count = (n2, one, many) => `${n2} ${n2 === 1 ? one : many}`;
-function timeLabel(atMs) {
-  const date = new Date(atMs);
-  const valid = !Number.isNaN(date.getTime());
-  return h("span", { class: "time", title: valid ? date.toISOString() : "" }, valid ? DATE_TIME.format(date) : "unknown time");
 }
 
 // src/ui/list.ts
@@ -1733,7 +2088,7 @@ function composerView(state, deps, hooks) {
   const root2 = h("section", { class: "composer", "aria-label": MESSAGES.replyRegion, "aria-busy": "false" });
   const newThread = button(MESSAGES.newThread, () => enterNewThread(), "plain");
   const target = () => mode === "new" ? { kind: "new" } : threadId === null ? null : { kind: "reply", thread: threadId };
-  const sameTarget = (a, b) => a !== null && b !== null && targetKey(a) === targetKey(b);
+  const sameTarget = (a, b2) => a !== null && b2 !== null && targetKey(a) === targetKey(b2);
   const draft = () => {
     const t = target();
     return t === null ? null : deps.drafts.get(t);
@@ -2120,7 +2475,7 @@ function redraw(pane, content, items = /* @__PURE__ */ new Map()) {
   const active = document.activeElement;
   const hadFocus = active !== null && pane.body.contains(active);
   let focusedKey = null;
-  for (const [key, b] of pane.items) if (b === active) focusedKey = key;
+  for (const [key, b2] of pane.items) if (b2 === active) focusedKey = key;
   pane.body.replaceChildren(...content);
   pane.items = items;
   if (!hadFocus) return;
@@ -2304,20 +2659,124 @@ function panesView(state, options) {
   };
 }
 
+// src/ui/switcher.ts
+function boardSwitcher(api, options) {
+  let current = "main";
+  let open = false;
+  let gen = 0;
+  const label = h("span", { class: "switcher-label" });
+  const toggle = h(
+    "button",
+    { type: "button", class: "button plain switcher-toggle", "aria-expanded": "false", "aria-controls": "board-menu" },
+    h("span", { class: "switcher-caption" }, `${MESSAGES.boardMenu}: `),
+    label
+  );
+  const list = h("div", { class: "switcher-list" });
+  const actions = h("div", { class: "switcher-actions" });
+  const panel2 = h(
+    "div",
+    { id: "board-menu", class: "switcher-panel", role: "group", "aria-labelledby": "board-menu-title" },
+    h("h2", { id: "board-menu-title", class: "switcher-title" }, MESSAGES.boardMenuTitle),
+    list,
+    actions
+  );
+  const root2 = h("div", { class: "switcher" }, toggle);
+  const item = (board) => {
+    const here = board.id === current;
+    const choose = h("button", { type: "button", class: "switcher-item" }, h("span", { class: "board-name" }, displayText(board.id)));
+    if (board.archived) choose.append(" ", stateTag(true));
+    if (here) {
+      setAttr(choose, "aria-current", "true");
+      choose.append(" ", h("span", { class: "tag board-current" }, MESSAGES.boardCurrent));
+    }
+    choose.addEventListener("click", () => {
+      close(true);
+      if (!here) options.onSelect(board.id);
+    });
+    return h("li", null, choose);
+  };
+  const load = async () => {
+    const mine = ++gen;
+    list.replaceChildren(h("p", { class: "hint" }, MESSAGES.boardsLoading));
+    try {
+      const boards = await api.boards();
+      if (mine !== gen) return;
+      list.replaceChildren(h("ul", { class: "switcher-items", "aria-labelledby": "board-menu-title" }, ...boards.map(item)));
+    } catch (error) {
+      if (mine !== gen) return;
+      const { text, retry } = readError(error, MESSAGES.boardsFailed);
+      list.replaceChildren(h("p", { class: "error", role: "alert" }, text));
+      if (retry) list.append(button(MESSAGES.retry, () => void load(), "plain"));
+    }
+  };
+  const showCreate = () => {
+    const form = createBoardForm(
+      (name) => api.createBoard(name),
+      (board) => {
+        close(true);
+        options.onCreated(board);
+      }
+    );
+    actions.replaceChildren(form.root);
+    form.field.focus();
+  };
+  const drawActions = () => {
+    const own = options.boardActions();
+    actions.replaceChildren(button(MESSAGES.newBoard, showCreate, "plain"));
+    if (own !== null) actions.append(own);
+  };
+  function close(focusToggle = false) {
+    if (!open) return;
+    open = false;
+    gen++;
+    setAttr(toggle, "aria-expanded", "false");
+    root2.replaceChildren(toggle);
+    if (focusToggle) toggle.focus();
+  }
+  function openPanel() {
+    if (open) return;
+    open = true;
+    setAttr(toggle, "aria-expanded", "true");
+    drawActions();
+    root2.append(panel2);
+    void load();
+  }
+  toggle.addEventListener("click", () => open ? close() : openPanel());
+  for (const el of [toggle, panel2]) {
+    el.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && open) {
+        event.preventDefault();
+        close(true);
+      }
+    });
+  }
+  return {
+    root: root2,
+    toggle,
+    show(board, archived) {
+      current = board;
+      label.replaceChildren(h("span", { class: "board-name" }, displayText(board)));
+      if (archived) label.append(" ", stateTag(true));
+    },
+    open: openPanel,
+    close,
+    get isOpen() {
+      return open;
+    }
+  };
+}
+
 // src/ui/shell.ts
 function scopeText(state) {
   if (state.mode === "local") return "local mode";
   if (state.me?.scope === "board" && state.me.board !== void 0) return `board ${displayText(state.me.board)}`;
   return "whole server";
 }
-function boardOf(state) {
-  if (state.mode === "local") return "main";
+function boardOf(state, localBoard = "main") {
+  if (state.mode === "local") return localBoard;
   return state.me?.scope === "board" ? state.me.board ?? null : null;
 }
-function boardBody(store, state, env, title) {
-  const board = boardOf(state);
-  if (board === null) return { root: h("p", { class: "placeholder" }, MESSAGES.boardsLater), status: null, dispose: () => {
-  } };
+function boardBody(store, board, state, env, title) {
   const boardState = new BoardState(store.api, board, { me: state.me?.principal ?? null, timers: env.timers });
   const live = new Live(
     store.api,
@@ -2357,6 +2816,7 @@ function boardBody(store, state, env, title) {
   return {
     root: view.root,
     status: indicator.root,
+    state: boardState,
     dispose: () => {
       gone = true;
       live.stop();
@@ -2369,6 +2829,7 @@ function boardBody(store, state, env, title) {
 }
 function shellScreen(store, state, env) {
   const error = alertLine();
+  const notice = h("p", { class: "notice", role: "status" });
   const title = heading(scopeText(state), { class: "scope" });
   const me = state.me;
   const who = h("span", { class: "you" }, "you: ", h("strong", null, displayText(me?.principal ?? "unknown")));
@@ -2385,12 +2846,121 @@ function shellScreen(store, state, env) {
     }),
     "plain"
   );
-  const body = boardBody(store, state, env, title);
   const bar = h("header", { class: "topbar" }, brand(), title);
-  if (body.status !== null) bar.append(body.status);
-  bar.append(h("span", { class: "spacer" }), who, leave);
-  const root2 = h("div", { class: "shell" }, bar, h("main", { class: "board" }, error, body.root));
-  return { root: root2, focus: title, dispose: body.dispose };
+  const main = h("main", { class: "board" }, notice, error);
+  const root2 = h("div", { class: "shell" }, bar, main);
+  const tail = (...extra2) => bar.append(h("span", { class: "spacer" }), ...extra2, who, leave);
+  const board = boardOf(state, store.localBoard);
+  if (board === null) {
+    const screen = boardsScreen(store.api, notice);
+    tail();
+    main.append(screen.root);
+    return { root: root2, focus: title, dispose: screen.dispose };
+  }
+  const liveSlot = h("span", { class: "live-slot" });
+  const confirmSlot = h("div", { class: "confirm-slot" });
+  let switcher = null;
+  let body = null;
+  let unwatch = () => {
+  };
+  const open = (name) => {
+    unwatch();
+    body?.dispose();
+    const next = boardBody(store, name, state, env, title);
+    body = next;
+    liveSlot.replaceChildren(next.status);
+    confirmSlot.replaceChildren();
+    main.replaceChildren(notice, error, confirmSlot, next.root);
+    if (switcher !== null) {
+      const shown = switcher;
+      let archived = next.state.snapshot.archived;
+      shown.show(name, archived);
+      unwatch = next.state.subscribe((snap) => {
+        if (snap.archived === archived) return;
+        archived = snap.archived;
+        shown.show(name, archived);
+      });
+    }
+  };
+  const confirmArchive = (effect, back, done) => {
+    if (body === null) return;
+    const name = body.state.board;
+    const close = () => confirmSlot.replaceChildren();
+    const panel2 = archivePanel(
+      name,
+      effect,
+      async () => {
+        await store.api.archiveBoard(name);
+        close();
+        done(name);
+      },
+      () => {
+        close();
+        back().focus();
+      }
+    );
+    notice.textContent = "";
+    confirmSlot.replaceChildren(panel2.root);
+    panel2.cancel.focus();
+  };
+  if (state.mode === "local") {
+    switcher = boardSwitcher(store.api, {
+      onSelect: (name) => {
+        notice.textContent = "";
+        store.localBoard = name;
+        open(name);
+      },
+      onCreated: (created) => {
+        store.localBoard = created.id;
+        open(created.id);
+        notice.textContent = MESSAGES.boardCreated(created.id);
+      },
+      boardActions: () => {
+        if (body === null || body.state.snapshot.archived) return null;
+        if (!archivable(body.state.board)) return h("p", { class: "hint protected" }, MESSAGES.mainProtected);
+        return button(
+          MESSAGES.archiveBoard,
+          () => {
+            const shown = switcher;
+            if (shown === null) return;
+            shown.close();
+            confirmArchive("local", () => shown.toggle, (name) => {
+              if (body?.state.board === name) body.state.markArchived();
+              notice.textContent = MESSAGES.boardArchivedDone(name);
+              shown.toggle.focus();
+            });
+          },
+          "plain"
+        );
+      }
+    });
+    bar.append(switcher.root);
+  }
+  bar.append(liveSlot);
+  const extra = [];
+  if (state.mode === "network" && state.me?.role === "admin") {
+    if (!archivable(board)) {
+      extra.push(h("span", { class: "hint protected" }, MESSAGES.mainProtected));
+    } else {
+      const archive = button(
+        MESSAGES.archiveBoard,
+        // The server ends this session once its board is archived: sign out, saying why.
+        () => confirmArchive("own", () => archive, (name) => store.boardArchived(name)),
+        "plain"
+      );
+      extra.push(archive);
+    }
+  }
+  tail(...extra);
+  open(board);
+  return {
+    root: root2,
+    focus: title,
+    dispose: () => {
+      unwatch();
+      body?.dispose();
+    }
+  };
 }
 
 // src/ui/signin.ts
@@ -2435,10 +3005,10 @@ function signInScreen(store, notice, onJoin) {
 }
 
 // src/ui/app.ts
-function sameSignIn(a, b) {
+function sameSignIn(a, b2) {
   const x = a.me;
-  const y = b.me;
-  if (a.mode !== b.mode || x === void 0 !== (y === void 0)) return false;
+  const y = b2.me;
+  if (a.mode !== b2.mode || x === void 0 !== (y === void 0)) return false;
   return x === void 0 || y === void 0 || x.principal === y.principal && x.kind === y.kind && x.role === y.role && x.scope === y.scope && x.board === y.board;
 }
 var ANNOUNCE_DELAY_MS = 100;

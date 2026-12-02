@@ -220,12 +220,12 @@ describe("the narrow layout", () => {
 });
 
 describe("which board opens", () => {
-  it("shows a note and reads nothing for the instance credential", async () => {
+  it("shows the boards screen and reads no board's content for the instance credential", async () => {
     const h = await open({
       "GET /v1/whoami": ok({ principal: "root", kind: "human", board: null, role: null, instance_admin: true, mode: "network" }),
       "GET /v1/session": ok({ ...SESSION_ALICE, principal: "root", role: null, scope: { instance: true } }),
     });
-    expect(h.text()).toContain(MESSAGES.boardsLater);
+    expect(h.text()).toContain(MESSAGES.boardsReadNote);
     expect(urls(h).some((u) => u.includes("/v1/boards/"))).toBe(false);
   });
 
