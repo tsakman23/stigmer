@@ -21,7 +21,9 @@ export type FakeEvent = {
   shiftKey?: boolean;
   target: unknown;
   defaultPrevented: boolean;
+  propagationStopped: boolean;
   preventDefault(): void;
+  stopPropagation(): void;
 };
 
 function event(type: string, target: unknown, init: KeyInit = {}): FakeEvent {
@@ -30,8 +32,12 @@ function event(type: string, target: unknown, init: KeyInit = {}): FakeEvent {
     ...init,
     target,
     defaultPrevented: false,
+    propagationStopped: false,
     preventDefault() {
       this.defaultPrevented = true;
+    },
+    stopPropagation() {
+      this.propagationStopped = true;
     },
   };
 }
@@ -219,8 +225,9 @@ export class FakeDocument {
     );
   }
 
-  dispatch(type: string): void {
-    for (const fn of this.listeners.get(type) ?? []) fn(event(type, this));
+  /** Fires `type` at the document's listeners, as if it bubbled up from `target` (the document by default). */
+  dispatch(type: string, target: unknown = this): void {
+    for (const fn of this.listeners.get(type) ?? []) fn(event(type, target));
   }
 }
 

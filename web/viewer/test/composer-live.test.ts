@@ -8,7 +8,7 @@ import { MESSAGES } from "../src/messages";
 import { THREAD, mid, ok, threadUrl } from "./board-fixtures";
 import { SESSION_ALICE, TOKEN } from "./fixtures";
 import { harness, leaks } from "./harness";
-import { FakePosts, composeRoutes, composerStatus, fill, localRoutes, openFirstThread, savedName } from "./compose-helpers";
+import { FakePosts, composeRoutes, composerStatus, fill, localRoutes, openFirstThread, openLabels, savedName } from "./compose-helpers";
 import { badges, burstEnds, items, messages, pane } from "./live-helpers";
 
 afterEach(() => {
@@ -99,6 +99,7 @@ describe("a posted message", () => {
     const h = await openFirstThread(composeRoutes(posts));
     const hostile = '<script>window.__pwned=1</script><img src=x onerror="window.__pwned=1"> \u{202e}evil';
     fill(h, "compose-text", hostile);
+    openLabels(h);
     fill(h, "compose-label", "x=<b>bold</b>\u{200b}");
     await h.click("Send");
     expect(composerStatus(h)).toBe(MESSAGES.posted);

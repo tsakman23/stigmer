@@ -507,6 +507,8 @@ var MESSAGES = {
   channelLabel: "Channel",
   channelHint: `Lowercase letters, digits, . _ - and / between up to ${LIMITS.channelSegments} parts, at most ${LIMITS.channelChars} characters. A new name makes a new channel.`,
   labelsLabel: "Labels",
+  labelsCount: (n2) => `Labels (${n2})`,
+  addLabelLabel: "Add a label",
   labelsHint: "Press Enter to add. Labels are fixed once posted.",
   sendHint: "Ctrl+Enter or Cmd+Enter sends; Enter starts a new line.",
   replyRegion: "Reply",
@@ -1988,25 +1990,68 @@ function labelChips(onAdd, onRemove) {
     "aria-describedby": "compose-label-hint"
   });
   const add = button(MESSAGES.add, onAdd, "plain");
+  const error = h("p", { class: "error", role: "alert" });
+  const toggle = h(
+    "button",
+    { type: "button", class: "button plain labels-toggle", "aria-expanded": "false", "aria-controls": "compose-labels" },
+    MESSAGES.labelsLabel
+  );
+  const popover = h(
+    "div",
+    { id: "compose-labels", class: "label-popover", role: "group", "aria-label": MESSAGES.labelsLabel },
+    h("label", { for: "compose-label" }, MESSAGES.addLabelLabel),
+    h("div", { class: "label-entry" }, input2, add),
+    h("p", { id: "compose-label-hint", class: "hint" }, MESSAGES.labelsHint),
+    error
+  );
+  const root2 = h("div", { class: "compose-labels" }, toggle);
   const list = h("ul", { class: "chips", "aria-label": MESSAGES.labelsToPost });
   let removers = [];
   let locked = "open";
-  const root2 = h(
-    "div",
-    { class: "field compose-labels" },
-    h("label", { for: "compose-label" }, MESSAGES.labelsLabel),
-    h("div", { class: "label-entry" }, input2, add),
-    h("p", { id: "compose-label-hint", class: "hint" }, MESSAGES.labelsHint),
-    list
-  );
+  let isOpen = false;
   const apply = () => {
     input2.readOnly = locked !== "open";
     input2.disabled = locked === "closed";
     add.disabled = locked !== "open";
+    toggle.disabled = locked !== "open";
     for (const r of removers) r.disabled = locked !== "open";
   };
+  const outside = (event) => {
+    if (!root2.contains(event.target)) close();
+  };
+  function open() {
+    if (isOpen || locked === "closed") return;
+    isOpen = true;
+    setAttr(toggle, "aria-expanded", "true");
+    root2.append(popover);
+    document.addEventListener("click", outside);
+    input2.focus();
+  }
+  function close(focusToggle = false) {
+    if (!isOpen) return;
+    isOpen = false;
+    setAttr(toggle, "aria-expanded", "false");
+    root2.replaceChildren(toggle);
+    document.removeEventListener("click", outside);
+    error.textContent = "";
+    if (focusToggle) toggle.focus();
+  }
+  toggle.addEventListener("click", () => isOpen ? close() : open());
+  for (const el of [toggle, input2, add]) {
+    el.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !isOpen) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    });
+  }
+  input2.addEventListener("input", () => {
+    error.textContent = "";
+  });
   return {
     root: root2,
+    toggle,
+    list,
     input: input2,
     draw(labels, focusAt) {
       removers = [];
@@ -2031,12 +2076,24 @@ function labelChips(onAdd, onRemove) {
           return h("li", { class: "chip compose-chip" }, h("span", { class: "chip-text" }, text), remove);
         })
       );
+      toggle.textContent = labels.length === 0 ? MESSAGES.labelsLabel : MESSAGES.labelsCount(labels.length);
       apply();
-      if (focusAt !== void 0) (removers[Math.min(focusAt, removers.length - 1)] ?? input2).focus();
+      if (focusAt !== void 0) (removers[Math.min(focusAt, removers.length - 1)] ?? toggle).focus();
     },
     lock(state) {
       locked = state;
+      if (state === "closed") close();
       apply();
+    },
+    open,
+    close,
+    get isOpen() {
+      return isOpen;
+    },
+    refuse(message) {
+      open();
+      error.textContent = message;
+      input2.focus();
     }
   };
 }
@@ -2052,7 +2109,6 @@ function composerView(state, deps, hooks) {
   let archived = state.snapshot.archived;
   const sending = /* @__PURE__ */ new Set();
   let level = "under";
-  let labelError = false;
   const text = h("textarea", { id: "compose-text", name: "compose-text", rows: "2", "aria-describedby": "compose-counter compose-send-hint" });
   const textLabel = h("label", { for: "compose-text" }, MESSAGES.replyLabel);
   const counter = h("p", { id: "compose-counter", class: "counter", "data-level": "under" });
@@ -2084,7 +2140,7 @@ function composerView(state, deps, hooks) {
   );
   const fields = h("div", { class: "composer-fields" });
   const foot = h("div", { class: "composer-foot" });
-  const sendRow = h("div", { class: "composer-send" }, send, counter);
+  const actions = h("div", { class: "composer-send" }, chips.root, chips.list, counter, send);
   const root2 = h("section", { class: "composer", "aria-label": MESSAGES.replyRegion, "aria-busy": "false" });
   const newThread = button(MESSAGES.newThread, () => enterNewThread(), "plain");
   const target = () => mode === "new" ? { kind: "new" } : threadId === null ? null : { kind: "reply", thread: threadId };
@@ -2122,7 +2178,7 @@ function composerView(state, deps, hooks) {
   };
   const layout = () => {
     const d = draft();
-    labelError = false;
+    chips.close();
     if (d === null) {
       foot.replaceChildren(alert);
       root2.replaceChildren(...archived ? [foot] : []);
@@ -2137,14 +2193,13 @@ function composerView(state, deps, hooks) {
     chips.draw(d.labels);
     alert.textContent = d.error ?? "";
     updateCounter(false);
-    fields.replaceChildren(...mode === "new" ? [head, channelField] : [], textLabel, text, chips.root);
-    foot.replaceChildren(alert, sendRow, hint);
+    fields.replaceChildren(...mode === "new" ? [head, channelField] : [], textLabel, text);
+    foot.replaceChildren(hint, alert, actions);
     root2.replaceChildren(fields, foot, said);
     applyLocks();
   };
   const showError = (message, focus) => {
     alert.textContent = message;
-    labelError = false;
     focus?.focus();
   };
   const addLabel = () => {
@@ -2154,14 +2209,12 @@ function composerView(state, deps, hooks) {
     if (raw.trim() === "") return true;
     const parsed = parseLabel(raw, d.labels);
     if ("error" in parsed) {
-      showError(parsed.error, chips.input);
-      labelError = true;
+      chips.refuse(parsed.error);
       return false;
     }
     if ("label" in parsed) d.labels = [...d.labels, parsed.label];
     d.labelInput = "";
     chips.input.value = "";
-    alert.textContent = d.error ?? "";
     chips.draw(d.labels);
     chips.input.focus();
     return true;
@@ -2265,10 +2318,6 @@ function composerView(state, deps, hooks) {
   chips.input.addEventListener("input", () => {
     const d = draft();
     if (d !== null) d.labelInput = chips.input.value;
-    if (labelError && !archived) {
-      labelError = false;
-      alert.textContent = d?.error ?? "";
-    }
   });
   chips.input.addEventListener("keydown", (event) => {
     const e = event;
@@ -2291,6 +2340,7 @@ function composerView(state, deps, hooks) {
     root: root2,
     newThread,
     dispose() {
+      chips.close();
       stop();
     }
   };
