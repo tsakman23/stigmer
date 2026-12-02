@@ -7,7 +7,11 @@
 // the popover follows it in the tab order), not a dialog or an ARIA menu. It is only on the page
 // while open, so a closed field is never reached by Tab. Opening focuses the field; Enter adds and
 // keeps it open, so several labels can be added in a row; Escape closes it and gives the focus back
-// to the button; a click outside closes it and leaves the focus where the click put it.
+// to the button (or to the text field while a send has the button disabled), from the field, Add
+// or a chip's Remove; a press outside closes it and leaves the focus where the press put it. A press
+// on the Labels button, the chips or Send is not outside: Send must see the popover as it was, so a
+// label it refuses stays on show. The press is watched at pointerdown, so the click that opens the
+// popover can never also close it.
 //
 // A label's key and value come from the person and are untrusted text like any message: shown
 // through displayText as text nodes, never put in an attribute (ADR 0020).
@@ -19,6 +23,22 @@ import { displayText } from "../text";
 import { button } from "./parts";
 
 export type LockState = "open" | "sending" | "closed";
+
+export type LabelChipsOptions = {
+  onAdd(): void;
+  onRemove(index: number): void;
+  /** Presses on these do not close the popover (Send). */
+  keepOpenOn: readonly HTMLElement[];
+  /** Takes the focus when the popover closes while the Labels button is disabled (the text field). */
+  fallbackFocus: HTMLElement;
+};
+
+/**
+ * Where the focus goes when the popover closes: "toggle" to the Labels button (or the fallback while
+ * the button is disabled), "none" nowhere, "auto" to the button only if the focus was inside, as
+ * when the composer is redrawn under a focused field.
+ */
+export type CloseFocus = "toggle" | "none" | "auto";
 
 export type LabelChips = {
   /** The Labels button and, while open, the popover after it. */
@@ -32,8 +52,8 @@ export type LabelChips = {
   /** Read-only while sending (the Labels button disabled), disabled when posting is closed. */
   lock(state: LockState): void;
   open(): void;
-  /** Closes the popover; `focusToggle` gives the focus back to the Labels button. */
-  close(focusToggle?: boolean): void;
+  /** Closes the popover; see CloseFocus (default "auto"). */
+  close(focus?: CloseFocus): void;
   readonly isOpen: boolean;
   /** Shows why a label was refused, inside the popover (opening it); editing the field clears it. */
   refuse(message: string): void;
@@ -41,7 +61,8 @@ export type LabelChips = {
 
 export const labelText = (l: Label): string => `${displayText(l.key)}=${displayText(l.value)}`;
 
-export function labelChips(onAdd: () => void, onRemove: (index: number) => void): LabelChips {
+export function labelChips(options: LabelChipsOptions): LabelChips {
+  const { onAdd, onRemove } = options;
   const input = h("input", {
     id: "compose-label",
     name: "compose-label",
@@ -81,9 +102,11 @@ export function labelChips(onAdd: () => void, onRemove: (index: number) => void)
     for (const r of removers) r.disabled = locked !== "open";
   };
 
-  /** A click anywhere outside the button and the popover closes it; the focus stays put. */
+  /** A press anywhere outside the button, the popover, the chips and Send closes it; the focus stays put. */
   const outside = (event: Event): void => {
-    if (!root.contains(event.target as Node | null)) close();
+    const target = event.target as Node | null;
+    if ([root, list, ...options.keepOpenOn].some((el) => el.contains(target))) return;
+    close("none");
   };
 
   function open(): void {
@@ -91,28 +114,31 @@ export function labelChips(onAdd: () => void, onRemove: (index: number) => void)
     isOpen = true;
     setAttr(toggle, "aria-expanded", "true");
     root.append(popover);
-    document.addEventListener("click", outside);
+    document.addEventListener("pointerdown", outside);
     input.focus();
   }
 
-  function close(focusToggle = false): void {
+  function close(focus: CloseFocus = "auto"): void {
     if (!isOpen) return;
+    const hadFocus = popover.contains(document.activeElement);
     isOpen = false;
     setAttr(toggle, "aria-expanded", "false");
     root.replaceChildren(toggle);
-    document.removeEventListener("click", outside);
+    document.removeEventListener("pointerdown", outside);
     error.textContent = "";
-    if (focusToggle) toggle.focus();
+    if (focus === "toggle") (toggle.disabled ? options.fallbackFocus : toggle).focus();
+    else if (focus === "auto" && hadFocus) toggle.focus();
   }
 
   toggle.addEventListener("click", () => (isOpen ? close() : open()));
-  for (const el of [toggle, input, add]) {
+  // Escape bubbles here from the button, the field, Add and every chip's Remove.
+  for (const el of [root, list]) {
     el.addEventListener("keydown", (event) => {
       if ((event as KeyboardEvent).key !== "Escape" || !isOpen) return;
       // Escape closes the popover only, not the narrow layout's pane as well.
       event.preventDefault();
       event.stopPropagation();
-      close(true);
+      close("toggle");
     });
   }
   input.addEventListener("input", () => {
@@ -153,8 +179,8 @@ export function labelChips(onAdd: () => void, onRemove: (index: number) => void)
     },
     lock(state) {
       locked = state;
-      if (state === "closed") close();
       apply();
+      if (state === "closed") close();
     },
     open,
     close,

@@ -38,6 +38,11 @@ async function replying(posts = new FakePosts()) {
 
 const isOpen = (h: Harness): boolean => labelsButton(h).getAttribute("aria-expanded") === "true";
 const popover = (h: Harness) => h.root.byId("compose-labels");
+const popoverAlerts = (h: Harness): string[] =>
+  popover(h)
+    .descendants()
+    .filter((e) => e.getAttribute("role") === "alert")
+    .map((e) => e.textContent);
 const removers = (h: Harness) => composer(h).descendants().filter((e) => e.getAttribute("class") === "chip-remove");
 /** What Tab reaches in the composer, in document order. */
 const tabStops = (h: Harness): string[] =>
@@ -114,19 +119,29 @@ describe("the labels popover", () => {
     expect(labelsButton(h).dispatch("keydown", { key: "Escape" }).defaultPrevented).toBe(false);
   });
 
-  it("closes on a click outside without moving the focus, and stays open for a click inside", async () => {
+  it("closes on a press outside without moving the focus, and stays open for presses on itself, the chips and Send", async () => {
     const { h } = await replying();
-    openLabels(h);
-    h.doc.dispatch("click", h.root.byId("compose-label"));
-    h.doc.dispatch("click", labelsButton(h));
+    await addWithEnter(h, "a=1");
+    for (const el of [h.root.byId("compose-label"), labelsButton(h), popover(h), removers(h)[0]!]) {
+      el.dispatch("pointerdown");
+      expect(isOpen(h)).toBe(true);
+    }
+    sendButton(h).dispatch("pointerdown");
     expect(isOpen(h)).toBe(true);
     const text = h.root.byId("compose-text");
     text.focus();
-    h.doc.dispatch("click", text);
+    text.dispatch("pointerdown");
     expect(isOpen(h)).toBe(false);
     expect(h.doc.activeElement).toBe(text);
     // The page stops listening once it is closed.
-    expect(h.doc.listeners.get("click") ?? []).toEqual([]);
+    expect(h.doc.listeners.get("pointerdown") ?? []).toEqual([]);
+  });
+
+  it("is not closed by the click that opens it, even as that click bubbles to the page", async () => {
+    const { h } = await replying();
+    labelsButton(h).press();
+    expect(isOpen(h)).toBe(true);
+    expect(h.doc.activeElement).toBe(h.root.byId("compose-label"));
   });
 
   it("removes chips from the keyboard with the popover closed; the last one gives the focus to the button", async () => {
@@ -145,24 +160,127 @@ describe("the labels popover", () => {
     expect(isOpen(h)).toBe(false);
   });
 
-  it("shows a refusal inside the popover, keeping the field, and a send refused for a label opens it", async () => {
-    const posts = new FakePosts();
-    const { h } = await replying(posts);
+  it("shows a refusal inside the popover, keeping the field", async () => {
+    const { h } = await replying();
     await addWithEnter(h, "Bad=x");
-    const inside = popover(h).descendants().filter((e) => e.getAttribute("role") === "alert");
-    expect(inside.map((e) => e.textContent)).toEqual([MESSAGES.labelKey]);
+    expect(popoverAlerts(h)).toEqual([MESSAGES.labelKey]);
     expect(composerAlert(h)).toBe(MESSAGES.labelKey);
     expect(h.root.byId("compose-label").value).toBe("Bad=x");
     expect(h.doc.activeElement).toBe(h.root.byId("compose-label"));
     // Closing drops the refusal; the typed text stays in the draft.
     h.root.byId("compose-label").dispatch("keydown", { key: "Escape" });
     expect(composerAlert(h)).toBe("");
+    openLabels(h);
+    expect(h.root.byId("compose-label").value).toBe("Bad=x");
+  });
+
+  it("keeps a refusal on show when Send, pressed with the popover open, refuses the label it holds", async () => {
+    const posts = new FakePosts();
+    const { h } = await replying(posts);
     fill(h, "compose-text", "x");
-    await h.click(MESSAGES.send);
+    openLabels(h);
+    fill(h, "compose-label", "Bad=x");
+    sendButton(h).press();
+    await h.settle();
     expect(posts.requests).toHaveLength(0);
     expect(isOpen(h)).toBe(true);
-    expect(popover(h).descendants().find((e) => e.getAttribute("role") === "alert")?.textContent).toBe(MESSAGES.labelKey);
+    expect(popoverAlerts(h)).toEqual([MESSAGES.labelKey]);
     expect(h.doc.activeElement).toBe(h.root.byId("compose-label"));
+  });
+
+  it("adds what the open popover holds when Send is pressed, and posts it as a chip", async () => {
+    const posts = new FakePosts();
+    const { h } = await replying(posts);
+    fill(h, "compose-text", "x");
+    openLabels(h);
+    fill(h, "compose-label", "k=v");
+    sendButton(h).press();
+    await h.settle();
+    expect(posts.bodies[0]?.labels).toEqual([{ key: "k", value: "v" }]);
+  });
+
+  it("never posts a label typed but not added: with the popover closed Send stops, opens it and says so", async () => {
+    const posts = new FakePosts();
+    const { h } = await replying(posts);
+    fill(h, "compose-text", "x");
+    for (const [typed, shown] of [["Bad=x", "Bad=x"], [" k=v ", "k=v"], ["a=\u{202e}b", "a=\\u{202e}b"]]) {
+      openLabels(h);
+      fill(h, "compose-label", typed!);
+      h.root.byId("compose-label").dispatch("keydown", { key: "Escape" });
+      sendButton(h).press();
+      await h.settle();
+      expect(posts.requests).toHaveLength(0);
+      expect(isOpen(h)).toBe(true);
+      expect(popoverAlerts(h)).toEqual([MESSAGES.pendingLabel(shown!)]);
+      expect(h.root.byId("compose-label").value).toBe(typed);
+      expect(h.doc.activeElement).toBe(h.root.byId("compose-label"));
+      expect(chipTexts(h)).toEqual([]);
+      // The same happens after a press outside closed it.
+      h.root.byId("compose-text").dispatch("pointerdown");
+      expect(isOpen(h)).toBe(false);
+      await press(h, "compose-text", { ctrlKey: true });
+      expect(posts.requests).toHaveLength(0);
+      expect(popoverAlerts(h)).toEqual([MESSAGES.pendingLabel(shown!)]);
+    }
+    // The text shows as text: no markup is made from it.
+    expect(popover(h).descendants().filter((e) => e.getAttribute("role") === "alert")[0]!.childNodes.every((n) => !("tagName" in n))).toBe(true);
+  });
+
+  it("never blocks a send for an empty or blank field", async () => {
+    const posts = new FakePosts();
+    const { h } = await replying(posts);
+    fill(h, "compose-text", "x");
+    openLabels(h);
+    fill(h, "compose-label", "   ");
+    h.root.byId("compose-label").dispatch("keydown", { key: "Escape" });
+    sendButton(h).press();
+    await h.settle();
+    expect(posts.bodies).toEqual([{ thread: mid(1), text: "x", labels: [] }]);
+  });
+
+  it("closes on Escape from a chip's Remove too, and a narrow window stays on the conversation", async () => {
+    const h = await openFirstThread(composeRoutes(new FakePosts()), {}, { narrow: true });
+    const panes = h.root.descendants().find((e) => e.getAttribute("class") === "panes")!;
+    expect(panes.getAttribute("data-view")).toBe("conversation");
+    await addWithEnter(h, "a=1");
+    removers(h)[0]!.focus();
+    const e = removers(h)[0]!.dispatch("keydown", { key: "Escape" });
+    expect(e.propagationStopped).toBe(true);
+    expect(isOpen(h)).toBe(false);
+    expect(h.doc.activeElement).toBe(labelsButton(h));
+    expect(panes.getAttribute("data-view")).toBe("conversation");
+    expect(chipTexts(h)).toEqual(["a=1"]);
+    // From the field as well; and with the popover closed, Escape is the page's Back again.
+    openLabels(h);
+    h.root.byId("compose-label").dispatch("keydown", { key: "Escape" });
+    expect(panes.getAttribute("data-view")).toBe("conversation");
+    labelsButton(h).dispatch("keydown", { key: "Escape" });
+    expect(panes.getAttribute("data-view")).toBe("threads");
+  });
+
+  it("gives the focus to the text when Escape closes it during a send (the Labels button is disabled then)", async () => {
+    const { h } = await replying();
+    h.routes[POST_URL] = held();
+    fill(h, "compose-text", "slow");
+    await addWithEnter(h, "k=v");
+    await press(h, "compose-label", { ctrlKey: true });
+    expect(labelsButton(h).disabled).toBe(true);
+    h.root.byId("compose-label").dispatch("keydown", { key: "Escape" });
+    expect(isOpen(h)).toBe(false);
+    expect(h.doc.activeElement).toBe(h.root.byId("compose-text"));
+  });
+
+  it("gives the focus to the Labels button when the board turns archived under a focused field", async () => {
+    const posts = new FakePosts();
+    posts.next.push({ status: 409, body: { error: { code: "board_archived", message: "conflict: board is archived" } } });
+    const { h } = await replying(posts);
+    fill(h, "compose-text", "too late");
+    await addWithEnter(h, "k=v");
+    await press(h, "compose-label", { ctrlKey: true });
+    expect(composerAlert(h)).toBe(MESSAGES.archived);
+    expect(isOpen(h)).toBe(false);
+    expect(h.doc.activeElement).toBe(labelsButton(h));
+    expect(chipTexts(h)).toEqual(["k=v"]);
   });
 
   it("is read-only while sending, with the Labels button and Add disabled", async () => {

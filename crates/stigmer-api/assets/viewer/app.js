@@ -509,6 +509,7 @@ var MESSAGES = {
   labelsLabel: "Labels",
   labelsCount: (n2) => `Labels (${n2})`,
   addLabelLabel: "Add a label",
+  pendingLabel: (label) => `Add or clear "${label}" before sending.`,
   labelsHint: "Press Enter to add. Labels are fixed once posted.",
   sendHint: "Ctrl+Enter or Cmd+Enter sends; Enter starts a new line.",
   replyRegion: "Reply",
@@ -1978,7 +1979,8 @@ function channelList(channels, selected, unread, onSelect) {
 
 // src/ui/label-chips.ts
 var labelText = (l) => `${displayText(l.key)}=${displayText(l.value)}`;
-function labelChips(onAdd, onRemove) {
+function labelChips(options) {
+  const { onAdd, onRemove } = options;
   const input2 = h("input", {
     id: "compose-label",
     name: "compose-label",
@@ -2017,32 +2019,36 @@ function labelChips(onAdd, onRemove) {
     for (const r of removers) r.disabled = locked !== "open";
   };
   const outside = (event) => {
-    if (!root2.contains(event.target)) close();
+    const target = event.target;
+    if ([root2, list, ...options.keepOpenOn].some((el) => el.contains(target))) return;
+    close("none");
   };
   function open() {
     if (isOpen || locked === "closed") return;
     isOpen = true;
     setAttr(toggle, "aria-expanded", "true");
     root2.append(popover);
-    document.addEventListener("click", outside);
+    document.addEventListener("pointerdown", outside);
     input2.focus();
   }
-  function close(focusToggle = false) {
+  function close(focus = "auto") {
     if (!isOpen) return;
+    const hadFocus = popover.contains(document.activeElement);
     isOpen = false;
     setAttr(toggle, "aria-expanded", "false");
     root2.replaceChildren(toggle);
-    document.removeEventListener("click", outside);
+    document.removeEventListener("pointerdown", outside);
     error.textContent = "";
-    if (focusToggle) toggle.focus();
+    if (focus === "toggle") (toggle.disabled ? options.fallbackFocus : toggle).focus();
+    else if (focus === "auto" && hadFocus) toggle.focus();
   }
   toggle.addEventListener("click", () => isOpen ? close() : open());
-  for (const el of [toggle, input2, add]) {
+  for (const el of [root2, list]) {
     el.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" || !isOpen) return;
       event.preventDefault();
       event.stopPropagation();
-      close(true);
+      close("toggle");
     });
   }
   input2.addEventListener("input", () => {
@@ -2082,8 +2088,8 @@ function labelChips(onAdd, onRemove) {
     },
     lock(state) {
       locked = state;
-      if (state === "closed") close();
       apply();
+      if (state === "closed") close();
     },
     open,
     close,
@@ -2134,10 +2140,7 @@ function composerView(state, deps, hooks) {
   const said = h("p", { class: "visually-hidden", role: "status" });
   const send = button(MESSAGES.send, () => void submit());
   const hint = h("p", { id: "compose-send-hint", class: "hint send-hint" }, MESSAGES.sendHint);
-  const chips = labelChips(
-    () => addLabel(),
-    (i) => removeLabel(i)
-  );
+  const chips = labelChips({ onAdd: () => addLabel(), onRemove: (i) => removeLabel(i), keepOpenOn: [send], fallbackFocus: text });
   const fields = h("div", { class: "composer-fields" });
   const foot = h("div", { class: "composer-foot" });
   const actions = h("div", { class: "composer-send" }, chips.root, chips.list, counter, send);
@@ -2243,7 +2246,11 @@ function composerView(state, deps, hooks) {
     const t = target();
     const d = draft();
     if (t === null || d === null || archived || sending.has(targetKey(t))) return;
-    if (chips.input.value.trim() !== "" && !addLabel()) return;
+    const pending = chips.input.value.trim();
+    if (pending !== "") {
+      if (!chips.isOpen) return chips.refuse(MESSAGES.pendingLabel(displayText(pending)));
+      if (!addLabel()) return;
+    }
     const problem = t.kind === "new" ? channelProblem(d.channel) : null;
     if (problem !== null) return showError(problem, channel);
     const textIssue = textProblem(d.text);

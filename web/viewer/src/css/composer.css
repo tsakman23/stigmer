@@ -251,10 +251,6 @@ textarea:focus-visible {
   padding: 0.125rem;
 }
 
-.chips {
-  grid-column: 2;
-}
-
 .label-entry {
   display: flex;
   gap: 0.5rem;

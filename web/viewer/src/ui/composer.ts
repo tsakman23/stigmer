@@ -44,6 +44,7 @@ import { h, setAttr } from "../dom";
 import { realTimers, type Timers } from "../env";
 import { COUNTER_FROM, LIMITS, charCount } from "../limits";
 import { MESSAGES } from "../messages";
+import { displayText } from "../text";
 import { labelChips } from "./label-chips";
 import { button } from "./parts";
 
@@ -112,10 +113,7 @@ export function composerView(state: BoardState, deps: ComposeDeps, hooks: Compos
   const said = h("p", { class: "visually-hidden", role: "status" });
   const send = button(MESSAGES.send, () => void submit());
   const hint = h("p", { id: "compose-send-hint", class: "hint send-hint" }, MESSAGES.sendHint);
-  const chips = labelChips(
-    () => addLabel(),
-    (i) => removeLabel(i),
-  );
+  const chips = labelChips({ onAdd: () => addLabel(), onRemove: (i) => removeLabel(i), keepOpenOn: [send], fallbackFocus: text });
   const fields = h("div", { class: "composer-fields" });
   const foot = h("div", { class: "composer-foot" });
   const actions = h("div", { class: "composer-send" }, chips.root, chips.list, counter, send);
@@ -238,7 +236,13 @@ export function composerView(state: BoardState, deps: ComposeDeps, hooks: Compos
     const t = target();
     const d = draft();
     if (t === null || d === null || archived || sending.has(targetKey(t))) return;
-    if (chips.input.value.trim() !== "" && !addLabel()) return;
+    // A label typed but not added is never posted unseen: with the popover open Send adds it as a
+    // chip; with the popover closed Send stops and shows it.
+    const pending = chips.input.value.trim();
+    if (pending !== "") {
+      if (!chips.isOpen) return chips.refuse(MESSAGES.pendingLabel(displayText(pending)));
+      if (!addLabel()) return;
+    }
     const problem = t.kind === "new" ? channelProblem(d.channel) : null;
     if (problem !== null) return showError(problem, channel);
     const textIssue = textProblem(d.text);

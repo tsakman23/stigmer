@@ -118,6 +118,7 @@ export const MESSAGES = {
   labelsLabel: "Labels",
   labelsCount: (n: number): string => `Labels (${n})`,
   addLabelLabel: "Add a label",
+  pendingLabel: (label: string): string => `Add or clear "${label}" before sending.`,
   labelsHint: "Press Enter to add. Labels are fixed once posted.",
   sendHint: "Ctrl+Enter or Cmd+Enter sends; Enter starts a new line.",
   replyRegion: "Reply",
