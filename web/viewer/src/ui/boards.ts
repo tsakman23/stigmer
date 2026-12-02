@@ -84,7 +84,7 @@ export function boardsScreen(api: Api, status: HTMLElement): BoardsScreen {
     if (list.state === "failed") {
       const { text, retry } = readError(list.error, MESSAGES.boardsFailed);
       const parts: Node[] = [h("p", { class: "error", role: "alert" }, text)];
-      if (retry) parts.push(button("Retry", () => void load(), "plain"));
+      if (retry) parts.push(button(MESSAGES.retry, () => void load(), "plain"));
       area.replaceChildren(...parts);
       return;
     }

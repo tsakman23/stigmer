@@ -1,7 +1,7 @@
 // Boards: the server's rules for a board's name (BoardId in crates/stigmer-core/src/ids.rs), checked
 // before sending so the person learns at once, which boards may be archived, and the plain words
-// for a refused create or archive. The
-// server checks again; a name it refuses all the same shows its own explanation.
+// for a refused create or archive. The server checks again; a name it refuses all the same shows
+// its own explanation.
 
 import { BoardExists, BoardProtected, Forbidden, InvalidInput, Network, NotFound, RateLimited } from "./api";
 import { MESSAGES } from "./messages";

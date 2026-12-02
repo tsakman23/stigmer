@@ -5,23 +5,31 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LOCAL_NAME_KEY } from "../src/local-name";
 import { MESSAGES } from "../src/messages";
 import { ok } from "./board-fixtures";
-import { archiveButtons, archiveUrl, board, boardTokenRoutes, confirmPanel, instanceRoutes, localBoardsRoutes, requests, rowOf, statuses } from "./boards-helpers";
+import {
+  archiveButtons,
+  archiveUrl,
+  board,
+  boardTokenRoutes,
+  chooseBoard,
+  confirmPanel,
+  instanceRoutes,
+  localBoardsRoutes,
+  openSwitcher,
+  page,
+  refusal,
+  requests,
+  rowOf,
+  statuses,
+  switcherToggle,
+} from "./boards-helpers";
 import { composerAlert, fill } from "./compose-helpers";
 import { CSRF, isSecret } from "./fixtures";
-import { harness, held, type Harness, type Reply, type Routes } from "./harness";
+import { held, type Harness, type Reply } from "./harness";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-
-const refusal = (status: number, code: string, message = "x"): Reply => ({ status, body: { error: { code, message } } });
-
-async function page(routes: Routes, saved: Record<string, string> = {}): Promise<Harness> {
-  const h = harness(routes, saved);
-  await h.load();
-  return h;
-}
 
 /** Opens the confirmation from the page's first Archive button. */
 async function ask(h: Harness): Promise<void> {
@@ -139,13 +147,9 @@ describe("after an archive", () => {
 
   it("local mode keeps the board open, read-only, its switcher marked archived", async () => {
     const h = await page(localBoardsRoutes(undefined, { [archiveUrl("team")]: ok(board("team", true)) }), { [LOCAL_NAME_KEY]: "bob" });
-    const toggle = () => h.root.descendants().find((e) => (e.getAttribute("class") ?? "").includes("switcher-toggle"))!;
-    toggle().click();
-    await h.settle();
-    h.root.descendants().find((e) => e.getAttribute("class") === "switcher-item" && e.textContent.startsWith("team"))!.click();
-    await h.settle();
-    toggle().click();
-    await h.settle();
+    await openSwitcher(h);
+    await chooseBoard(h, "team");
+    await openSwitcher(h);
     await ask(h);
     expect(h.root.byId("archive-desc").textContent).toBe(MESSAGES.archiveEffectLocal);
     fill(h, "archive-confirm-name", "team");
@@ -153,7 +157,7 @@ describe("after an archive", () => {
     await h.enter("archive-confirm-name");
     expect(requests(h, before)).toEqual([archiveUrl("team")]);
     expect(h.calls.at(-1)?.headers["x-stigmer-as"]).toBeUndefined();
-    expect(toggle().textContent).toBe("Board: team archived");
+    expect(switcherToggle(h).textContent).toBe("Board: team archived");
     expect(statuses(h)).toEqual(["Board team archived."]);
     h.root.button(MESSAGES.newThread).click();
     await h.settle();
@@ -216,6 +220,18 @@ describe("a board admin's refused archive", () => {
     await h.enter("archive-confirm-name");
     expect(confirmPanel(h)!.descendants().filter((e) => e.getAttribute("role") === "alert").map((e) => e.textContent)).toEqual([MESSAGES.archiveForbidden]);
     expect(h.text()).toContain("board team");
+    expect(h.feed.open.length).toBe(1);
+  });
+});
+
+describe("a board admin's archive of a board gone missing", () => {
+  it("shows the 404 in the panel and stays signed in", async () => {
+    const h = await page(boardTokenRoutes("team", "admin", { [archiveUrl("team")]: refusal(404, "not_found") }));
+    await ask(h);
+    fill(h, "archive-confirm-name", "team");
+    await h.enter("archive-confirm-name");
+    expect(confirmPanel(h)!.descendants().filter((e) => e.getAttribute("role") === "alert").map((e) => e.textContent)).toEqual([MESSAGES.boardNotFound]);
+    expect(h.root.byId("archive-confirm-name").value).toBe("team");
     expect(h.feed.open.length).toBe(1);
   });
 });

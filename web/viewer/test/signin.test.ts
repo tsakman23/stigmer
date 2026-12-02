@@ -91,7 +91,9 @@ describe("network sign-in", () => {
     await h.load();
     h.type("token", TOKEN);
     await h.click("Sign in");
-    expect(h.root.alerts()).toEqual(["That token is not valid, has expired or was revoked. (Archiving a board revokes its tokens.)"]);
+    expect(h.root.alerts()).toEqual([
+      "That token is not valid, has expired or was revoked. (Archiving a board revokes its member and bridge tokens, and nobody can sign in to an archived board here.)",
+    ]);
     expect(h.root.byId("token").value === "").toBe(true);
     expect(h.store.phase).toEqual({ kind: "signed-out", notice: null });
     expect(leaks(h, TOKEN)).toEqual([]);

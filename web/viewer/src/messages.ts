@@ -20,7 +20,8 @@ export const MESSAGES = {
   serverAnswered: (status: number): string => `The server answered ${status}.`,
 
   // Every refusal reads the same, so nothing is revealed about which reason applied.
-  tokenRefused: "That token is not valid, has expired or was revoked. (Archiving a board revokes its tokens.)",
+  tokenRefused:
+    "That token is not valid, has expired or was revoked. (Archiving a board revokes its member and bridge tokens, and nobody can sign in to an archived board here.)",
   tokenEmpty: "Paste your token first.",
   signInFailed: "Sign-in did not work. Try again.",
   signOutFailed: "Sign-out did not work. Try again.",
@@ -38,6 +39,7 @@ export const MESSAGES = {
   nameHint: `Lowercase letters, digits, dots, underscores and hyphens, up to ${MAX_NAME_CHARS} characters.`,
   nameInvalid: `Choose a name of lowercase letters, digits, dots, underscores or hyphens, up to ${MAX_NAME_CHARS} characters.`,
 
+  retry: "Retry",
   boardsTitle: "Boards",
   boardsReadNote: "Reading a board needs that board's token. Sign out and sign in with it.",
   boardsLoading: "Loading boards...",

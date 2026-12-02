@@ -5,19 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { LOCAL_NAME_KEY } from "../src/local-name";
 import { MESSAGES } from "../src/messages";
-import { archiveButtons, boardTokenRoutes, instanceRoutes, localBoardsRoutes, rowOf } from "./boards-helpers";
-import { harness, type Harness, type Routes } from "./harness";
+import { archiveButtons, boardTokenRoutes, chooseBoard, instanceRoutes, localBoardsRoutes, openSwitcher, page, rowOf } from "./boards-helpers";
+import type { Harness } from "./harness";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-
-async function page(routes: Routes, saved: Record<string, string> = {}): Promise<Harness> {
-  const h = harness(routes, saved);
-  await h.load();
-  return h;
-}
 
 const hasSwitcher = (h: Harness) => h.root.descendants().some((e) => (e.getAttribute("class") ?? "").includes("switcher"));
 const hasCreate = (h: Harness) => h.root.descendants().some((e) => e.id === "board-name");
@@ -60,24 +54,16 @@ describe("who sees which board controls", () => {
   it("local mode: the switcher, with New board, and Archive only for an active board other than main", async () => {
     const h = await page(localBoardsRoutes(), { [LOCAL_NAME_KEY]: "bob" });
     expect(hasSwitcher(h)).toBe(true);
-    const openPanel = async () => {
-      h.root.descendants().find((e) => (e.getAttribute("class") ?? "").includes("switcher-toggle"))!.click();
-      await h.settle();
-    };
-    const choose = async (name: string) => {
-      h.root.descendants().find((e) => e.getAttribute("class") === "switcher-item" && e.textContent.startsWith(name))!.click();
-      await h.settle();
-    };
-    await openPanel();
+    await openSwitcher(h);
     expect(h.root.button(MESSAGES.newBoard)).toBeDefined();
     expect(archiveButtons(h)).toEqual([]);
     expect(notes(h)).toEqual([MESSAGES.mainProtected]);
-    await choose("team");
-    await openPanel();
+    await chooseBoard(h, "team");
+    await openSwitcher(h);
     expect(archiveButtons(h).length).toBe(1);
     expect(notes(h)).toEqual([]);
-    await choose("old");
-    await openPanel();
+    await chooseBoard(h, "old");
+    await openSwitcher(h);
     expect(archiveButtons(h)).toEqual([]);
     expect(notes(h)).toEqual([]);
   });

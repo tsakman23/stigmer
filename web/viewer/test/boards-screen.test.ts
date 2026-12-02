@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MESSAGES } from "../src/messages";
 import { ok } from "./board-fixtures";
 import { BOARDS, BOARDS_URL, CREATE_URL, attributeValues, board, instanceRoutes, requests, rows, statuses } from "./boards-helpers";
-import { harness } from "./harness";
+import { harness, held } from "./harness";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -74,13 +74,48 @@ describe("the boards screen (instance credential)", () => {
   it("adds a created board to the list and says so, emptying the field", async () => {
     const h = await openScreen();
     h.routes[CREATE_URL] = { status: 201, body: board("ops") };
-    h.type("board-name", "  ops ");
+    h.type("board-name", "ops");
     await h.click(MESSAGES.createBoard);
     expect(h.calls.at(-1)?.body).toBe('{"name":"ops"}');
     expect(rows(h).map((r) => r.replace(/(active|archived)created .*$/, ""))).toEqual(["main", "team", "old", "ops"]);
     expect(statuses(h)).toEqual([MESSAGES.boardCreated("ops")]);
     expect(MESSAGES.boardCreated("ops")).toBe("Board ops created.");
     expect(h.root.byId("board-name").value).toBe("");
+  });
+
+  it("ignores the first list when a board is created while it is still loading", async () => {
+    const first = held();
+    const h = harness(instanceRoutes(BOARDS, { [BOARDS_URL]: first }));
+    await h.load();
+    h.routes[BOARDS_URL] = ok({ boards: [...BOARDS, board("ops")] });
+    h.routes[CREATE_URL] = { status: 201, body: board("ops") };
+    h.type("board-name", "ops");
+    await h.click(MESSAGES.createBoard);
+    expect(rows(h).length).toBe(4);
+    // The first list, read before the board existed, answers last: it must not hide the new board.
+    first.release(ok({ boards: BOARDS }));
+    await h.settle();
+    expect(rows(h).length).toBe(4);
+    expect(rows(h)[3]).toMatch(/^opsactive/);
+  });
+
+  it("ignores a failure of the first list when a board is created while it is still loading", async () => {
+    const first = held();
+    const h = harness(instanceRoutes(BOARDS, { [BOARDS_URL]: first }));
+    await h.load();
+    const second = held();
+    h.routes[BOARDS_URL] = second;
+    h.routes[CREATE_URL] = { status: 201, body: board("ops") };
+    h.type("board-name", "ops");
+    await h.click(MESSAGES.createBoard);
+    // The first list fails while the reload the create started is still out: nothing is said.
+    first.release("unreachable");
+    await h.settle();
+    expect(h.root.alerts().filter((a) => a !== "")).toEqual([]);
+    expect(h.text()).toContain(MESSAGES.boardsLoading);
+    second.release(ok({ boards: [...BOARDS, board("ops")] }));
+    await h.settle();
+    expect(rows(h).length).toBe(4);
   });
 
   it("never touches storage, the location or the history", async () => {

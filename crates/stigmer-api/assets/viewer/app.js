@@ -421,7 +421,7 @@ var MESSAGES = {
   notUnderstood: "The server's answer was not understood.",
   serverAnswered: (status) => `The server answered ${status}.`,
   // Every refusal reads the same, so nothing is revealed about which reason applied.
-  tokenRefused: "That token is not valid, has expired or was revoked. (Archiving a board revokes its tokens.)",
+  tokenRefused: "That token is not valid, has expired or was revoked. (Archiving a board revokes its member and bridge tokens, and nobody can sign in to an archived board here.)",
   tokenEmpty: "Paste your token first.",
   signInFailed: "Sign-in did not work. Try again.",
   signOutFailed: "Sign-out did not work. Try again.",
@@ -436,6 +436,7 @@ var MESSAGES = {
   namePrompt: "Choose the name your messages are posted under",
   nameHint: `Lowercase letters, digits, dots, underscores and hyphens, up to ${MAX_NAME_CHARS} characters.`,
   nameInvalid: `Choose a name of lowercase letters, digits, dots, underscores or hyphens, up to ${MAX_NAME_CHARS} characters.`,
+  retry: "Retry",
   boardsTitle: "Boards",
   boardsReadNote: "Reading a board needs that board's token. Sign out and sign in with it.",
   boardsLoading: "Loading boards...",
@@ -1718,7 +1719,7 @@ function createBoardForm(create, onCreated) {
     name.focus();
   };
   const submit = async () => {
-    const value = name.value.trim();
+    const value = name.value;
     const problem = boardNameProblem(value);
     if (problem !== null) {
       refuse(problem);
@@ -1823,7 +1824,7 @@ function boardsScreen(api, status) {
     if (list.state === "failed") {
       const { text, retry } = readError(list.error, MESSAGES.boardsFailed);
       const parts = [h("p", { class: "error", role: "alert" }, text)];
-      if (retry) parts.push(button("Retry", () => void load(), "plain"));
+      if (retry) parts.push(button(MESSAGES.retry, () => void load(), "plain"));
       area.replaceChildren(...parts);
       return;
     }
@@ -1890,7 +1891,7 @@ function liveIndicator(onRetry, fallback) {
   const pill = h("span", { class: "live-pill", "data-state": "none" }, h("span", { class: "live-dot", "aria-hidden": "true" }), text);
   const note2 = h("span", { class: "live-note" });
   const region = h("span", { class: "live-status", role: "status" }, pill, note2);
-  const retry = button("Retry", onRetry, "plain");
+  const retry = button(MESSAGES.retry, onRetry, "plain");
   setAttr(retry, "class", "button plain live-retry");
   setAttr(retry, "aria-describedby", "live-hint");
   const hint = h("span", { id: "live-hint", class: "visually-hidden" }, MESSAGES.limitedHint);
@@ -2683,7 +2684,7 @@ function boardSwitcher(api, options) {
   const item = (board) => {
     const here = board.id === current;
     const choose = h("button", { type: "button", class: "switcher-item" }, h("span", { class: "board-name" }, displayText(board.id)));
-    if (board.archived) choose.append(" ", h("span", { class: "tag board-state", "data-state": "archived" }, MESSAGES.boardArchived));
+    if (board.archived) choose.append(" ", stateTag(true));
     if (here) {
       setAttr(choose, "aria-current", "true");
       choose.append(" ", h("span", { class: "tag board-current" }, MESSAGES.boardCurrent));
@@ -2705,7 +2706,7 @@ function boardSwitcher(api, options) {
       if (mine !== gen) return;
       const { text, retry } = readError(error, MESSAGES.boardsFailed);
       list.replaceChildren(h("p", { class: "error", role: "alert" }, text));
-      if (retry) list.append(button("Retry", () => void load(), "plain"));
+      if (retry) list.append(button(MESSAGES.retry, () => void load(), "plain"));
     }
   };
   const showCreate = () => {
@@ -2755,7 +2756,7 @@ function boardSwitcher(api, options) {
     show(board, archived) {
       current = board;
       label.replaceChildren(h("span", { class: "board-name" }, displayText(board)));
-      if (archived) label.append(" ", h("span", { class: "tag board-state", "data-state": "archived" }, MESSAGES.boardArchived));
+      if (archived) label.append(" ", stateTag(true));
     },
     open: openPanel,
     close,

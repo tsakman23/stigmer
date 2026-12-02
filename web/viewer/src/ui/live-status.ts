@@ -27,7 +27,7 @@ export function liveIndicator(onRetry: () => void, fallback: HTMLElement): LiveI
   const pill = h("span", { class: "live-pill", "data-state": "none" }, h("span", { class: "live-dot", "aria-hidden": "true" }), text);
   const note = h("span", { class: "live-note" });
   const region = h("span", { class: "live-status", role: "status" }, pill, note);
-  const retry = button("Retry", onRetry, "plain");
+  const retry = button(MESSAGES.retry, onRetry, "plain");
   setAttr(retry, "class", "button plain live-retry");
   setAttr(retry, "aria-describedby", "live-hint");
   const hint = h("span", { id: "live-hint", class: "visually-hidden" }, MESSAGES.limitedHint);

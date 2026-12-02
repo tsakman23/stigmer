@@ -12,6 +12,7 @@ import type { Api, BoardInfo } from "../api";
 import { MESSAGES } from "../messages";
 import { displayText } from "../text";
 import { createBoardForm } from "./board-create";
+import { stateTag } from "./boards";
 import { button, readError } from "./parts";
 
 export type SwitcherOptions = {
@@ -58,7 +59,7 @@ export function boardSwitcher(api: Api, options: SwitcherOptions): Switcher {
   const item = (board: BoardInfo): HTMLElement => {
     const here = board.id === current;
     const choose = h("button", { type: "button", class: "switcher-item" }, h("span", { class: "board-name" }, displayText(board.id))) as HTMLButtonElement;
-    if (board.archived) choose.append(" ", h("span", { class: "tag board-state", "data-state": "archived" }, MESSAGES.boardArchived));
+    if (board.archived) choose.append(" ", stateTag(true));
     if (here) {
       setAttr(choose, "aria-current", "true");
       choose.append(" ", h("span", { class: "tag board-current" }, MESSAGES.boardCurrent));
@@ -81,7 +82,7 @@ export function boardSwitcher(api: Api, options: SwitcherOptions): Switcher {
       if (mine !== gen) return;
       const { text, retry } = readError(error, MESSAGES.boardsFailed);
       list.replaceChildren(h("p", { class: "error", role: "alert" }, text));
-      if (retry) list.append(button("Retry", () => void load(), "plain"));
+      if (retry) list.append(button(MESSAGES.retry, () => void load(), "plain"));
     }
   };
 
@@ -137,7 +138,7 @@ export function boardSwitcher(api: Api, options: SwitcherOptions): Switcher {
     show(board, archived) {
       current = board;
       label.replaceChildren(h("span", { class: "board-name" }, displayText(board)));
-      if (archived) label.append(" ", h("span", { class: "tag board-state", "data-state": "archived" }, MESSAGES.boardArchived));
+      if (archived) label.append(" ", stateTag(true));
     },
     open: openPanel,
     close,

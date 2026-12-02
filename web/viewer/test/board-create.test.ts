@@ -4,15 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BOARD_NAME_MAX, boardNameProblem } from "../src/boards";
 import { MESSAGES } from "../src/messages";
-import { BOARDS_URL, CREATE_URL, board, instanceRoutes, requests, rows } from "./boards-helpers";
-import { harness, type Reply } from "./harness";
+import { BOARDS_URL, CREATE_URL, board, instanceRoutes, refusal, requests, rows } from "./boards-helpers";
+import { harness } from "./harness";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-
-const refusal = (status: number, code: string, message = "x"): Reply => ({ status, body: { error: { code, message } } });
 
 describe("board name rules", () => {
   it.each([
@@ -60,6 +58,9 @@ describe("the create form", () => {
       ["Team", MESSAGES.boardNameChars],
       ["..", MESSAGES.boardNameDots],
       ["a/b", MESSAGES.boardNameChars],
+      // Exactly what was typed: spaces around a name are refused, not trimmed (the server does not trim).
+      ["  team", MESSAGES.boardNameChars],
+      ["team ", MESSAGES.boardNameChars],
     ] as const) {
       h.type("board-name", name);
       await h.click(MESSAGES.createBoard);

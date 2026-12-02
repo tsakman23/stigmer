@@ -29,7 +29,8 @@ export function createBoardForm(create: (name: string) => Promise<BoardInfo>, on
     name.focus();
   };
   const submit = async (): Promise<void> => {
-    const value = name.value.trim();
+    // Exactly what was typed: the server does not trim, so neither does the page.
+    const value = name.value;
     const problem = boardNameProblem(value);
     if (problem !== null) {
       refuse(problem);

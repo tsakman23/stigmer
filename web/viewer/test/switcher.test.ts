@@ -6,9 +6,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LOCAL_NAME_KEY } from "../src/local-name";
 import { MESSAGES } from "../src/messages";
 import { boardRoutes, ok } from "./board-fixtures";
-import { BOARDS, BOARDS_URL, CREATE_URL, board, localBoardsRoutes, requests, statuses } from "./boards-helpers";
+import {
+  BOARDS,
+  BOARDS_URL,
+  CREATE_URL,
+  board,
+  chooseBoard,
+  localBoardsRoutes,
+  openSwitcher,
+  requests,
+  statuses,
+  switcherChoices,
+  switcherToggle,
+} from "./boards-helpers";
 import { composerAlert, fill } from "./compose-helpers";
-import { harness } from "./harness";
+import { harness, held } from "./harness";
 import { badges, burstEnds, items, pane } from "./live-helpers";
 
 afterEach(() => {
@@ -25,23 +37,9 @@ async function local(routes = localBoardsRoutes()) {
   return h;
 }
 
-const toggle = (h: Awaited<ReturnType<typeof local>>) => {
-  const found = h.root.descendants().find((e) => (e.getAttribute("class") ?? "").includes("switcher-toggle"));
-  if (found === undefined) throw new Error("no switcher");
-  return found;
-};
-const choices = (h: Awaited<ReturnType<typeof local>>) =>
-  h.root.descendants().filter((e) => e.getAttribute("class") === "switcher-item");
-const choose = async (h: Awaited<ReturnType<typeof local>>, name: string) => {
-  const item = choices(h).find((e) => e.textContent.startsWith(name));
-  if (item === undefined) throw new Error("no board " + name + " in the switcher");
-  item.click();
-  await h.settle();
-};
-const openSwitcher = async (h: Awaited<ReturnType<typeof local>>) => {
-  toggle(h).click();
-  await h.settle();
-};
+const toggle = switcherToggle;
+const choices = switcherChoices;
+const choose = chooseBoard;
 
 /** Feed requests for `board`: their URLs. */
 const feedCalls = (h: Awaited<ReturnType<typeof local>>, name: string) => h.calls.filter((c) => c.url.startsWith(`/v1/boards/${name}/events`));
@@ -184,6 +182,33 @@ describe("the local board switcher", () => {
     h.routes[BOARDS_URL] = ok({ boards: BOARDS });
     await h.click("Retry");
     expect(choices(h).length).toBe(3);
+  });
+
+  it("ignores a list that answers after the panel was closed and opened again", async () => {
+    const first = held();
+    const h = await local(localBoardsRoutes(BOARDS, { [BOARDS_URL]: first }));
+    await openSwitcher(h);
+    h.routes[BOARDS_URL] = ok({ boards: BOARDS });
+    await openSwitcher(h);
+    await openSwitcher(h);
+    expect(choices(h).length).toBe(3);
+    // The first, stale answer: a list with only main. It must not replace the fresh one.
+    first.release(ok({ boards: [board("main")] }));
+    await h.settle();
+    expect(choices(h).map((c) => c.textContent)).toEqual(["main current", "team", "old archived"]);
+  });
+
+  it("ignores a failure that answers after the panel was closed and opened again", async () => {
+    const first = held();
+    const h = await local(localBoardsRoutes(BOARDS, { [BOARDS_URL]: first }));
+    await openSwitcher(h);
+    h.routes[BOARDS_URL] = ok({ boards: BOARDS });
+    await openSwitcher(h);
+    await openSwitcher(h);
+    first.release("unreachable");
+    await h.settle();
+    expect(choices(h).length).toBe(3);
+    expect(h.root.alerts().filter((a) => a !== "")).toEqual([]);
   });
 
   it("shows no switcher in network mode", async () => {

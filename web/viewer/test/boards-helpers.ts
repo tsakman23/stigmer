@@ -5,7 +5,7 @@ import type { BoardInfo } from "../src/api";
 import { AT, boardRoutes, ok } from "./board-fixtures";
 import { SESSION_ALICE, WHOAMI_LOCAL } from "./fixtures";
 import type { FakeElement } from "./fake-dom";
-import type { Harness, Routes } from "./harness";
+import { harness, type Harness, type Reply, type Routes } from "./harness";
 
 export const SESSION_ROOT = { ...SESSION_ALICE, principal: "instance-admin", role: null, scope: { instance: true } };
 export const WHOAMI_ROOT = { principal: "instance-admin", kind: "human", board: null, role: null, instance_admin: true, mode: "network" };
@@ -57,6 +57,40 @@ export const confirmPanel = (h: Harness): FakeElement | undefined => h.root.desc
 /** The Archive buttons on the page (the header's, a row's or the switcher's, and the panel's). */
 export const archiveButtons = (h: Harness): FakeElement[] =>
   h.root.descendants().filter((e) => e.tagName === "button" && e.textContent === "Archive board");
+
+/** A refusal as the server sends it. */
+export const refusal = (status: number, code: string, message = "x"): Reply => ({ status, body: { error: { code, message } } });
+
+/** A page loaded over `routes`, with `saved` in local storage. */
+export async function page(routes: Routes, saved: Record<string, string> = {}): Promise<Harness> {
+  const h = harness(routes, saved);
+  await h.load();
+  return h;
+}
+
+/** Local mode's switcher button. */
+export function switcherToggle(h: Harness): FakeElement {
+  const found = h.root.descendants().find((e) => (e.getAttribute("class") ?? "").includes("switcher-toggle"));
+  if (found === undefined) throw new Error("no switcher");
+  return found;
+}
+
+/** The boards listed in the open switcher. */
+export const switcherChoices = (h: Harness): FakeElement[] => h.root.descendants().filter((e) => e.getAttribute("class") === "switcher-item");
+
+/** Opens (or closes) the switcher and lets the page settle. */
+export async function openSwitcher(h: Harness): Promise<void> {
+  switcherToggle(h).click();
+  await h.settle();
+}
+
+/** Chooses board `name` in the open switcher. */
+export async function chooseBoard(h: Harness, name: string): Promise<void> {
+  const item = switcherChoices(h).find((e) => e.textContent.startsWith(name));
+  if (item === undefined) throw new Error("no board " + name + " in the switcher");
+  item.click();
+  await h.settle();
+}
 
 /** Every method and URL the page asked for, in order. */
 export const requests = (h: Harness, since = 0): string[] => h.calls.slice(since).map((c) => `${c.method} ${c.url}`);
