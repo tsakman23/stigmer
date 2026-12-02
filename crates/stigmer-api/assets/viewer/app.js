@@ -3673,18 +3673,14 @@ function shellScreen(store, state, env, copy) {
     viewBar.append(toggle.root);
   }
   const extra = [];
-  if (state.mode === "network" && state.me?.role === "admin") {
-    if (!archivable(board)) {
-      extra.push(h("span", { class: "hint protected" }, MESSAGES.mainProtected));
-    } else {
-      const archive = button(
-        MESSAGES.archiveBoard,
-        // The server ends this session once its board is archived: sign out, saying why.
-        () => confirmArchive("own", () => archive, (name) => store.boardArchived(name)),
-        "plain"
-      );
-      extra.push(archive);
-    }
+  if (state.mode === "network" && state.me?.role === "admin" && archivable(board)) {
+    const archive = button(
+      MESSAGES.archiveBoard,
+      // The server ends this session once its board is archived: sign out, saying why.
+      () => confirmArchive("own", () => archive, (name) => store.boardArchived(name)),
+      "plain"
+    );
+    extra.push(archive);
   }
   tail(...extra);
   open(board);

@@ -285,19 +285,16 @@ export function shellScreen(store: SessionStore, state: SignInState, env: Env, c
     viewBar.append(toggle.root);
   }
   const extra: Node[] = [];
-  if (state.mode === "network" && state.me?.role === "admin") {
-    // A board admin may archive their own board, never main; members and bridges see nothing.
-    if (!archivable(board)) {
-      extra.push(h("span", { class: "hint protected" }, MESSAGES.mainProtected));
-    } else {
-      const archive = button(
-        MESSAGES.archiveBoard,
-        // The server ends this session once its board is archived: sign out, saying why.
-        () => confirmArchive("own", () => archive, (name) => store.boardArchived(name)),
-        "plain",
-      );
-      extra.push(archive);
-    }
+  // A board admin may archive their own board, never main (the header says nothing about main:
+  // a standing note there would describe a button that is not there); members and bridges see nothing.
+  if (state.mode === "network" && state.me?.role === "admin" && archivable(board)) {
+    const archive = button(
+      MESSAGES.archiveBoard,
+      // The server ends this session once its board is archived: sign out, saying why.
+      () => confirmArchive("own", () => archive, (name) => store.boardArchived(name)),
+      "plain",
+    );
+    extra.push(archive);
   }
   tail(...extra);
   open(board);
