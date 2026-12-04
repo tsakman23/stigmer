@@ -64,6 +64,31 @@ process.on("exit", () => {
   for (const child of running) child.kill("SIGKILL");
 });
 
+/** Stops `child` (SIGTERM, then SIGKILL after 5 s) and waits until it has exited. */
+async function stopChild(child: ChildProcess, exited: Promise<void>): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.kill("SIGTERM");
+  const hard = setTimeout(() => child.kill("SIGKILL"), 5_000);
+  await exited;
+  clearTimeout(hard);
+}
+
+export interface StartOptions {
+  /** The server binary; stigmerdBin() when absent. */
+  bin?: string;
+  /** Upper bound for the listening line, in ms. */
+  startTimeoutMs?: number;
+}
+
+/** Whose credentials a CLI run uses, and on which board (main when absent). */
+export interface Who {
+  /** A token (network mode), passed as STIGMER_TOKEN. */
+  token?: string;
+  /** A name (local mode), passed as STIGMER_AS. */
+  as?: string;
+  board?: string;
+}
+
 /** A running stigmerd with its own data directory, and a CLI home of its own. */
 export class Server {
   readonly url: string;
@@ -82,18 +107,23 @@ export class Server {
     this.instanceToken = instanceToken;
   }
 
-  /** Starts a server on 127.0.0.1 with an ephemeral port (never 7878). */
-  static async start(mode: Mode, extraArgs: string[] = []): Promise<Server> {
+  /**
+   * Starts a server on 127.0.0.1 with an ephemeral port (never 7878). `options` exist for the
+   * harness's own test: another binary, and a shorter wait for the listening line.
+   */
+  static async start(mode: Mode, extraArgs: string[] = [], options: StartOptions = {}): Promise<Server> {
+    const bin = options.bin ?? stigmerdBin();
     const dir = await mkdtemp(join(tmpdir(), "stigmer-viewer-e2e-"));
     const data = join(dir, "data");
     let instanceToken: string | null = null;
+    let started: { child: ChildProcess; exited: Promise<void> } | null = null;
     try {
       if (mode === "network") {
-        const out = await run(stigmerdBin(), ["admin", "enable-auth", "--data-dir", data], {});
+        const out = await run(bin, ["admin", "enable-auth", "--data-dir", data], {});
         instanceToken = /^instance token: (\S+)$/m.exec(out.stdout)?.[1] ?? null;
         if (out.code !== 0 || instanceToken === null) throw new Error(`stigmerd admin enable-auth failed with exit ${out.code}`);
       }
-      const child = spawn(stigmerdBin(), ["serve", "--bind", "127.0.0.1:0", "--data-dir", data, ...extraArgs], {
+      const child = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--data-dir", data, ...extraArgs], {
         stdio: ["ignore", "pipe", "pipe"],
       });
       running.add(child);
@@ -103,13 +133,17 @@ export class Server {
           done();
         }),
       );
+      started = { child, exited };
       let err = "";
       child.stderr?.on("data", (chunk: Buffer) => {
         err += chunk.toString();
       });
       const url = await new Promise<string>((done, fail) => {
         let out = "";
-        const timer = setTimeout(() => fail(new Error("stigmerd printed no listening line in time")), START_TIMEOUT_MS);
+        const timer = setTimeout(
+          () => fail(new Error("stigmerd printed no listening line in time")),
+          options.startTimeoutMs ?? START_TIMEOUT_MS,
+        );
         child.stdout?.on("data", (chunk: Buffer) => {
           out += chunk.toString();
           const match = /^listening on (http:\/\/127\.0\.0\.1:\d+)/m.exec(out);
@@ -117,6 +151,10 @@ export class Server {
             clearTimeout(timer);
             done(match[1]);
           }
+        });
+        child.once("error", (error) => {
+          clearTimeout(timer);
+          fail(error);
         });
         child.once("exit", (code) => {
           clearTimeout(timer);
@@ -127,6 +165,8 @@ export class Server {
       child.stdout?.resume();
       return new Server(child, exited, dir, url, instanceToken, () => err);
     } catch (error) {
+      // A server that never said where it listens is stopped, and gone, before its data goes.
+      if (started !== null) await stopChild(started.child, started.exited);
       await rm(dir, { recursive: true, force: true });
       throw error;
     }
@@ -134,12 +174,7 @@ export class Server {
 
   /** Stops the server and removes its data directory and CLI home. */
   async stop(): Promise<void> {
-    if (this.child.exitCode === null && this.child.signalCode === null) {
-      this.child.kill("SIGTERM");
-      const hard = setTimeout(() => this.child.kill("SIGKILL"), 5_000);
-      await this.exited;
-      clearTimeout(hard);
-    }
+    await stopChild(this.child, this.exited);
     await rm(this.dir, { recursive: true, force: true });
   }
 
@@ -148,7 +183,7 @@ export class Server {
    * (local mode), on `board` (default main). The CLI's home is this server's, so nothing is read
    * from or written to the real one.
    */
-  cli(args: string[], who: { token?: string; as?: string; board?: string } = {}, input?: string): Promise<Run> {
+  cli(args: string[], who: Who = {}, input?: string): Promise<Run> {
     const env: Record<string, string> = {
       HOME: join(this.dir, "home"),
       XDG_CONFIG_HOME: join(this.dir, "home", ".config"),
@@ -161,7 +196,7 @@ export class Server {
   }
 
   /** Like cli(), but fails the test unless the command exits 0; returns its stdout. */
-  async ok(args: string[], who: { token?: string; as?: string; board?: string } = {}): Promise<string> {
+  async ok(args: string[], who: Who = {}): Promise<string> {
     const out = await this.cli(args, who);
     // Never print the output: some commands print a secret (invite create).
     expect(out.code, `stigmer ${args[0] ?? ""} ${args[1] ?? ""} exit code`).toBe(0);
@@ -169,7 +204,7 @@ export class Server {
   }
 
   /** Posts a new thread through the CLI and returns its id. */
-  async post(channel: string, text: string, who: { token?: string; as?: string; board?: string }, labels: string[] = []): Promise<string> {
+  async post(channel: string, text: string, who: Who, labels: string[] = []): Promise<string> {
     const out = JSON.parse(await this.ok(["--json", "post", channel, text, ...labels.flatMap((l) => ["--label", l])], who));
     return out.message.id as string;
   }
@@ -223,7 +258,7 @@ type Fixtures = {
    */
   expectConsole: (pattern: RegExp) => void;
   /** Servers started with startServer are stopped after the test, pass or fail. */
-  startServer: (mode: Mode, extraArgs?: string[]) => Promise<Server>;
+  startServer: (mode: Mode, extraArgs?: string[], options?: StartOptions) => Promise<Server>;
 };
 
 export const test = base.extend<Fixtures>({
@@ -248,8 +283,8 @@ export const test = base.extend<Fixtures>({
   ],
   startServer: async ({ context }, use, info) => {
     const started: Server[] = [];
-    await use(async (mode, extraArgs) => {
-      const server = await Server.start(mode, extraArgs);
+    await use(async (mode, extraArgs, options) => {
+      const server = await Server.start(mode, extraArgs, options);
       started.push(server);
       return server;
     });
@@ -263,6 +298,17 @@ export const test = base.extend<Fixtures>({
 });
 
 export { expect };
+
+/**
+ * Fails unless `secret` is absent from `text`. The failure names `what` only: an ordinary
+ * not.toContain would print the secret, and the text around it, in the failure message.
+ */
+export function expectAbsent(text: string, secret: string, what: string): void {
+  expect(text.includes(secret), `a secret was found in ${what}`).toBe(false);
+}
+
+/** The board researchBoard() creates. */
+export const BOARD = "research";
 
 /** The name of the session cookie the server sets (ADR 0018). */
 export const SESSION_COOKIE = "__Host-stigmer_session";
@@ -284,7 +330,6 @@ export async function researchBoard(startServer: Fixtures["startServer"]): Promi
   return { server, alice, bob };
 }
 
-export const BOARD = "research";
 
 /**
  * Presses Tab until `target` has the focus (at most `max` presses), so a test moves through the

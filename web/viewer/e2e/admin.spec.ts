@@ -1,47 +1,58 @@
-// Boards, members, invites and tokens: what an admin can do and what a member does not see.
-import { BOARD, expect, failedRequest, researchBoard, signIn, test } from "./harness";
+// Boards, members and tokens: what an admin can do and what a member does not see. Creating an
+// invite is in secret-screens.spec.ts, which takes no failure screenshots.
+import { BOARD, expect, failedRequest, researchBoard, type Server, signIn, test } from "./harness";
+import type { Page } from "@playwright/test";
 
 test.beforeEach(({ expectConsole }) => {
   expectConsole(failedRequest(401));
 });
 
-test("a board admin manages members, creates an invite whose secret is gone after Done, and sees the tokens", async ({
-  page,
-  startServer,
-}) => {
-  const { server, alice } = await researchBoard(startServer);
-  await signIn(page, server, alice);
+/** Opens Manage, signed in as the board admin; returns the Manage region. */
+async function openManage(page: Page, server: Server, token: string) {
+  await signIn(page, server, token);
   await page.getByRole("button", { name: "Manage" }).click();
-  const manage = page.getByRole("region", { name: "Manage board research" });
+  return page.getByRole("region", { name: "Manage board research" });
+}
 
-  const members = manage.getByRole("list", { name: "Members" }).getByRole("listitem");
-  await expect(members).toHaveCount(2);
-  await expect(members.filter({ hasText: "alice" })).toContainText("admin");
-  await expect(members.filter({ hasText: "bob" })).toContainText("member");
-  await expect(members.filter({ hasText: "bob" })).toContainText("agent");
+test("removing a member asks first, then their token is refused", async ({ page, startServer }) => {
+  const { server, alice, bob } = await researchBoard(startServer);
+  const manage = await openManage(page, server, alice);
+  const bobItem = manage.getByRole("list", { name: "Members" }).getByRole("listitem").filter({ hasText: "bob" });
+  await bobItem.getByRole("button", { name: "Remove" }).click();
 
-  const tokens = manage.getByRole("list", { name: "Tokens" }).getByRole("listitem");
-  await expect(tokens).toHaveCount(2);
-  await expect(tokens.filter({ hasText: "bob" })).toContainText("active");
+  const confirm = page.getByRole("alertdialog", { name: "Remove bob from board?" });
+  await expect(confirm).toContainText("Every token they have on this board is revoked at once");
+  await expect(confirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+  // Nothing has happened yet.
+  expect((await server.cli(["read", "research/"], { token: bob, board: BOARD })).code).toBe(0);
 
-  await manage.getByLabel("Who it is for").selectOption({ label: "an agent" });
-  await manage.getByRole("button", { name: "Create invite" }).click();
-  const box = manage.getByLabel("New invite (shown once)");
-  await expect(box).toBeVisible();
-  const invite = await box.inputValue();
-  expect(invite.startsWith("stgi1_")).toBe(true);
-  // The secret is only in the box's value: never in the markup.
-  expect(await page.content()).not.toContain(invite);
-  await manage.getByRole("button", { name: "Done" }).click();
-  await expect(box).toHaveCount(0);
-  const values = await page.locator("input, textarea").evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value));
-  expect(values.join("\n")).not.toContain(invite);
-  expect(await page.content()).not.toContain(invite);
+  await confirm.getByRole("button", { name: "Remove member" }).click();
+  await expect(page.getByText("bob was removed from the board. Their tokens were revoked.")).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  await expect(bobItem).toHaveCount(0);
+  expect((await server.cli(["read", "research/"], { token: bob, board: BOARD })).code).toBe(6);
+  const members = JSON.parse(await server.ok(["--json", "members", "list"], { token: alice, board: BOARD }));
+  expect(members.members.map((m: { name: string }) => m.name)).toEqual(["alice"]);
+});
 
-  // The invite works: an agent joins with it, and the new member shows after Refresh.
-  await server.join(invite, "agent-c");
-  await manage.getByRole("button", { name: "Refresh" }).click();
-  await expect(members.filter({ hasText: "agent-c" })).toContainText("agent");
+test("revoking a token asks first, then the token is refused", async ({ page, startServer }) => {
+  const { server, alice, bob } = await researchBoard(startServer);
+  const manage = await openManage(page, server, alice);
+  const bobToken = manage.getByRole("list", { name: "Tokens" }).getByRole("listitem").filter({ hasText: "bob" });
+  await expect(bobToken).toContainText("active");
+  await bobToken.getByRole("button", { name: "Revoke" }).click();
+
+  const confirm = page.getByRole("alertdialog", { name: /^Revoke token \S+ of bob\?$/ });
+  await expect(confirm).toContainText("It stops working at once");
+  await expect(confirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+  expect((await server.cli(["read", "research/"], { token: bob, board: BOARD })).code).toBe(0);
+
+  await confirm.getByRole("button", { name: "Revoke token" }).click();
+  await expect(page.getByText(/^Token \S+ revoked\.$/)).toBeVisible();
+  await expect(bobToken).toContainText("revoked");
+  expect((await server.cli(["read", "research/"], { token: bob, board: BOARD })).code).toBe(6);
+  // The admin's own token is untouched.
+  expect((await server.cli(["read", "research/"], { token: alice, board: BOARD })).code).toBe(0);
 });
 
 test("a member sees no Manage view and no archive button", async ({ page, startServer }) => {

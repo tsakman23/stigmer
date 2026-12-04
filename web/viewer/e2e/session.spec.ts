@@ -1,5 +1,5 @@
 // Signing in and out, joining with an invite, and the session ending from another client.
-import { BOARD, expect, failedRequest, hasSessionCookie, researchBoard, signIn, tabTo, test } from "./harness";
+import { BOARD, expect, expectAbsent, failedRequest, hasSessionCookie, researchBoard, signIn, tabTo, test } from "./harness";
 
 test.beforeEach(({ expectConsole }) => {
   // A page without a session asks GET /v1/session first; the browser logs its 401.
@@ -14,7 +14,7 @@ test("a token signs in, and the session survives a reload and reaches a second t
   expect(await hasSessionCookie(page)).toBe(true);
   // The page keeps nothing itself: no storage, and the token is in no URL.
   expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
-  expect(page.url()).not.toContain(alice);
+  expectAbsent(page.url(), alice, "the address");
 
   await page.reload();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
@@ -50,37 +50,6 @@ test("a wrong token is refused with the plain message", async ({ page, startServ
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("alert")).toContainText("That token is not valid, has expired or was revoked.");
   expect(await hasSessionCookie(page)).toBe(false);
-});
-
-test("an invite made with the CLI joins from the page, shows the token once and signs in", async ({ page, startServer }) => {
-  const { server } = await researchBoard(startServer);
-  const invite = await server.invite(BOARD, "human", "member");
-  await page.goto(server.url);
-  await page.getByRole("button", { name: "Join with an invite" }).click();
-  await page.getByLabel("Invite").fill(invite);
-  await page.getByLabel("Your name").fill("dana");
-  await page.getByRole("button", { name: "Join" }).click();
-
-  await expect(page.getByRole("heading", { name: "Welcome to research" })).toBeVisible();
-  await expect(page.getByText("You joined board research as dana (human, member).")).toBeVisible();
-  const token = await page.getByLabel("Your token").inputValue();
-  expect(token.startsWith("stg1_")).toBe(true);
-  await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-  await expect(page.locator(".you")).toContainText("dana");
-  // Once signed in, the token is gone from the page.
-  expect(await page.content()).not.toContain(token);
-
-  // The CLI sees the new member, and the token the page showed works there too.
-  const me = JSON.parse(await server.ok(["--json", "whoami"], { token, board: BOARD }));
-  expect(me).toEqual(expect.objectContaining({ principal: "dana", kind: "human", role: "member", board: BOARD }));
-  // The invite was single-use.
-  const again = await fetch(`${server.url}/v1/join`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ invite, name: "eve" }),
-  });
-  expect(again.status).toBe(401);
 });
 
 test("revoking the token from the CLI sends the page back to sign-in", async ({ page, startServer }) => {
