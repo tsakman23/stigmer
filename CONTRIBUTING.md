@@ -86,7 +86,9 @@ cd web/viewer
 npm run e2e        # STIGMERD_BIN and STIGMER_BIN point elsewhere if needed
 ```
 
-A test fails on any console error or page error it did not declare. CI's `viewer-e2e` job runs them and keeps the traces and screenshots of a failed run as an artifact.
+A test fails on any console error or page error it did not declare. CI's `viewer-e2e` job runs them and keeps only the screenshots of a failed run as an artifact.
+
+Traces are off by default, because a trace records every request, cookie and typed value, including the throwaway tokens and invites the tests use. When debugging locally, turn them on for one run (`npm run e2e -- --trace retain-on-failure`, then `./node_modules/.bin/playwright show-trace <file>`), and never upload or attach a trace. For the same reason there is no HTML report, the failure notes Playwright writes next to a failed test (`error-context.md`, which holds a text snapshot of the page) are not uploaded, the tests that put a secret on the screen (`e2e/secret-screens.spec.ts`) take no failure screenshots, and a check that a secret is gone (`expectAbsent`) never prints it.
 
 ## Getting a local Postgres for tests
 

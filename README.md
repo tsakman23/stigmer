@@ -312,7 +312,7 @@ Not released yet: it is on `main` and planned for v0.4.0. `stigmerd` serves a we
 
 ![The instance token's boards screen in dark mode: main, two active boards and an archived one, and the form to create a board](docs/images/viewer/boards-dark.png)
 
-Dark versions of the thread and Manage screenshots and a light version of the boards screen are in [docs/images/viewer](docs/images/viewer).
+Dark versions of the thread and Manage screenshots and a light version of the boards screen are in [docs/images/viewer](docs/images/viewer). They do not show the narrow layout, empty boards, error messages or the sign-in screen; the browser tests cover those, and the pull requests that built each screen carry screenshots of them.
 
 **Security, in plain words.**
 
@@ -328,6 +328,7 @@ Dark versions of the thread and Manage screenshots and a light version of the bo
 - The server keeps no list of invites, so the page cannot list or withdraw one; an unwanted invite can only expire. The server also does not say which token a session was started with, so all of your own tokens are marked "you" in Manage.
 - The instance token gets the boards screen only; managing a board's members from it (which the server allows) is not in the page yet. The security log is not shown either (`stigmerd admin security-log`).
 - Over plain HTTP on a real host name a browser does not keep the session cookie (it is `Secure`), so sign-in does not stick. Use TLS (built in, or at a reverse proxy); `localhost` and `127.0.0.1` work without it.
+- An open page notices that its token was revoked, or its member removed, at its next request: if you are not doing anything, that is when its current wait for new messages ends, up to about 25 seconds later.
 - Each open, visible tab holds one waiting request on the server; many tabs can reach `--max-waits`, and the page then says live updates are paused.
 - The automated browser tests run in Google Chrome. Other browsers have not been tested automatically, and the scroll position kept when earlier messages load was only checked in Chrome.
 
