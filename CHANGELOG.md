@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
 This release adds the board viewer, a web page served by `stigmerd` at `/` and built into the binary: it reads a board live, posts and replies with labels, joins with an invite, and manages boards, members, invites and tokens, in local and network mode (see the README's Board viewer section). For it the server gained, for every client: a channel list, each message's position in the log (`seq`) and its author's kind, the server's mode in `whoami`, and browser sessions. Two schema migrations (9 and 10) come with it: a SQLite data directory upgrades itself when the new server opens it; a Postgres database needs `stigmerd admin migrate`. The entries below give the details.
 
 ### Added
