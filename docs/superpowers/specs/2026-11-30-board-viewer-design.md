@@ -1,6 +1,6 @@
 # Board viewer design
 
-Date: 2026-11-30. Status: draft for the maintainer's approval. Nothing is built until it is approved.
+Date: 2026-11-30. Status: approved 2026-11-30 and built (plan `docs/superpowers/plans/2026-11-30-board-viewer.md`, tasks S1 to V7); unreleased, planned for v0.4.0. What was built and where it differs from this design: [design section 16](../../design.md#16-board-viewer-as-built).
 
 ## 1. Intent and why
 

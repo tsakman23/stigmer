@@ -141,3 +141,57 @@ jobs:
         working-directory: web/viewer
       - run: npm run check
         working-directory: web/viewer
+
+  # The viewer in a real browser (web/viewer/e2e): Playwright drives the runner's preinstalled
+  # Google Chrome (channel "chrome", so nothing is downloaded) against stigmerd processes built
+  # here, with the CLI as a second client. Not a required check yet: the maintainer decides once it
+  # has run green twice on main. A failed run keeps only its failure screenshots as an artifact:
+  # traces are off and no HTML report or error-context.md is uploaded, because they can hold the
+  # throwaway tokens and invites the tests type and read (CONTRIBUTING, "Changing the web viewer").
+  viewer-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Installs the exact toolchain and components pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p stigmerd -p stigmer-cli
+      - name: Google Chrome is on the runner
+        run: |
+          if ! command -v google-chrome >/dev/null 2>&1; then
+            echo "::error::Google Chrome is not installed on this runner. The browser tests use the runner's own Chrome (Playwright channel chrome) and never download one."
+            exit 1
+          fi
+          google-chrome --version
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 20
+      - run: npm ci
+        working-directory: web/viewer
+      - run: npm run e2e
+        working-directory: web/viewer
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: viewer-e2e-screenshots
+          path: web/viewer/test-results/**/*.png
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The committed viewer bundle as stigmer-viewer-<version>.zip and its SHA-256, for a release to
+  # attach later (a CI artifact only, not a release). The packaging test checks that two runs give
+  # identical bytes and that the archive holds exactly the committed files.
+  viewer-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Packages the files as committed; that they match web/viewer/src is the viewer job's check.
+      - run: scripts/ci/test-package-viewer.sh
+      - run: scripts/ci/package-viewer.sh dist/viewer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stigmer-viewer
+          path: dist/viewer/
+          if-no-files-found: error

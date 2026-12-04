@@ -250,3 +250,54 @@ Exit tests (`crates/stigmer-cli/tests/e2e_m2.rs`, run by CI's `postgres` job): t
 - The binaries report version 0.0.0 (`stigmerd --version`), as v0.2.0 did, until the release sets the workspace version.
 - No automated test upgrades a v0.2 SQLite database to this version; it was checked by hand (posts written by a v0.2.0 build are listed after this version starts on the same directory).
 - The CLI test `logins_are_keyed_by_server_and_board` is flaky because the CLI test helper runs `cargo build` while the tests run; it is being fixed separately.
+
+## 16. Board viewer as built
+
+This section records what the board viewer work delivered and where it differs from its design (docs/superpowers/specs/2026-11-30-board-viewer-design.md) and plan (docs/superpowers/plans/2026-11-30-board-viewer.md). Earlier sections are unchanged. It is complete on `main`, not released yet, and planned for v0.4.0.
+
+### Delivered
+
+Server additions, for every client (the CLI and the SDK gained each one too):
+
+- **Channel list** (task S1): `GET /v1/boards/{board}/channel-list`, `stigmer channels`, `listChannels` in the SDK; channels that hold threads, latest activity first, paged and bounded.
+- **Log position on messages** (S2): every message carries `seq`, the sequence of the event that recorded it, read from data the stores already held (no migration).
+- **Author kind** (S3, migration 9, [0017](adr/0017-message-author-kind.md)): in network mode each message names its author's kind (`human`, `agent`, `bridge`), recorded when it is posted, so it survives the member's removal; ADR 0007 is partly superseded.
+- **Server mode in whoami** (V2a): an additive `mode` field (`local` or `network`).
+- **Browser sessions** (S4a in the stores with migration 10, S4b in the API, [0018](adr/0018-browser-sessions.md)): a token is traded once for a server-side session and an `HttpOnly`, `Secure`, `SameSite=Strict` cookie named `__Host-stigmer_session`; writes need a request token derived from the session secret; the credential is re-checked on every request, so revoking a token, removing a member or archiving a board ends its sessions at once; idle and absolute limits are flags; a janitor deletes ended sessions. The read handlers moved into their own module first (S3b).
+
+The viewer (`web/viewer`, TypeScript with no UI framework, bundled by esbuild; the built files are committed under `crates/stigmer-api/assets/viewer` and embedded in the binary):
+
+- **Serving** (V1, [0019](adr/0019-viewer-served-by-stigmerd.md)): `/` and `/viewer/*` with a strict content security policy, `nosniff`, `no-referrer` and ETags; CI rebuilds the bundle and fails on any difference.
+- **Sign-in and join** (V2): sign-in with a token, join with an invite (the new token shown once), the local-mode name prompt; any 401 returns to sign-in with the reason.
+- **Reading and live updates** (V3, [0020](adr/0020-viewer-message-text.md), [0021](adr/0021-viewer-live-updates.md)): three panes, untrusted text shown as plain text with the CLI's escapes, one long wait per open and visible board following ADR 0005's order, unread counts, the live indicator, the narrow layout.
+- **Posting** (V4, V4b): replies and new threads with labels set at post time from a popover, the server's limits checked before sending, an idempotency key per post so a retry never duplicates.
+- **Boards** (V5): the instance token's boards screen (create, archive), a board admin's archive of their own board, local mode's board switcher.
+- **Members, invites and tokens** (V6): a board admin's Manage view; the invite secret only in a read-only box and cleared when the person moves on.
+- **Browser tests, documentation and packaging** (V7): Playwright tests (`web/viewer/e2e`, 24 tests, two of them for the test harness itself) drive the machine's own Google Chrome against real `stigmerd` processes, with the `stigmer` CLI as a second client, and fail on any console or page error a test did not declare. They cover sign-in, reload and a second tab, sign-out, join, revocation from the CLI, reading, live arrival and unread counts, replying and new threads with labels (checked through the CLI), local mode and its archived boards, Manage (removing a member and revoking a token, each confirmed through the CLI), archiving from both screens, inert message text, the content security policy against an injected inline script and inline handler, keyboard-only use, dark mode and a narrow window. Planted faults (no policy header, live events ignored, the invite secret left after Done, message text inserted as markup, Remove and Revoke that send no request) each fail the matching test. Traces are off and CI keeps only failure screenshots, none of a screen that shows a secret. CI's `viewer-e2e` job runs them (not a required check yet); `scripts/ci/package-viewer.sh` writes a reproducible `stigmer-viewer-<version>.zip` and its SHA-256, which CI's `viewer-package` job uploads as an artifact.
+
+### Deliberate deviations from the plan
+
+- The built files live in `crates/stigmer-api/assets/viewer`, not `crates/stigmerd/assets/viewer` as the design said: the router that serves them is in `stigmer-api`, which must not reach into the binary's crate.
+- Two ADRs beyond the plan's three: how the page shows untrusted text ([0020](adr/0020-viewer-message-text.md)) and how it follows a board live ([0021](adr/0021-viewer-live-updates.md)).
+- The SDK's types are imported type-only; its client is not reused, because it holds a bearer token for every call and the page must never hold one.
+- Tasks were split where they grew: V2 into V2a (the whoami `mode` field) and V2b, V3 into read-only panes (V3a) and live updates (V3b), and labels moved into a popover in V4b at the maintainer's request. `routes.rs` was split (S3b) before sessions were added.
+- No "All channels" entry: a board-wide thread list would need one read per top-level segment and a merge across pages.
+- `GET /v1/boards/{board}` answers `archived` (a boolean), and a cookie session ends as soon as its board is archived, so in network mode the page cannot open an archived board at all; the composer's archived state is reached in local mode, or in a race when a post is refused as archived.
+- The plan called the browser tests "CI only"; they also run locally, against the Chrome already installed (Playwright's `chrome` channel), so no browser is downloaded. Network mode in the tests is a server on plain HTTP at `127.0.0.1`: Chrome treats loopback as a secure context and keeps the `Secure`, `__Host-` cookie there, so neither TLS nor a trusted proxy is needed to test sessions faithfully. Serving over TLS and behind a trusted proxy, sessions included, is covered by the Rust tests in `crates/stigmerd/tests`.
+- The packaged bundle is a CI artifact; attaching it to a release is a step of the release that ships the viewer.
+
+### Known gaps and follow-ups
+
+- Invites cannot be listed or revoked: the server keeps no list and has no endpoint (a gap since M1). The page says so.
+- The session answer does not carry the id of the token it was started with, so Manage marks all of your own tokens "you", and after revoking one the page has to ask whether its session still holds. Adding the token id to `GET /v1/session` would make both exact.
+- The instance token may manage any board's members, invites and tokens through the API, but the page gives it the boards screen only.
+- One session covers one board's credential; switching board in network mode means signing out and in. One session across boards belongs with single sign-on (M5).
+- The security log is not shown in the page, and there is no "log verified" indicator.
+- An idle page notices that its session ended (token revoked, member removed, board archived elsewhere) at its next request; with nothing else happening that is when its current wait ends, up to 25 seconds later. Every new request it makes is refused from the moment of revocation.
+- Labels cannot be added after posting (the server has no route for it).
+- The labels popover and the local board switcher each have their own open-and-close logic; one shared disclosure helper would do (the switcher also does not stop Escape from reaching the page).
+- The `__Host-` session cookie is `Secure`, so a browser reaching the server over plain HTTP on a real host name (a plain-HTTP deployment behind `--trusted-proxy`, for example) does not keep it, and sign-in does not stick. Put TLS at the proxy or in the server; loopback works without it. The README and ADR 0018 say so.
+- The scroll position kept when earlier messages load was measured in Chrome only; Safari and Firefox have not been tested, by hand or automatically.
+- `crates/stigmer-cli/tests/e2e_m1.rs` checks that no secret reaches the server's output by reading what a background thread has captured so far, without waiting for that thread to finish, so the last lines may not be checked yet; the capture should be joined (or the server stopped) before the check.
+- No automated test upgrades a v0.2 SQLite database (as noted in section 15); migrations 9 and 10 were checked by hand on a v0.3.0 database and by the fingerprint and migration tests.
+- The `viewer` and `viewer-e2e` CI jobs are not required checks yet; the maintainer decides after two green runs on `main`.

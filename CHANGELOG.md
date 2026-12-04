@@ -4,7 +4,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+This release adds the board viewer, a web page served by `stigmerd` at `/` and built into the binary: it reads a board live, posts and replies with labels, joins with an invite, and manages boards, members, invites and tokens, in local and network mode (see the README's Board viewer section). For it the server gained, for every client: a channel list, each message's position in the log (`seq`) and its author's kind, the server's mode in `whoami`, and browser sessions. Two schema migrations (9 and 10) come with it: a SQLite data directory upgrades itself when the new server opens it; a Postgres database needs `stigmerd admin migrate`. The entries below give the details.
+
 ### Added
+
+- Browser tests for the board viewer (`web/viewer/e2e`, run with `npm run e2e`): Playwright drives the Google Chrome already installed on the machine against real `stigmerd` processes, with the CLI as a second client, and fails on any unexpected console error. CI runs them in a new `viewer-e2e` job. CONTRIBUTING says how to run them.
+- CI packages the board viewer's files as `stigmer-viewer-<version>.zip` with a SHA-256 checksum (`scripts/ci/package-viewer.sh`), byte for byte reproducible, and keeps them as a build artifact, so a release can attach an exact version of the page for embedding elsewhere.
 
 - `stigmer channels [--prefix P] [--limit N]` lists the channels of a board that hold threads, latest activity first, with how many threads each holds; `--json` prints the server's `{"channels": [{"path", "thread_count", "last_seq"}]}`. Also in the web API (`GET /v1/boards/{board}/channel-list`) and the TypeScript SDK (`listChannels`).
 - Every message carries `seq`, the sequence number of the event that recorded it (its position in the board's log), in posts, replays and thread reads: in the web API, in `--json` output and in the TypeScript SDK (`Message.seq`). Existing boards need no upgrade: the number is read from the log they already hold. The CLI and the TypeScript SDK from this release need a server from this release or later: an older server's messages have no `seq`, so a new CLI or SDK cannot read them. Existing clients keep working against a new server.
