@@ -4,6 +4,17 @@
 # sorted order, each byte for byte; and the checksum file verifies.
 set -euo pipefail
 
+for tool in zip unzip cmp; do
+  command -v "$tool" >/dev/null 2>&1 || {
+    echo "test-package-viewer: $tool is not installed; it is needed to build and inspect the archive" >&2
+    exit 1
+  }
+done
+if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+  echo "test-package-viewer: neither sha256sum nor shasum is installed; one is needed to check the checksum" >&2
+  exit 1
+fi
+
 root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

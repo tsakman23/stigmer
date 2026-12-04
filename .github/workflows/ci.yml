@@ -145,7 +145,9 @@ jobs:
   # The viewer in a real browser (web/viewer/e2e): Playwright drives the runner's preinstalled
   # Google Chrome (channel "chrome", so nothing is downloaded) against stigmerd processes built
   # here, with the CLI as a second client. Not a required check yet: the maintainer decides once it
-  # has run green twice on main. A failed run keeps its traces and screenshots as an artifact.
+  # has run green twice on main. A failed run keeps only its failure screenshots as an artifact:
+  # traces are off and no HTML report or error-context.md is uploaded, because they can hold the
+  # throwaway tokens and invites the tests type and read (CONTRIBUTING, "Changing the web viewer").
   viewer-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -172,10 +174,9 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: viewer-e2e-results
-          path: |
-            web/viewer/test-results/
-            web/viewer/playwright-report/
+          name: viewer-e2e-screenshots
+          path: web/viewer/test-results/**/*.png
+          if-no-files-found: ignore
           retention-days: 14
 
   # The committed viewer bundle as stigmer-viewer-<version>.zip and its SHA-256, for a release to
@@ -186,6 +187,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Packages the files as committed; that they match web/viewer/src is the viewer job's check.
       - run: scripts/ci/test-package-viewer.sh
       - run: scripts/ci/package-viewer.sh dist/viewer
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
