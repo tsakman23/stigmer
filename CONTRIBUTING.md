@@ -78,6 +78,16 @@ npm run build      # regenerates crates/stigmer-api/assets/viewer
 
 Commit the source and the regenerated files together. CI's `viewer` job runs `npm run check`, which rebuilds and fails if the committed files differ from what the source builds.
 
+The browser tests in `web/viewer/e2e` drive the viewer in Google Chrome against real `stigmerd` processes (each test starts its own on a free loopback port with a throwaway data directory) and use the `stigmer` CLI as a second client. They use the Chrome already installed on the machine (Playwright's `chrome` channel), so `npm ci` downloads no browser. Build the binaries first; they embed the committed bundle, so run `npm run build` and rebuild them after changing the viewer:
+
+```sh
+cargo build -p stigmerd -p stigmer-cli    # from the repository root
+cd web/viewer
+npm run e2e        # STIGMERD_BIN and STIGMER_BIN point elsewhere if needed
+```
+
+A test fails on any console error or page error it did not declare. CI's `viewer-e2e` job runs them and keeps the traces and screenshots of a failed run as an artifact.
+
 ## Getting a local Postgres for tests
 
 The `stigmer-store-postgres` tests need a Postgres 17 database they may create schemas in. On macOS with Homebrew:

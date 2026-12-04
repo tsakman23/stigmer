@@ -3,3 +3,5 @@ target/
 .stigmer/
 .worktrees/
 web/viewer/node_modules/
+web/viewer/test-results/
+web/viewer/playwright-report/
