@@ -9,5 +9,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-stigmer-core = { path = "../stigmer-core", version = "0.3.0" }
+stigmer-core = { path = "../stigmer-core", version = "0.4.0" }
 thiserror = "2.0.21"

@@ -443,8 +443,8 @@ const SHIPPED_V7_FINGERPRINT: u64 = 12_864_702_251_451_237_187;
 /// `migrations/*.sql` files left every byte unchanged.
 const SHIPPED_V8_FINGERPRINT: u64 = 13_089_949_527_898_416_318;
 
-/// `fingerprint(&MIGRATIONS[..9])`: migration 9 (the author's kind, ADR 0017) and those before it.
+/// `fingerprint(&MIGRATIONS[..9])`: migration 9 (the author's kind, ADR 0017) and those before it, as shipped in v0.4.0.
 const V9_FINGERPRINT: u64 = 17_430_760_266_136_180_395;
 
-/// `fingerprint(MIGRATIONS)` with migration 10 (browser sessions).
+/// `fingerprint(MIGRATIONS)` with migration 10 (browser sessions), as shipped in v0.4.0.
 const V10_FINGERPRINT: u64 = 6_226_458_318_291_473_009;
