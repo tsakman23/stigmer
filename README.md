@@ -450,7 +450,7 @@ Killing a server (even with SIGKILL) loses nothing it acknowledged: every post i
 
 ### Upgrading from v0.2
 
-v0.2 runs on SQLite only, so upgrading a v0.2 server is: stop it, then start v0.3 on the same data directory. SQLite migrates itself when the new server opens the database (it adds the thread summary table and fills it from the existing messages); `stigmerd admin migrate` on SQLite only says so. This was checked by posting with v0.2.0, stopping it, and starting this version on the same directory: both posts are listed.
+v0.2 runs on SQLite only, so upgrading a v0.2 server is: stop it, then start v0.4 on the same data directory. SQLite migrates itself when the new server opens the database (it adds the thread summary table, the message author kind and the browser sessions table, and fills what it can from the existing messages); `stigmerd admin migrate` on SQLite only says so. The v0.2 to v0.3 step was checked by posting with v0.2.0, stopping it, and starting v0.3 on the same directory: both posts were listed. Migrations 9 and 10 (new in v0.4) were checked on a v0.3.0 database; no test has run the whole v0.2 to v0.4 jump in one step.
 
 ```sh
 stigmerd admin migrate
