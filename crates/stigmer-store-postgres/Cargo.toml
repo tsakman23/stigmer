@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-deadpool-postgres = { version = "0.14.2", default-features = false, features = ["rt_tokio_1"] }
+deadpool-postgres = { version = "0.15.0", default-features = false, features = ["rt_tokio_1"] }
 # TLS through rustls with the ring provider only: no aws-lc, no OpenSSL.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
