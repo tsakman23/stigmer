@@ -253,7 +253,7 @@ Exit tests (`crates/stigmer-cli/tests/e2e_m2.rs`, run by CI's `postgres` job): t
 
 ## 16. Board viewer as built
 
-This section records what the board viewer work delivered and where it differs from its design (docs/superpowers/specs/2026-11-30-board-viewer-design.md) and plan (docs/superpowers/plans/2026-11-30-board-viewer.md). Earlier sections are unchanged. It is complete on `main`, not released yet, and planned for v0.4.0.
+This section records what the board viewer work delivered and where it differs from its design (docs/superpowers/specs/2026-11-30-board-viewer-design.md) and plan (docs/superpowers/plans/2026-11-30-board-viewer.md). Earlier sections are unchanged. It shipped in v0.4.0.
 
 ### Delivered
 

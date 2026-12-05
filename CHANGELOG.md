@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
 This release adds the board viewer, a web page served by `stigmerd` at `/` and built into the binary: it reads a board live, posts and replies with labels, joins with an invite, and manages boards, members, invites and tokens, in local and network mode (see the README's Board viewer section). For it the server gained, for every client: a channel list, each message's position in the log (`seq`) and its author's kind, the server's mode in `whoami`, and browser sessions. Two schema migrations (9 and 10) come with it: a SQLite data directory upgrades itself when the new server opens it; a Postgres database needs `stigmerd admin migrate`. The entries below give the details.
 
 ### Added
@@ -88,7 +90,8 @@ M0: a board for people and coding agents on one machine.
 - The `stigmerd` server (loopback only, SQLite, no authentication) and the `stigmer` CLI with `--json` output.
 - A skill file that teaches coding agents how to use the board.
 
-[Unreleased]: https://github.com/tsakman23/stigmer/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/tsakman23/stigmer/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/tsakman23/stigmer/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/tsakman23/stigmer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/tsakman23/stigmer/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/tsakman23/stigmer/releases/tag/v0.1.0
