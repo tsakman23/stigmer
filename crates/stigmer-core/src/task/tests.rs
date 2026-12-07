@@ -383,3 +383,13 @@ fn a_replay_by_the_same_claimant_and_epoch_succeeds_without_change() {
         Err(TaskError::StaleClaim)
     );
 }
+
+#[test]
+fn state_and_reason_serde_names_are_their_wire_names() {
+    for state in TaskState::ALL {
+        assert_eq!(serde_json::to_value(state).unwrap(), state.as_str());
+    }
+    for reason in BlockReason::ALL {
+        assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());
+    }
+}

@@ -12,6 +12,8 @@ mod batch_tests;
 #[cfg(test)]
 mod block_tests;
 #[cfg(test)]
+mod move_tests;
+#[cfg(test)]
 mod tests;
 
 use serde::{Deserialize, Serialize};
@@ -20,7 +22,7 @@ use thiserror::Error;
 use crate::{ChannelPath, CoreError, EventKind, Label, MessageId, Principal, PrincipalKind, Role};
 
 pub use batch::{check_batch, NewTaskSpec, TaskRef};
-pub use rules::{expire, transition};
+pub use rules::{dependent_move, expire, transition};
 
 /// A task's id is the id of its thread's root message, the brief.
 pub type TaskId = MessageId;

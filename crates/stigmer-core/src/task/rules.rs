@@ -20,7 +20,7 @@ pub fn transition(
     let mut next = task.clone();
     let event = match action {
         TaskAction::Claim { lease_ms } => {
-            if actor.role == Role::Bridge || actor.kind == PrincipalKind::Bridge {
+            if is_bridge(actor) {
                 return Err(TaskError::BridgeCannotClaim);
             }
             if task
@@ -33,7 +33,11 @@ pub fn transition(
             match task.state {
                 TaskState::Ready => {}
                 TaskState::Claimed => return Err(TaskError::AlreadyClaimed),
-                state => return Err(TaskError::WrongState { state }),
+                state @ (TaskState::Waiting
+                | TaskState::Blocked
+                | TaskState::Done
+                | TaskState::Failed
+                | TaskState::Cancelled) => return Err(TaskError::WrongState { state }),
             }
             check_lease(lease_ms)?;
             next.state = TaskState::Claimed;
@@ -158,6 +162,38 @@ pub fn expire(task: &Task, now_ms: i64) -> Option<Transition> {
     Some(changed(next, Some(event), now_ms))
 }
 
+/// What a waiting task becomes once its dependencies move: blocked (`dependency_failed`) when
+/// any ended failed or cancelled, ready when all are done, else nothing. `dep_states` holds the
+/// current state of the dependencies; one missing from it counts as open. The store applies
+/// this to every dependent in the transaction that finishes a dependency.
+pub fn dependent_move(
+    dependent: &Task,
+    dep_states: &[(TaskId, TaskState)],
+    now_ms: i64,
+) -> Option<Transition> {
+    if dependent.state != TaskState::Waiting {
+        return None;
+    }
+    let state_of = |id: &TaskId| dep_states.iter().find(|(d, _)| d == id).map(|(_, s)| *s);
+    let mut next = dependent.clone();
+    let ended = |d: &TaskId| matches!(state_of(d), Some(TaskState::Failed | TaskState::Cancelled));
+    let event = if dependent.depends_on.iter().any(ended) {
+        next.state = TaskState::Blocked;
+        next.block_reason = Some(BlockReason::DependencyFailed);
+        EventKind::TaskBlocked
+    } else if dependent
+        .depends_on
+        .iter()
+        .all(|d| state_of(d) == Some(TaskState::Done))
+    {
+        next.state = TaskState::Ready;
+        EventKind::TaskReady
+    } else {
+        return None;
+    };
+    Some(changed(next, Some(event), now_ms))
+}
+
 /// Complete, fail or release. Repeating one that already took effect, by the same claimant
 /// with the same epoch, answers success and changes nothing (a retried request).
 fn end_claim(
@@ -197,7 +233,7 @@ fn check_holder(task: &Task, actor: &Actor, epoch: u64, now_ms: i64) -> Result<(
 /// A question can be answered by the creator, an admin or any person; every other block
 /// (approval, too many expiries, a failed dependency) needs a person. Bridges never unblock.
 fn check_may_unblock(task: &Task, actor: &Actor) -> Result<(), TaskError> {
-    if actor.role == Role::Bridge {
+    if is_bridge(actor) {
         return Err(TaskError::NotAllowed);
     }
     let human = actor.kind == PrincipalKind::Human;
@@ -233,6 +269,11 @@ fn check_creator_or_admin(task: &Task, actor: &Actor) -> Result<(), TaskError> {
         return Err(TaskError::WrongState { state: task.state });
     }
     Ok(())
+}
+
+/// A bridge by role or by kind: it may create tasks but never claim or unblock them.
+fn is_bridge(actor: &Actor) -> bool {
+    actor.role == Role::Bridge || actor.kind == PrincipalKind::Bridge
 }
 
 fn check_lease(lease_ms: i64) -> Result<(), TaskError> {

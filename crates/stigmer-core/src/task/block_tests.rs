@@ -1,6 +1,7 @@
 //! Blocks, unblocks, cancel, reassignment, expiry and the JSON shape.
 
 use super::tests::{actor, boss, id, in_state, p, person, ready, worker, MINUTE, NOW};
+use super::LEASE_GRACE_MS;
 use super::*;
 use crate::{EventKind, PrincipalKind, Role};
 
@@ -287,4 +288,88 @@ fn only_done_failed_and_cancelled_are_final() {
         finals,
         [&TaskState::Done, &TaskState::Failed, &TaskState::Cancelled]
     );
+}
+
+#[test]
+fn a_bridge_never_unblocks_whatever_its_role() {
+    let mut task = in_state(TaskState::Blocked);
+    task.block_reason = Some(BlockReason::NeedsInput);
+    // "lead" created the task; a bridge-kind principal with the member role is still refused.
+    let bridge_creator = actor("lead", PrincipalKind::Bridge, Role::Member);
+    assert_eq!(
+        transition(&task, unblock(), &bridge_creator, NOW),
+        Err(TaskError::NotAllowed)
+    );
+    task.block_reason = Some(BlockReason::AwaitingApproval);
+    let bridge_admin = actor("intake", PrincipalKind::Bridge, Role::Admin);
+    assert_eq!(
+        transition(&task, unblock(), &bridge_admin, NOW),
+        Err(TaskError::NotAllowed)
+    );
+}
+
+/// A stale holder's release on a task that is ready again under the same epoch answers success
+/// and changes nothing (ADR 0022, "Retries").
+#[test]
+fn a_late_release_on_a_task_ready_again_under_the_same_epoch_is_a_no_op() {
+    let release = TaskAction::Release { epoch: 1 };
+    let mut claimed = in_state(TaskState::Claimed);
+    claimed.lease_expires_at_ms = Some(NOW - LEASE_GRACE_MS - 1);
+    let expired = expire(&claimed, NOW).unwrap().task;
+    let mut blocked = in_state(TaskState::Blocked);
+    blocked.block_reason = Some(BlockReason::NeedsInput);
+    let unblocked = transition(&blocked, unblock(), &person(), NOW)
+        .unwrap()
+        .task;
+    for ready_again in [expired, unblocked] {
+        assert_eq!(ready_again.state, TaskState::Ready);
+        let t = transition(&ready_again, release.clone(), &worker(), NOW + 1).unwrap();
+        assert_eq!(
+            t,
+            Transition {
+                task: ready_again.clone(),
+                event: None
+            }
+        );
+        // Once another worker claims, the old epoch is stale, claimed or released again.
+        let other = actor("other", PrincipalKind::Agent, Role::Member);
+        let taken = transition(
+            &ready_again,
+            TaskAction::Claim { lease_ms: MINUTE },
+            &other,
+            NOW,
+        )
+        .unwrap()
+        .task;
+        assert_eq!(
+            transition(&taken, release.clone(), &worker(), NOW),
+            Err(TaskError::StaleClaim)
+        );
+        let given_back = transition(&taken, TaskAction::Release { epoch: 2 }, &other, NOW)
+            .unwrap()
+            .task;
+        assert_eq!(
+            transition(&given_back, release.clone(), &worker(), NOW),
+            Err(TaskError::StaleClaim)
+        );
+    }
+}
+
+#[test]
+fn complete_and_fail_are_not_replays_of_each_other() {
+    let done = in_state(TaskState::Done);
+    let failed = in_state(TaskState::Failed);
+    let cancelled = in_state(TaskState::Cancelled);
+    for (task, action) in [
+        (&done, TaskAction::Fail { epoch: 1 }),
+        (&failed, TaskAction::Complete { epoch: 1 }),
+        (&cancelled, TaskAction::Complete { epoch: 1 }),
+        (&cancelled, TaskAction::Fail { epoch: 1 }),
+        (&done, TaskAction::Release { epoch: 1 }),
+    ] {
+        assert_eq!(
+            transition(task, action, &worker(), NOW),
+            Err(TaskError::StaleClaim)
+        );
+    }
 }
