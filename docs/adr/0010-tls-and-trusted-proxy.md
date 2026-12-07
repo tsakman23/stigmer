@@ -1,6 +1,6 @@
 # 0010. TLS and trusted proxies
 
-Status: Accepted, amended
+Status: Accepted, amended; partly superseded by [0022](0022-post-quantum-capable-tls-provider.md)
 Date: 2026-11-22
 
 ## Context

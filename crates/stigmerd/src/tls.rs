@@ -26,9 +26,9 @@ pub(crate) struct PairFiles {
     pub(crate) key: PathBuf,
 }
 
-/// The ring provider; the only one this binary builds.
+/// The AWS-LC provider; the only one this binary builds.
 pub(crate) fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// Reads and parses both files and checks that the key belongs to the leaf certificate.

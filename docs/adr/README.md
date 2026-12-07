@@ -43,3 +43,4 @@ ADRs 0001 and 0003 to 0007 shipped in v0.1.0, before this rule existed, and were
 | [0019](0019-viewer-served-by-stigmerd.md) | The viewer is served by stigmerd | Accepted |
 | [0020](0020-viewer-message-text.md) | How the viewer shows untrusted text | Accepted |
 | [0021](0021-viewer-live-updates.md) | Viewer live updates | Accepted |
+| [0022](0022-post-quantum-capable-tls-provider.md) | Post-quantum-capable TLS provider | Accepted |
