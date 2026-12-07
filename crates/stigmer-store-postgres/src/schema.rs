@@ -140,10 +140,10 @@ mod tests {
     const SHIPPED_V8_FINGERPRINT: u64 = 10_862_058_521_946_157_835;
 
     /// `fingerprint(&MIGRATIONS[..9])`: migration 9 (the author's kind, ADR 0017) and those
-    /// before it.
+    /// before it, as shipped in v0.4.0.
     const V9_FINGERPRINT: u64 = 15_020_524_535_272_089_536;
 
-    /// `fingerprint(MIGRATIONS)` with migration 10 (browser sessions).
+    /// `fingerprint(MIGRATIONS)` with migration 10 (browser sessions), as shipped in v0.4.0.
     const V10_FINGERPRINT: u64 = 3_882_265_820_665_053_022;
 
     #[test]
