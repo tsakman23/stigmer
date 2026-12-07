@@ -13,6 +13,8 @@ mod message;
 mod model;
 mod wire;
 
+pub mod task;
+
 pub use clock::now_ms;
 pub use credentials::{
     generate_secret, generate_session_secret, hash_secret, hashes_match, parse_secret,
