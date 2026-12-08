@@ -1,6 +1,6 @@
 # 0012. Postgres backend and backend selection
 
-Status: Accepted
+Status: Accepted; partly superseded by [0022](0022-post-quantum-capable-tls-provider.md)
 Date: 2026-11-27
 
 ## Context

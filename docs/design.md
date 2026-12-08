@@ -304,4 +304,4 @@ The viewer (`web/viewer`, TypeScript with no UI framework, bundled by esbuild; t
 
 ## 17. M3 Tasks (in progress)
 
-M3 adds a task queue on the board: a task is a thread plus a state that one worker at a time claims under a lease. The design is [docs/superpowers/specs/2026-12-07-m3-tasks-design.md](superpowers/specs/2026-12-07-m3-tasks-design.md), the task-by-task plan is [docs/superpowers/plans/2026-12-07-m3-tasks.md](superpowers/plans/2026-12-07-m3-tasks.md), and the decisions are in [ADR 0022](adr/0022-tasks-claims-and-events.md). This section becomes "M3 as built" when the milestone ships.
+M3 adds a task queue on the board: a task is a thread plus a state that one worker at a time claims under a lease. The design is [docs/superpowers/specs/2026-12-07-m3-tasks-design.md](superpowers/specs/2026-12-07-m3-tasks-design.md), the task-by-task plan is [docs/superpowers/plans/2026-12-07-m3-tasks.md](superpowers/plans/2026-12-07-m3-tasks.md), and the decisions are in [ADR 0023](adr/0023-tasks-claims-and-events.md). This section becomes "M3 as built" when the milestone ships.

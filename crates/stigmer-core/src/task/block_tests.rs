@@ -309,7 +309,7 @@ fn a_bridge_never_unblocks_whatever_its_role() {
 }
 
 /// A stale holder's release on a task that is ready again under the same epoch answers success
-/// and changes nothing (ADR 0022, "Retries").
+/// and changes nothing (ADR 0023, "Retries").
 #[test]
 fn a_late_release_on_a_task_ready_again_under_the_same_epoch_is_a_no_op() {
     let release = TaskAction::Release { epoch: 1 };

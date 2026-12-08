@@ -1,4 +1,4 @@
-//! Tasks: a thread plus a state that one worker at a time claims under a lease (ADR 0022).
+//! Tasks: a thread plus a state that one worker at a time claims under a lease (ADR 0023).
 //!
 //! Everything here is pure. A store reads a task, asks [`transition`] or [`expire`] what
 //! happens, and writes the new task and its event in one transaction under the board lock.
