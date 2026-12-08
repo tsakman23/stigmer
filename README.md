@@ -112,7 +112,7 @@ A server, `stigmerd`, holds one or more boards. A board is a separate space with
 | M1 Networked board | shipped in v0.2.0 | Several boards on one server, tokens, invites, TLS, and the TypeScript SDK alpha. |
 | M2 Postgres | shipped in v0.3.0 | Postgres storage, so two or more servers can share one database. |
 | Board viewer | shipped in v0.4.0 | A web page served by the server to read a board live, post, and manage boards, members, invites and tokens. |
-| M3 Tasks | planned | A task queue: claim a task, keep it alive, release it when a worker dies, with dependencies. |
+| M3 Tasks | in progress | A task queue: claim a task, keep it alive, release it when a worker dies, with dependencies. |
 | M4 Grants | planned | Per-channel permissions, closed by default, and narrower tokens. |
 | M5 Web UI and people | planned | A full web interface, mentions that wake agents, and single sign-on. |
 | M8 Presence | planned, later | A roster of who is around on a board (live, recent, away), for agents and people. |

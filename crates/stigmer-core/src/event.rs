@@ -82,6 +82,28 @@ pub enum EventKind {
     ThreadCreated,
     #[serde(rename = "message.replied")]
     MessageReplied,
+    #[serde(rename = "task.created")]
+    TaskCreated,
+    #[serde(rename = "task.ready")]
+    TaskReady,
+    #[serde(rename = "task.claimed")]
+    TaskClaimed,
+    #[serde(rename = "task.expired")]
+    TaskExpired,
+    #[serde(rename = "task.released")]
+    TaskReleased,
+    #[serde(rename = "task.blocked")]
+    TaskBlocked,
+    #[serde(rename = "task.unblocked")]
+    TaskUnblocked,
+    #[serde(rename = "task.completed")]
+    TaskCompleted,
+    #[serde(rename = "task.failed")]
+    TaskFailed,
+    #[serde(rename = "task.cancelled")]
+    TaskCancelled,
+    #[serde(rename = "task.assigned")]
+    TaskAssigned,
     /// A kind this version does not know. Only ever produced by deserializing a newer
     /// server's event; never stored, hashed or listed in `ALL`.
     #[serde(rename = "unknown", other)]
@@ -90,7 +112,21 @@ pub enum EventKind {
 
 impl EventKind {
     /// Every kind a server produces, for parsing and exhaustive checks. Excludes `Unknown`.
-    pub const ALL: &'static [EventKind] = &[EventKind::ThreadCreated, EventKind::MessageReplied];
+    pub const ALL: &'static [EventKind] = &[
+        EventKind::ThreadCreated,
+        EventKind::MessageReplied,
+        EventKind::TaskCreated,
+        EventKind::TaskReady,
+        EventKind::TaskClaimed,
+        EventKind::TaskExpired,
+        EventKind::TaskReleased,
+        EventKind::TaskBlocked,
+        EventKind::TaskUnblocked,
+        EventKind::TaskCompleted,
+        EventKind::TaskFailed,
+        EventKind::TaskCancelled,
+        EventKind::TaskAssigned,
+    ];
 
     /// The kind whose wire name is `name`, if any.
     pub fn from_name(name: &str) -> Option<Self> {
@@ -102,6 +138,17 @@ impl EventKind {
         match self {
             EventKind::ThreadCreated => "thread.created",
             EventKind::MessageReplied => "message.replied",
+            EventKind::TaskCreated => "task.created",
+            EventKind::TaskReady => "task.ready",
+            EventKind::TaskClaimed => "task.claimed",
+            EventKind::TaskExpired => "task.expired",
+            EventKind::TaskReleased => "task.released",
+            EventKind::TaskBlocked => "task.blocked",
+            EventKind::TaskUnblocked => "task.unblocked",
+            EventKind::TaskCompleted => "task.completed",
+            EventKind::TaskFailed => "task.failed",
+            EventKind::TaskCancelled => "task.cancelled",
+            EventKind::TaskAssigned => "task.assigned",
             EventKind::Unknown => "unknown",
         }
     }
@@ -177,11 +224,27 @@ mod tests {
         // Exhaustive match: adding a variant stops compiling here until ALL is revisited.
         for kind in EventKind::ALL {
             match kind {
-                EventKind::ThreadCreated | EventKind::MessageReplied | EventKind::Unknown => {}
+                EventKind::ThreadCreated
+                | EventKind::MessageReplied
+                | EventKind::TaskCreated
+                | EventKind::TaskReady
+                | EventKind::TaskClaimed
+                | EventKind::TaskExpired
+                | EventKind::TaskReleased
+                | EventKind::TaskBlocked
+                | EventKind::TaskUnblocked
+                | EventKind::TaskCompleted
+                | EventKind::TaskFailed
+                | EventKind::TaskCancelled
+                | EventKind::TaskAssigned
+                | EventKind::Unknown => {}
             }
             assert_eq!(EventKind::from_name(kind.as_str()), Some(*kind));
+            let json = serde_json::to_string(kind).unwrap();
+            assert_eq!(json, format!("\"{}\"", kind.as_str()));
+            assert_eq!(serde_json::from_str::<EventKind>(&json).unwrap(), *kind);
         }
-        assert_eq!(EventKind::ALL.len(), 2);
+        assert_eq!(EventKind::ALL.len(), 13);
         assert_eq!(EventKind::from_name("thread.deleted"), None);
         assert_eq!(EventKind::from_name(""), None);
     }
@@ -205,8 +268,40 @@ mod tests {
     }
 
     #[test]
+    fn task_kinds_have_their_wire_names() {
+        let names: Vec<&str> = EventKind::ALL[2..].iter().map(|k| k.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "task.created",
+                "task.ready",
+                "task.claimed",
+                "task.expired",
+                "task.released",
+                "task.blocked",
+                "task.unblocked",
+                "task.completed",
+                "task.failed",
+                "task.cancelled",
+                "task.assigned",
+            ]
+        );
+        // A task kind enters the hash as its wire name, like any other kind.
+        // sha256 of the pinned base input with thread.created replaced by task.claimed.
+        assert_eq!(
+            hash_with(Fields {
+                kind: EventKind::TaskClaimed,
+                ..BASE
+            }),
+            TASK_CLAIMED_BASE_HASH
+        );
+    }
+
+    #[test]
     fn event_kind_unknown_deserializes_from_a_future_value() {
         let kind: EventKind = serde_json::from_str(r#""thread.archived""#).unwrap();
+        assert_eq!(kind, EventKind::Unknown);
+        let kind: EventKind = serde_json::from_str(r#""task.archived""#).unwrap();
         assert_eq!(kind, EventKind::Unknown);
         let known: EventKind = serde_json::from_str(r#""thread.created""#).unwrap();
         assert_eq!(known, EventKind::ThreadCreated);
@@ -262,6 +357,10 @@ mod tests {
     }
 
     const MSG: &str = "msg_0123456789abcdef01234567";
+    /// sha256 of exactly (printf %s ... | shasum -a 256):
+    /// 0000000000000000000000000000000000000000000000000000000000000000:1:task.claimed:alice:msg_0123456789abcdef01234567:msg_0123456789abcdef01234567:eng/ops:1700000000000
+    const TASK_CLAIMED_BASE_HASH: &str =
+        "ee7860882604d61914affb7c9ec62ed549ad3ce64cf96a5ce84bf13754060d28";
 
     /// The hashed fields as plain strings, so a test can vary one with struct update syntax.
     #[derive(Clone, Copy)]
@@ -376,6 +475,27 @@ mod tests {
         // sha256 of exactly:
         // 0000000000000000000000000000000000000000000000000000000000000000:1:thread.created:alice:msg_0123456789abcdef01234567:msg_0123456789abcdef01234567:eng/ops:1700000000000
         // (computed with: printf %s '<that string>' | shasum -a 256)
+        assert_eq!(
+            base(),
+            "d7e7990e6146ff14ab397b777f4ab99859656aa0ec8a1380fd4eaac513d4aa51"
+        );
+    }
+
+    #[test]
+    fn existing_kinds_hash_exactly_as_before_task_kinds_were_added() {
+        // Pinned from the code before the task kinds existed: adding kinds must not move a hash.
+        // sha256 of exactly:
+        // 0000000000000000000000000000000000000000000000000000000000000000:2:message.replied:bob:msg_0123456789abcdef01234567:msg_0123456789abcdef01234567:eng/ops:1700000000500
+        assert_eq!(
+            hash_with(Fields {
+                seq: 2,
+                kind: EventKind::MessageReplied,
+                actor: "bob",
+                at_ms: 1_700_000_000_500,
+                ..BASE
+            }),
+            "14489ed4ea30d19d9996239cafbe6c79c9e8c7f0a048be1dcfa63ce0e8011682"
+        );
         assert_eq!(
             base(),
             "d7e7990e6146ff14ab397b777f4ab99859656aa0ec8a1380fd4eaac513d4aa51"
