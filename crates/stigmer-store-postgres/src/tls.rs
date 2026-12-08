@@ -1,4 +1,4 @@
-//! TLS to Postgres through rustls with the ring provider (no aws-lc, no OpenSSL).
+//! TLS to Postgres through rustls with the AWS-LC provider (no OpenSSL).
 //!
 //! `Require` encrypts without checking who answers, as libpq's `sslmode=require` does: the
 //! certificate is not verified, only the handshake signatures. `VerifyFull` checks the chain
@@ -80,7 +80,7 @@ pub(crate) fn connector(
     tls: PgTls,
     ca_bundle: Option<&CaBundle>,
 ) -> Result<Option<MakeRustlsConnect>, StoreError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
         .map_err(backend)?;
