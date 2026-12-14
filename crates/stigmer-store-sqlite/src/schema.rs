@@ -60,7 +60,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     // orders listings and "oldest ready first" without wall-clock time. `task_deps` keeps each
     // task's dependencies in order, indexed by the task depended on so finishing a task finds
     // its dependents. `task_batches` remembers a keyed create (the sha256 fingerprint of the
-    // request and the ids it made, space-separated) so a retry replays it. No backfill.
+    // request and the ids it made, space-separated in one text column: portable, and only ever
+    // read whole) so a retry replays it. No backfill. Postgres (T3) uses BIGINT for the ms columns.
     include_str!("../migrations/0011_tasks.sql"),
 ];
 

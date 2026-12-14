@@ -185,8 +185,9 @@ pub(crate) fn read_thread(
 /// message (ADR 0017), never the current membership.
 ///
 /// `read_thread`'s joins on these columns take only each message's own event (its
-/// `thread.created` or `message.replied`): task events (ADR 0023) also point at a task's brief,
-/// and must not lend it their sequence or list it twice.
+/// `thread.created` or `message.replied`). Defensive: task events (ADR 0023) also point at a
+/// task's brief and must not lend it their sequence. SQLite happened to return the brief's own
+/// event first without the filter, so no failure was observed here; the shared suite checks it.
 const MESSAGE_COLUMNS: &str =
     "SELECT m.id, m.board_id, m.channel, m.thread_id, m.author, m.text, m.at_ms, e.seq,
             m.author_principal_kind";
