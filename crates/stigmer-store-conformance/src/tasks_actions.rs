@@ -248,6 +248,42 @@ pub(crate) async fn admin_actions_write_their_audit_row<S: TaskStore + IdentityS
         )
         .await
         .is_err());
+    // A successful unblock of someone else's task writes its row.
+    let other = create_one(&store, &main, &lead, spec("eng", "y"), SCENARIO).await;
+    let w = agent("w");
+    let held = act_ok(
+        &store,
+        &main,
+        &other,
+        &w,
+        TaskAction::Claim {
+            lease_ms: crate::tasks_support::LEASE,
+        },
+        NOW,
+        SCENARIO,
+    )
+    .await;
+    let block = TaskAction::Block {
+        epoch: held.claim_epoch,
+        reason: BlockReason::AwaitingApproval,
+    };
+    act_ok(&store, &main, &held, &w, block, NOW, SCENARIO).await;
+    let unblock = TaskAction::Unblock {
+        dependencies: vec![],
+    };
+    let cleared = ok(
+        store
+            .act(
+                &main,
+                &other.id,
+                &boss,
+                with(unblock, SecurityEventKind::TaskUnblocked),
+                NOW,
+            )
+            .await,
+        SCENARIO,
+    );
+    assert_eq!(cleared.state, TaskState::Ready, "{SCENARIO}: unblocked");
     ok(
         store
             .act(
@@ -269,6 +305,7 @@ pub(crate) async fn admin_actions_write_their_audit_row<S: TaskStore + IdentityS
         kinds,
         [
             SecurityEventKind::TaskReassigned,
+            SecurityEventKind::TaskUnblocked,
             SecurityEventKind::TaskCancelled
         ],
         "{SCENARIO}"

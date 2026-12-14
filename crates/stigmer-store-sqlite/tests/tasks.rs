@@ -1,0 +1,126 @@
+//! SQLite-only task checks that need the raw database: an audit row that cannot be written
+//! rolls the task change back with it, and one damaged board does not stop the expiry sweep.
+
+use std::path::Path;
+
+use rusqlite::Connection;
+use stigmer_core::task::{Actor, NewTaskSpec, TaskAction, TaskState, LEASE_GRACE_MS, MIN_LEASE_MS};
+use stigmer_core::{BoardId, ChannelPath, Principal, PrincipalKind, Role};
+use stigmer_store::{
+    SecurityEvent, SecurityEventKind, Store, StoreError, TaskChange, TaskFilter, TaskStore,
+};
+use stigmer_store_sqlite::SqliteStore;
+
+const NOW: i64 = 1_700_000_000_000;
+
+fn actor(name: &str, kind: PrincipalKind, role: Role) -> Actor {
+    Actor {
+        principal: Principal::new(name).unwrap(),
+        kind,
+        role,
+    }
+}
+
+fn spec(text: &str) -> NewTaskSpec {
+    NewTaskSpec {
+        key: None,
+        channel: ChannelPath::new("eng").unwrap(),
+        text: text.to_owned(),
+        labels: vec![],
+        depends_on: vec![],
+        assignee: None,
+    }
+}
+
+fn audit(kind: SecurityEventKind) -> SecurityEvent {
+    SecurityEvent {
+        at_ms: NOW,
+        kind,
+        board: Some(BoardId::main()),
+        principal: Some("boss".to_owned()),
+        detail: kind.to_string(),
+    }
+}
+
+fn sql(path: &Path, statement: &str) {
+    Connection::open(path)
+        .unwrap()
+        .execute_batch(statement)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_audit_row_that_cannot_be_written_rolls_the_task_change_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let store = SqliteStore::open(&path).await.unwrap();
+    let main = BoardId::main();
+    let lead = actor("lead", PrincipalKind::Agent, Role::Member);
+    let boss = actor("boss", PrincipalKind::Human, Role::Admin);
+    let task = store
+        .create_tasks(&main, &lead, vec![spec("x")], None, NOW)
+        .await
+        .unwrap()
+        .remove(0);
+    let head = store.head(&main).await.unwrap();
+    sql(
+        &path,
+        "CREATE TRIGGER refuse_audit BEFORE INSERT ON security_log
+         BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END;",
+    );
+    let change = TaskChange {
+        action: TaskAction::Cancel,
+        note: None,
+        audit: Some(audit(SecurityEventKind::TaskCancelled)),
+    };
+    let result = store.act(&main, &task.id, &boss, change, NOW).await;
+    assert!(matches!(result, Err(StoreError::Backend(_))), "{result:?}");
+    assert_eq!(
+        store.get_task(&main, &task.id).await.unwrap(),
+        task,
+        "unchanged"
+    );
+    assert_eq!(store.head(&main).await.unwrap(), head, "no event");
+}
+
+#[tokio::test]
+async fn one_damaged_board_does_not_stop_the_sweep() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let store = SqliteStore::open(&path).await.unwrap();
+    let worker = actor("w", PrincipalKind::Agent, Role::Member);
+    let lead = actor("lead", PrincipalKind::Agent, Role::Member);
+    let mut held = Vec::new();
+    for name in ["aaa", "zzz"] {
+        let board = BoardId::new(name).unwrap();
+        let row = SecurityEvent {
+            board: Some(board.clone()),
+            ..audit(SecurityEventKind::BoardCreated)
+        };
+        store.create_board(&board, None, row).await.unwrap();
+        store
+            .create_tasks(&board, &lead, vec![spec(name)], None, NOW)
+            .await
+            .unwrap();
+        let claimed = store
+            .claim_next(&board, &worker, &TaskFilter::default(), MIN_LEASE_MS, NOW)
+            .await
+            .unwrap()
+            .unwrap();
+        held.push((board, claimed));
+    }
+    // Board aaa (swept first) holds a row no valid task could have.
+    sql(
+        &path,
+        &format!(
+            "UPDATE tasks SET creator = 'Not A Name' WHERE id = '{}'",
+            held[0].1.id
+        ),
+    );
+    let late = NOW + MIN_LEASE_MS + LEASE_GRACE_MS + 1;
+    let result = store.expire_overdue(late).await;
+    assert!(matches!(result, Err(StoreError::Backend(_))), "{result:?}");
+    let (zzz, task) = &held[1];
+    let swept = store.get_task(zzz, &task.id).await.unwrap();
+    assert_eq!(swept.state, TaskState::Ready, "the healthy board was swept");
+}

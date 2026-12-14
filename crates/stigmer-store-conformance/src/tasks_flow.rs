@@ -9,7 +9,8 @@ use stigmer_store::{TaskFilter, TaskStore};
 use crate::fixture::Fixture;
 use crate::support::ok;
 use crate::tasks_support::{
-    act_ok, after, agent, claim_ok, create_one, head_of, human, kinds_since, reload, spec, NOW,
+    act_ok, after, agent, chain_ok, claim_ok, create_one, head_of, human, kinds_since, reload,
+    spec, NOW,
 };
 
 /// Completing the last open dependency readies the dependent; a failed or cancelled one blocks
@@ -134,6 +135,7 @@ pub(crate) async fn finishing_a_dependency_moves_its_dependents<S: TaskStore>(st
             }
         }
     }
+    chain_ok(&store, &main, SCENARIO).await;
 }
 
 /// A reader on another handle never sees a dependency done while its dependent still waits: the

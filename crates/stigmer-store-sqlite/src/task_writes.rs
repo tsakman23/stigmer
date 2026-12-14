@@ -3,10 +3,10 @@
 
 use rusqlite::Connection;
 use stigmer_core::task::{
-    dependent_move, expire, transition, Actor, Task, TaskAction, TaskId, Transition,
+    check_claimer, dependent_move, expire, transition, Actor, Task, TaskAction, TaskId, Transition,
 };
 use stigmer_core::{BoardId, EventKind, MessageId, NewMessage, Principal, Target};
-use stigmer_store::{Mode, StoreError, TaskChange, TaskFilter};
+use stigmer_store::{ConflictKind, Mode, StoreError, TaskChange, TaskFilter};
 
 use crate::append::{append_event, Head, NewEvent};
 use crate::backend;
@@ -142,6 +142,8 @@ pub(crate) fn claim_next(
 ) -> Result<(Option<Task>, Moved), StoreError> {
     let tx = immediate(conn)?;
     let mut w = Writer::open(&tx, board, now_ms)?;
+    // Before the scan: a bridge learns nothing about the queue, and no expiry is rolled back.
+    check_claimer(actor).map_err(StoreError::Task)?;
     w.expire_overdue()?;
     let mut params = Vec::new();
     let extra = format!(
@@ -228,14 +230,15 @@ pub(crate) fn act(
     Ok((next, moved))
 }
 
-/// See `TaskStore::expire_overdue`.
+/// See `TaskStore::expire_overdue`. Each board in its own transaction, so one board that fails
+/// neither stops the others nor holds the lock for the whole sweep; the first failure is returned
+/// once every other board is done.
 pub(crate) fn expire_all(
     conn: &mut Connection,
     now_ms: i64,
     notifier: &Notifier,
 ) -> Result<Vec<(BoardId, TaskId)>, StoreError> {
-    let tx = immediate(conn)?;
-    let mut stmt = tx
+    let mut stmt = conn
         .prepare(
             "SELECT DISTINCT t.board_id FROM tasks t JOIN boards b ON b.id = t.board_id
               WHERE t.state = 'claimed' AND t.lease_expires_at_ms < ?1
@@ -249,19 +252,43 @@ pub(crate) fn expire_all(
         .map(|raw| BoardId::new(&raw.map_err(backend)?).map_err(backend))
         .collect::<Result<Vec<_>, _>>()?;
     drop(stmt);
-    let (mut expired, mut moved) = (Vec::new(), Vec::new());
+    let (mut expired, mut failure) = (Vec::new(), None);
     for board in boards {
-        let mut w = Writer::open(&tx, &board, now_ms)?;
-        for id in w.expire_overdue()? {
-            expired.push((board.clone(), id));
+        match expire_board(conn, &board, now_ms) {
+            Ok((ids, moved)) => {
+                expired.extend(ids.into_iter().map(|id| (board.clone(), id)));
+                if let Some((board, seq)) = moved {
+                    notifier.bump(&board, seq);
+                }
+            }
+            Err(e) => {
+                failure.get_or_insert(e);
+            }
         }
-        moved.extend(w.moved());
     }
+    match failure {
+        Some(e) => Err(e),
+        None => Ok(expired),
+    }
+}
+
+/// Expires the overdue claims of one board in one transaction. A board archived since the scan
+/// is skipped.
+fn expire_board(
+    conn: &mut Connection,
+    board: &BoardId,
+    now_ms: i64,
+) -> Result<(Vec<TaskId>, Moved), StoreError> {
+    let tx = immediate(conn)?;
+    let mut w = match Writer::open(&tx, board, now_ms) {
+        Ok(w) => w,
+        Err(StoreError::Conflict(ConflictKind::BoardArchived)) => return Ok((Vec::new(), None)),
+        Err(e) => return Err(e),
+    };
+    let ids = w.expire_overdue()?;
+    let moved = w.moved();
     tx.commit().map_err(backend)?;
-    for (board, seq) in moved {
-        notifier.bump(&board, seq);
-    }
-    Ok(expired)
+    Ok((ids, moved))
 }
 
 /// The principal an expiry names: the holder whose lease ran out.

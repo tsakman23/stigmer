@@ -272,6 +272,11 @@ pub(crate) async fn create_with_a_key_replays_and_refuses_a_changed_request<S: T
         SCENARIO,
     );
     let head = crate::tasks_support::head_of(&store, &main, SCENARIO).await;
+    let made = kinds_since(&store, &main, None, SCENARIO).await;
+    assert!(
+        made.contains(&EventKind::TaskReady),
+        "{SCENARIO}: the batch recorded task.ready"
+    );
 
     let again = ok(
         store
@@ -284,6 +289,11 @@ pub(crate) async fn create_with_a_key_replays_and_refuses_a_changed_request<S: T
         crate::tasks_support::head_of(&store, &main, SCENARIO).await,
         head,
         "{SCENARIO}: nothing written"
+    );
+    let since = crate::tasks_support::events_since(&store, &main, head.as_ref(), SCENARIO).await;
+    assert!(
+        since.is_empty(),
+        "{SCENARIO}: no new event or sequence number"
     );
 
     let mut changed = batch.clone();

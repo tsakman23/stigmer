@@ -25,9 +25,10 @@ pub(crate) fn create(
     key: Option<IdempotencyKey>,
     now_ms: i64,
 ) -> Result<(Vec<Task>, Moved), StoreError> {
-    check_batch(&specs).map_err(StoreError::Task)?;
     let tx = immediate(conn)?;
+    // The board first, so an unknown or archived board answers that, whatever the batch.
     let mut w = Writer::open(&tx, board, now_ms)?;
+    check_batch(&specs).map_err(StoreError::Task)?;
     let fingerprint = key.as_ref().map(|_| batch_fingerprint(&specs));
     if let (Some(key), Some(fingerprint)) = (&key, &fingerprint) {
         if let Some(tasks) = replay(&tx, board, actor, key, fingerprint)? {

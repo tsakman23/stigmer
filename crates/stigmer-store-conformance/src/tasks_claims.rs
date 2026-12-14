@@ -10,8 +10,8 @@ use crate::fixture::Fixture;
 use crate::support::{fail, member_removed, mode_enabled, ok, principal, spawn_across};
 use crate::support::{yield_times, YIELDS};
 use crate::tasks_support::{
-    act_ok, agent, bridge, claim_ok, create_one, head_of, kinds_since, reload, spec, DEAD, LEASE,
-    NOW,
+    act_ok, agent, bridge, chain_ok, claim_ok, create_one, head_of, kinds_since, reload, spec,
+    DEAD, LEASE, NOW,
 };
 
 /// Sixteen claimers over four handles race for one ready task, twenty times over: exactly one wins
@@ -72,6 +72,7 @@ where
         )
         .await;
     }
+    chain_ok(&*handles[1], &main, SCENARIO).await;
 }
 
 /// A worker whose lease ran out acts while another worker takes the task over, in every order:

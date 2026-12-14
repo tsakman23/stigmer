@@ -204,3 +204,38 @@ pub(crate) async fn reload<S: TaskStore>(
         format_args!("{scenario}: get_task"),
     )
 }
+
+/// Checks that `board`'s whole chain verifies up to its head.
+pub(crate) async fn chain_ok<S: TaskStore>(store: &S, board: &BoardId, scenario: &str) {
+    let head = head_of(store, board, scenario).await;
+    let checked = head.map_or(0, |c| ok(c.seq(), format_args!("{scenario}: head seq")));
+    assert_eq!(
+        store.verify_chain(board).await,
+        Ok(crate::support::valid_chain(checked)),
+        "{scenario}: the chain verifies"
+    );
+}
+
+/// Every task of `board`, by pages.
+pub(crate) async fn all_tasks<S: TaskStore>(
+    store: &S,
+    board: &BoardId,
+    scenario: &str,
+) -> Vec<Task> {
+    let mut page = TaskFilter {
+        limit: stigmer_store::TASK_LIST_MAX_LIMIT,
+        ..TaskFilter::default()
+    };
+    let mut all: Vec<Task> = Vec::new();
+    loop {
+        let got = ok(
+            store.list_tasks(board, &page).await,
+            format_args!("{scenario}: list"),
+        );
+        let Some(last) = got.last() else {
+            return all;
+        };
+        page.after = Some(last.id.clone());
+        all.extend(got);
+    }
+}

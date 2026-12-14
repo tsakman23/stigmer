@@ -22,7 +22,7 @@ use thiserror::Error;
 use crate::{ChannelPath, CoreError, EventKind, Label, MessageId, Principal, PrincipalKind, Role};
 
 pub use batch::{batch_fingerprint, check_batch, NewTaskSpec, TaskRef};
-pub use rules::{dependent_move, expire, transition};
+pub use rules::{check_claimer, dependent_move, expire, transition};
 
 /// A task's id is the id of its thread's root message, the brief.
 pub type TaskId = MessageId;

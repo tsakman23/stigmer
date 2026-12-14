@@ -86,13 +86,15 @@ impl TaskChange {
 /// **Who is acting.** The caller passes the [`Actor`] its credential proves (principal, kind and
 /// role); the store trusts it, as `post` trusts its author, and does not look the actor up. A
 /// member removed mid-claim simply cannot act any more (their token is revoked) and the claim
-/// runs out (P5).
+/// runs out (P5). A removed member's ready tasks stay assigned to them, unclaimable, until an
+/// admin reassigns them.
 ///
 /// **Named assignees** (create, and `TaskAction::Assign`) are checked by the store, inside the
 /// transaction, against the board's members: in network mode the assignee must be a current
 /// member of the board who may claim (not a bridge by role or by kind), else
 /// `TaskError::BadAssignee`. In local mode there are no members, every caller is trusted as the
-/// instance admin, and any principal name may be named.
+/// instance admin, and any principal name is accepted: a name nobody uses leaves the task
+/// unclaimable until a caller acts under that name or the task is reassigned.
 ///
 /// **Time.** `now_ms` is the server's clock; leases, expiry and the event times use it.
 ///
@@ -104,14 +106,15 @@ impl TaskChange {
 /// an expiry names the holder whose lease ran out. A write that records events wakes waiters as
 /// a post does. Reads work on archived boards.
 pub trait TaskStore: Store {
-    /// Creates a batch (checked by `check_batch`) for `actor`. For each spec, in order: posts the
+    /// Creates a batch for `actor`. The board is checked first (unknown or archived), then the
+    /// batch (`check_batch`). For each spec, in order: posts the
     /// brief as a new thread by the actor (`thread.created`), records the task waiting
     /// (`task.created`), then `task.ready` if `dependent_move` says so. Dependencies by key name
     /// tasks of the batch; by id, a task of this board that has not ended failed or cancelled
     /// (else `BadDependency`). The board's open tasks plus the batch may not pass
     /// `MAX_OPEN_TASKS`. With `key`, a retry by the same creator on the same board with the same
-    /// batch returns the tasks as they are now and writes nothing; a different batch is
-    /// `Conflict(IdempotencyKeyReused)`. Returns the tasks in batch order.
+    /// batch returns the tasks as they are now and writes nothing (no event, no sequence number);
+    /// a different batch is `Conflict(IdempotencyKeyReused)`. Returns the tasks in batch order.
     fn create_tasks(
         &self,
         board: &BoardId,
@@ -136,7 +139,9 @@ pub trait TaskStore: Store {
         filter: &TaskFilter,
     ) -> impl Future<Output = Result<Vec<Task>, StoreError>> + Send;
 
-    /// Never waits. In one transaction: first expires every overdue claim on the board
+    /// Never waits. A bridge (by role or kind) is refused with `BridgeCannotClaim` before the
+    /// queue is read, so it learns nothing about it. Otherwise, in one transaction: first expires
+    /// every overdue claim on the board
     /// (`expire`, recording `task.expired`, or `task.blocked` on the third), then claims the
     /// oldest ready task that matches `filter` and is for nobody or for the actor
     /// (`task.claimed`). `None` when there is none.
@@ -165,7 +170,9 @@ pub trait TaskStore: Store {
     ) -> impl Future<Output = Result<Task, StoreError>> + Send;
 
     /// Expires every overdue claim on every board that is not archived, as `claim_next` does
-    /// first, and returns the tasks it changed.
+    /// first, and returns the tasks it changed. Each board in its own transaction: a board that
+    /// fails does not stop the others (their expiries commit and wake waiters), and the first
+    /// failure is returned after the rest are done.
     fn expire_overdue(
         &self,
         now_ms: i64,
