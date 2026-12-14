@@ -39,24 +39,7 @@ impl NewMessage {
         labels: Vec<Label>,
         idempotency_key: Option<String>,
     ) -> Result<Self, CoreError> {
-        if text.is_empty() {
-            return Err(CoreError::EmptyText);
-        }
-        if text.contains('\0') {
-            return Err(CoreError::NulCharacter("message text"));
-        }
-        if text.chars().count() > MAX_MESSAGE_CHARS {
-            return Err(CoreError::TooLong {
-                max: MAX_MESSAGE_CHARS,
-            });
-        }
-        if labels.len() > MAX_LABELS {
-            return Err(CoreError::TooManyLabels { max: MAX_LABELS });
-        }
-        // Label fields are public, so re-check each one.
-        for label in &labels {
-            Label::new(&label.key, &label.value)?;
-        }
+        check_text_and_labels(&text, &labels)?;
         if let Some(key) = &idempotency_key {
             let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-');
             if key.is_empty()
@@ -75,6 +58,29 @@ impl NewMessage {
             idempotency_key,
         })
     }
+}
+
+/// The message rules for text and labels, shared with task briefs.
+pub(crate) fn check_text_and_labels(text: &str, labels: &[Label]) -> Result<(), CoreError> {
+    if text.is_empty() {
+        return Err(CoreError::EmptyText);
+    }
+    if text.contains('\0') {
+        return Err(CoreError::NulCharacter("message text"));
+    }
+    if text.chars().count() > MAX_MESSAGE_CHARS {
+        return Err(CoreError::TooLong {
+            max: MAX_MESSAGE_CHARS,
+        });
+    }
+    if labels.len() > MAX_LABELS {
+        return Err(CoreError::TooManyLabels { max: MAX_LABELS });
+    }
+    // Label fields are public, so re-check each one.
+    for label in labels {
+        Label::new(&label.key, &label.value)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
