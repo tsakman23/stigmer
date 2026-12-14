@@ -41,13 +41,7 @@ impl NewMessage {
     ) -> Result<Self, CoreError> {
         check_text_and_labels(&text, &labels)?;
         if let Some(key) = &idempotency_key {
-            let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-');
-            if key.is_empty()
-                || key.chars().count() > MAX_IDEMPOTENCY_KEY_CHARS
-                || !key.chars().all(allowed)
-            {
-                return Err(CoreError::BadIdempotencyKey(key.clone()));
-            }
+            IdempotencyKey::new(key)?;
         }
         Ok(Self {
             board,
@@ -60,8 +54,31 @@ impl NewMessage {
     }
 }
 
-/// The message rules for text and labels, shared with task briefs.
-pub(crate) fn check_text_and_labels(text: &str, labels: &[Label]) -> Result<(), CoreError> {
+/// An idempotency key: 1 to [`MAX_IDEMPOTENCY_KEY_CHARS`] chars of `[A-Za-z0-9._:-]`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct IdempotencyKey(String);
+
+impl IdempotencyKey {
+    /// Validates and wraps a key.
+    pub fn new(raw: &str) -> Result<Self, CoreError> {
+        let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-');
+        if raw.is_empty()
+            || raw.chars().count() > MAX_IDEMPOTENCY_KEY_CHARS
+            || !raw.chars().all(allowed)
+        {
+            return Err(CoreError::BadIdempotencyKey(raw.to_owned()));
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    /// The key as given.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The message rules for text and labels, shared with task briefs and notes.
+pub fn check_text_and_labels(text: &str, labels: &[Label]) -> Result<(), CoreError> {
     if text.is_empty() {
         return Err(CoreError::EmptyText);
     }
@@ -86,6 +103,29 @@ pub(crate) fn check_text_and_labels(text: &str, labels: &[Label]) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idempotency_key_follows_the_message_key_rule() {
+        assert_eq!(
+            IdempotencyKey::new("req-1:a.b_c").unwrap().as_str(),
+            "req-1:a.b_c"
+        );
+        for bad in [
+            "",
+            "has space",
+            "slash/no",
+            &"k".repeat(MAX_IDEMPOTENCY_KEY_CHARS + 1),
+        ] {
+            assert!(
+                matches!(
+                    IdempotencyKey::new(bad),
+                    Err(CoreError::BadIdempotencyKey(_))
+                ),
+                "{bad:?}"
+            );
+        }
+        assert!(IdempotencyKey::new(&"k".repeat(MAX_IDEMPOTENCY_KEY_CHARS)).is_ok());
+    }
 
     fn build(text: &str, labels: Vec<Label>) -> Result<NewMessage, CoreError> {
         NewMessage::new(

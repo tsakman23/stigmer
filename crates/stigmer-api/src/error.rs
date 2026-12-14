@@ -99,6 +99,21 @@ impl From<StoreError> for ApiError {
                 Self::new(ErrorCode::Conflict, kind.to_string())
             }
             StoreError::Conflict(_) => Self::new(ErrorCode::Conflict, err.to_string()),
+            // shortcut: coarse codes until the task routes (M3 T4) add task_claimed, stale_claim
+            // and the rest.
+            StoreError::Task(ref refusal) => {
+                use stigmer_core::task::TaskError;
+                let code = match refusal {
+                    TaskError::AlreadyClaimed
+                    | TaskError::StaleClaim
+                    | TaskError::WrongState { .. } => ErrorCode::Conflict,
+                    TaskError::NotAllowed
+                    | TaskError::NeedsHuman
+                    | TaskError::BridgeCannotClaim => ErrorCode::Forbidden,
+                    _ => ErrorCode::InvalidInput,
+                };
+                Self::new(code, err.to_string())
+            }
             // Backend text may carry SQL or file paths; never send it to a client.
             StoreError::Backend(_) => Self::new(ErrorCode::Internal, "internal error"),
         }
@@ -130,5 +145,27 @@ impl IntoResponse for ApiError {
             headers.insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         }
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stigmer_core::task::{TaskError, TaskState};
+
+    #[test]
+    fn task_refusals_map_to_conflict_forbidden_or_invalid_input() {
+        let code = |e: TaskError| ApiError::from(StoreError::Task(e)).code;
+        assert_eq!(code(TaskError::StaleClaim), ErrorCode::Conflict);
+        assert_eq!(code(TaskError::AlreadyClaimed), ErrorCode::Conflict);
+        let done = TaskState::Done;
+        assert_eq!(
+            code(TaskError::WrongState { state: done }),
+            ErrorCode::Conflict
+        );
+        assert_eq!(code(TaskError::NeedsHuman), ErrorCode::Forbidden);
+        assert_eq!(code(TaskError::BridgeCannotClaim), ErrorCode::Forbidden);
+        assert_eq!(code(TaskError::Cycle), ErrorCode::InvalidInput);
+        assert_eq!(code(TaskError::BadAssignee), ErrorCode::InvalidInput);
     }
 }

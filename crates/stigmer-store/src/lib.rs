@@ -9,11 +9,14 @@ use thiserror::Error;
 use stigmer_core::{BoardId, ChannelPath, Cursor, Event, MessageId, NewMessage, Principal};
 
 mod identity;
+mod tasks;
 
 pub use identity::{
     Adoption, Consumed, Credential, CredentialScope, EnableAudits, IdentityStore, Member, Mode,
     NewCredential, NewInvite, NewJoinCredential, SecurityEvent, SecurityEventKind, Session,
 };
+
+pub use tasks::{NewNote, TaskChange, TaskFilter, TaskStore, TASK_LIST_MAX_LIMIT};
 
 pub use stigmer_core::{
     BoardInfo, ChannelSummary, EventFilter, Message, Page, Posted, Thread, ThreadSummary,
@@ -28,6 +31,7 @@ pub enum Entity {
     Member,
     Credential,
     Invite,
+    Task,
 }
 
 impl fmt::Display for Entity {
@@ -39,6 +43,7 @@ impl fmt::Display for Entity {
             Entity::Member => "member",
             Entity::Credential => "credential",
             Entity::Invite => "invite",
+            Entity::Task => "task",
         })
     }
 }
@@ -80,6 +85,9 @@ pub enum StoreError {
     NotFound { entity: Entity, id: String },
     #[error("invalid cursor")]
     InvalidCursor,
+    /// The task rules refused the request (ADR 0023); the message never repeats task text.
+    #[error("{0}")]
+    Task(stigmer_core::task::TaskError),
     #[error("conflict: {0}")]
     Conflict(ConflictKind),
     #[error("storage backend error: {0}")]
@@ -253,6 +261,7 @@ mod tests {
         assert_eq!(Entity::Member.to_string(), "member");
         assert_eq!(Entity::Credential.to_string(), "credential");
         assert_eq!(Entity::Invite.to_string(), "invite");
+        assert_eq!(Entity::Task.to_string(), "task");
     }
 
     #[test]
@@ -295,6 +304,10 @@ mod tests {
             "not found: message msg_y"
         );
         assert_eq!(StoreError::InvalidCursor.to_string(), "invalid cursor");
+        assert_eq!(
+            StoreError::Task(stigmer_core::task::TaskError::StaleClaim).to_string(),
+            "your claim on this task has ended or was taken over"
+        );
         assert_eq!(
             ConflictKind::BoardProtected.to_string(),
             "the main board cannot be archived"

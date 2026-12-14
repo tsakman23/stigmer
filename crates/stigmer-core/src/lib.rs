@@ -29,7 +29,10 @@ pub use ids::{
 };
 pub use labels::{parse_labels, Label, MAX_LABELS};
 pub use loopback::is_loopback_host;
-pub use message::{NewMessage, Target, MAX_IDEMPOTENCY_KEY_CHARS, MAX_MESSAGE_CHARS};
+pub use message::{
+    check_text_and_labels, IdempotencyKey, NewMessage, Target, MAX_IDEMPOTENCY_KEY_CHARS,
+    MAX_MESSAGE_CHARS,
+};
 pub use model::{
     BoardInfo, ChannelSummary, EventFilter, Message, Page, Posted, Thread, ThreadSummary,
     CHANNEL_LIST_DEFAULT_LIMIT, CHANNEL_LIST_MAX_LIMIT,

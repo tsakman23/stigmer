@@ -1,0 +1,190 @@
+//! Storage for tasks (ADR 0023): a thread plus a record that one worker at a time claims.
+//!
+//! The store never decides a transition itself. It reads the task, asks
+//! [`stigmer_core::task`] (`transition`, `expire`, `dependent_move`, `check_batch`) what
+//! happens, and writes the result with its events in one transaction under the board lock.
+
+use std::future::Future;
+
+use stigmer_core::task::{Actor, NewTaskSpec, Task, TaskAction, TaskId, TaskState};
+use stigmer_core::Principal;
+use stigmer_core::{check_text_and_labels, BoardId, ChannelPath, CoreError, IdempotencyKey, Label};
+
+use crate::{SecurityEvent, Store, StoreError};
+
+/// The most tasks one listing returns; a larger limit is clamped to this.
+pub const TASK_LIST_MAX_LIMIT: u32 = 200;
+
+/// Which tasks a listing or a claim looks at. Every condition that is set must hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskFilter {
+    /// Tasks in one of these states; empty means any. `claim_next` looks only at ready tasks.
+    pub states: Vec<TaskState>,
+    /// Tasks in a channel under this prefix (whole path segments).
+    pub channel_prefix: Option<ChannelPath>,
+    /// Tasks whose brief carries every one of these labels.
+    pub labels: Vec<Label>,
+    /// Tasks for this assignee.
+    pub assignee: Option<Principal>,
+    /// `list_tasks` only: the last task of the previous page.
+    pub after: Option<TaskId>,
+    /// `list_tasks` only: clamped to 1..=[`TASK_LIST_MAX_LIMIT`].
+    pub limit: u32,
+}
+
+/// A note posted with an action: a reply by the actor in the task's thread, with the limits of a
+/// message. Build it with [`NewNote::new`], so it is always valid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewNote {
+    text: String,
+    labels: Vec<Label>,
+}
+
+impl NewNote {
+    /// Checks the text and labels by the message rules.
+    pub fn new(text: String, labels: Vec<Label>) -> Result<Self, CoreError> {
+        check_text_and_labels(&text, &labels)?;
+        Ok(Self { text, labels })
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn labels(&self) -> &[Label] {
+        &self.labels
+    }
+
+    /// The text and labels, for the backend that posts the note.
+    pub fn into_parts(self) -> (String, Vec<Label>) {
+        (self.text, self.labels)
+    }
+}
+
+/// What `act` is asked to do: the action, its optional note and, for an admin acting on a task
+/// that is not theirs, the security log row (ADR 0014).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskChange {
+    pub action: TaskAction,
+    pub note: Option<NewNote>,
+    pub audit: Option<SecurityEvent>,
+}
+
+impl TaskChange {
+    /// An action with no note and no audit row.
+    pub fn plain(action: TaskAction) -> Self {
+        Self {
+            action,
+            note: None,
+            audit: None,
+        }
+    }
+}
+
+/// Storage for tasks. Every backend meets the shared conformance suite.
+///
+/// **Who is acting.** The caller passes the [`Actor`] its credential proves (principal, kind and
+/// role); the store trusts it, as `post` trusts its author, and does not look the actor up. A
+/// member removed mid-claim simply cannot act any more (their token is revoked) and the claim
+/// runs out (P5).
+///
+/// **Named assignees** (create, and `TaskAction::Assign`) are checked by the store, inside the
+/// transaction, against the board's members: in network mode the assignee must be a current
+/// member of the board who may claim (not a bridge by role or by kind), else
+/// `TaskError::BadAssignee`. In local mode there are no members, every caller is trusted as the
+/// instance admin, and any principal name may be named.
+///
+/// **Time.** `now_ms` is the server's clock; leases, expiry and the event times use it.
+///
+/// **Writes.** Every write runs in one transaction that takes the board lock first, refuses an
+/// archived board with `Conflict(BoardArchived)` before anything else (P4) and an unknown board
+/// with `NotFound` (`Entity::Board`); a task id that is not a task of the board is `NotFound`
+/// (`Entity::Task`). A refusal by the task rules is `StoreError::Task` and writes nothing.
+/// Each task event names the task as `message_id` and `thread_id`, its channel, and the actor;
+/// an expiry names the holder whose lease ran out. A write that records events wakes waiters as
+/// a post does. Reads work on archived boards.
+pub trait TaskStore: Store {
+    /// Creates a batch (checked by `check_batch`) for `actor`. For each spec, in order: posts the
+    /// brief as a new thread by the actor (`thread.created`), records the task waiting
+    /// (`task.created`), then `task.ready` if `dependent_move` says so. Dependencies by key name
+    /// tasks of the batch; by id, a task of this board that has not ended failed or cancelled
+    /// (else `BadDependency`). The board's open tasks plus the batch may not pass
+    /// `MAX_OPEN_TASKS`. With `key`, a retry by the same creator on the same board with the same
+    /// batch returns the tasks as they are now and writes nothing; a different batch is
+    /// `Conflict(IdempotencyKeyReused)`. Returns the tasks in batch order.
+    fn create_tasks(
+        &self,
+        board: &BoardId,
+        actor: &Actor,
+        specs: Vec<NewTaskSpec>,
+        key: Option<IdempotencyKey>,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Vec<Task>, StoreError>> + Send;
+
+    /// The task `id` of `board`.
+    fn get_task(
+        &self,
+        board: &BoardId,
+        id: &TaskId,
+    ) -> impl Future<Output = Result<Task, StoreError>> + Send;
+
+    /// Tasks matching `filter`, oldest first (creation order, never wall-clock time). An
+    /// `after` that is not a task of the board is `NotFound` (`Entity::Task`).
+    fn list_tasks(
+        &self,
+        board: &BoardId,
+        filter: &TaskFilter,
+    ) -> impl Future<Output = Result<Vec<Task>, StoreError>> + Send;
+
+    /// Never waits. In one transaction: first expires every overdue claim on the board
+    /// (`expire`, recording `task.expired`, or `task.blocked` on the third), then claims the
+    /// oldest ready task that matches `filter` and is for nobody or for the actor
+    /// (`task.claimed`). `None` when there is none.
+    fn claim_next(
+        &self,
+        board: &BoardId,
+        actor: &Actor,
+        filter: &TaskFilter,
+        lease_ms: i64,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<Task>, StoreError>> + Send;
+
+    /// Applies `change.action` by `actor` to task `id`, in one transaction: an overdue claim on
+    /// it is expired first; then `transition` decides. When it records an event, also in order:
+    /// the note as a reply by the actor (`message.replied`), the audit row, and, if the task just
+    /// ended, `dependent_move` for each waiting dependent (`task.ready` or `task.blocked`). A
+    /// heartbeat or a replay records nothing and posts no note. The store fills
+    /// `TaskAction::Unblock`'s dependency states itself; what the caller passes is ignored.
+    fn act(
+        &self,
+        board: &BoardId,
+        id: &TaskId,
+        actor: &Actor,
+        change: TaskChange,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Task, StoreError>> + Send;
+
+    /// Expires every overdue claim on every board that is not archived, as `claim_next` does
+    /// first, and returns the tasks it changed.
+    fn expire_overdue(
+        &self,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Vec<(BoardId, TaskId)>, StoreError>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_follows_the_message_rules() {
+        assert!(NewNote::new("done".into(), vec![]).is_ok());
+        assert_eq!(
+            NewNote::new(String::new(), vec![]),
+            Err(CoreError::EmptyText)
+        );
+        assert!(NewNote::new("x".repeat(10_001), vec![]).is_err());
+        let note = NewNote::new("ok".into(), vec![Label::new("k", "v").unwrap()]).unwrap();
+        assert_eq!((note.text(), note.labels().len()), ("ok", 1));
+    }
+}

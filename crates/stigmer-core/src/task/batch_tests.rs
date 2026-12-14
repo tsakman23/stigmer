@@ -173,3 +173,39 @@ fn errors_never_echo_task_text_or_keys() {
         "{msg}"
     );
 }
+
+#[test]
+fn the_fingerprint_tells_every_field_apart() {
+    let base = vec![spec("a", &[]), spec("b", &["a"])];
+    assert_eq!(batch_fingerprint(&base), batch_fingerprint(&base.clone()));
+    type Change = Box<dyn Fn(&mut Vec<NewTaskSpec>)>;
+    let variants: Vec<Change> = vec![
+        Box::new(|b| b[0].key = Some("z".into())),
+        Box::new(|b| b[0].key = None),
+        Box::new(|b| b[0].channel = ChannelPath::new("eng").unwrap()),
+        Box::new(|b| b[0].text.push('!')),
+        Box::new(|b| b[0].labels.push(Label::new("k", "v").unwrap())),
+        Box::new(|b| b[1].depends_on = vec![existing(1)]),
+        Box::new(|b| b[1].depends_on.clear()),
+        Box::new(|b| b[0].assignee = Some(crate::Principal::new("bob").unwrap())),
+        Box::new(|b| b.swap(0, 1)),
+        Box::new(|b| {
+            b.pop();
+        }),
+    ];
+    for (n, change) in variants.iter().enumerate() {
+        let mut other = base.clone();
+        change(&mut other);
+        assert_ne!(
+            batch_fingerprint(&base),
+            batch_fingerprint(&other),
+            "variant {n}"
+        );
+    }
+    // Field boundaries cannot be shifted: text "ab" + no labels differs from text "a" + more.
+    let mut x = spec("a", &[]);
+    x.text = "1:b".into();
+    let mut y = spec("a", &[]);
+    y.text = "1".into();
+    assert_ne!(batch_fingerprint(&[x]), batch_fingerprint(&[y]));
+}
