@@ -47,3 +47,8 @@ impl Fixture for SqliteFixture {
 async fn sqlite_store_passes_conformance_suite() {
     stigmer_store_conformance::run_all(&SqliteFixture::default()).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sqlite_store_passes_task_suite() {
+    stigmer_store_conformance::run_task_suite(&SqliteFixture::default()).await;
+}

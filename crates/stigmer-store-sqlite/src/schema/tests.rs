@@ -497,11 +497,13 @@ async fn v9_database_upgrades_to_v10_with_an_empty_sessions_table_and_old_rows_u
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 10);
+    assert_eq!(version, MIGRATIONS.len() as i64);
     let after = dump_tables(&conn);
-    let sessions = ("sessions".to_owned(), Vec::new());
     let mut expected = before.clone();
-    expected.push(sessions);
+    // Migration 10's table, and migration 11's (tasks), all empty.
+    for table in ["sessions", "task_batches", "task_deps", "tasks"] {
+        expected.push((table.to_owned(), Vec::new()));
+    }
     expected.sort();
     assert_eq!(after, expected, "every old row kept, one new empty table");
     for index in ["sessions_credential", "sessions_expires"] {
