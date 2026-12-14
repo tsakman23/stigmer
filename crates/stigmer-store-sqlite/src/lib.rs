@@ -2,6 +2,7 @@
 //!
 //! One connection behind a mutex; every database call runs on tokio's blocking pool.
 
+mod append;
 mod boards;
 mod credentials;
 mod events;

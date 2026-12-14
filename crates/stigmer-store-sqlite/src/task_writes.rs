@@ -8,12 +8,13 @@ use stigmer_core::task::{
 use stigmer_core::{BoardId, EventKind, MessageId, NewMessage, Principal, Target};
 use stigmer_store::{Mode, StoreError, TaskChange, TaskFilter};
 
+use crate::append::{append_event, Head, NewEvent};
 use crate::backend;
 use crate::boards::writable_head;
 use crate::credentials::log_in_tx;
 use crate::members::{immediate, mode};
 use crate::notify::Notifier;
-use crate::posts::{append_event, append_message, Head, NewEvent};
+use crate::posts::append_message;
 use crate::task_create::check_assignee;
 use crate::task_rows::{self, bind, bind_value, dep_states};
 
