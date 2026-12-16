@@ -107,6 +107,10 @@ struct ServeArgs {
     /// the token it was started with.
     #[arg(long, default_value_t = DEFAULT_SESSION_MAX.as_secs() / DAY_S, value_parser = clap::value_parser!(u64).range(1..=90))]
     session_max_days: u64,
+    /// Seconds between sweeps that expire overdue task leases (1 or more). A lease is expired
+    /// once it is more than 5 seconds past its end; every server sweeps, safely, in both modes.
+    #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..))]
+    task_sweep_seconds: u64,
     /// How often the TLS files are checked for changes, in ms (for tests).
     #[arg(long, default_value_t = 5_000, hide = true, value_parser = clap::value_parser!(u64).range(1..=3_600_000))]
     tls_reload_interval_ms: u64,
@@ -223,14 +227,14 @@ async fn serve_on<S: Store + IdentityStore + TaskStore>(
     config.trusted_proxies.clone_from(&args.trusted_proxies);
     config.session_idle = Duration::from_secs(args.session_idle_hours * HOUR_S);
     config.session_max = Duration::from_secs(args.session_max_days * DAY_S);
-    if mode == Mode::Network {
-        // Ends with the shutdown signal; local mode has no sessions to sweep.
-        tokio::spawn(janitor::run(
-            Arc::clone(&store),
-            Arc::clone(&config.clock),
-            shutdown_rx.clone(),
-        ));
-    }
+    // The sweeps end with the shutdown signal.
+    janitor::spawn(
+        mode,
+        &store,
+        &config.clock,
+        Duration::from_secs(args.task_sweep_seconds),
+        &shutdown_rx,
+    );
     let app = match mode {
         Mode::Local => router(store, AllowAll, shutdown_rx.clone(), config),
         Mode::Network => router(store, RoleAuthorize, shutdown_rx.clone(), config),
@@ -371,6 +375,30 @@ mod tests {
             DEFAULT_SESSION_MAX
         );
         assert_eq!((args.session_idle_hours, args.session_max_days), (8, 7));
+    }
+
+    fn task_sweep_seconds(flags: &[&str]) -> Result<u64, clap::Error> {
+        let argv = ["stigmerd", "serve"].iter().chain(flags);
+        match Cli::try_parse_from(argv)?.command {
+            Command::Serve(args) => Ok(args.task_sweep_seconds),
+            Command::Admin { .. } => panic!("serve parses as serve"),
+        }
+    }
+
+    #[test]
+    fn the_task_sweep_runs_every_five_seconds_unless_told_otherwise() {
+        assert_eq!(task_sweep_seconds(&[]).unwrap(), 5);
+        assert_eq!(
+            task_sweep_seconds(&["--task-sweep-seconds", "1"]).unwrap(),
+            1
+        );
+        assert_eq!(
+            task_sweep_seconds(&["--task-sweep-seconds", "60"]).unwrap(),
+            60
+        );
+        let zero = task_sweep_seconds(&["--task-sweep-seconds", "0"]).unwrap_err();
+        assert_eq!(zero.kind(), clap::error::ErrorKind::ValueValidation);
+        assert_eq!(zero.exit_code(), 2, "the usual argument error");
     }
 
     #[test]
