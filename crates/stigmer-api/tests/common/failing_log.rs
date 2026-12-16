@@ -12,14 +12,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use stigmer_core::task::{Actor, NewTaskSpec, Task, TaskId};
 use stigmer_core::{
-    BoardId, BoardInfo, ChannelPath, ChannelSummary, Cursor, Event, EventFilter, MessageId,
-    NewMessage, Page, Posted, Principal, PrincipalKind, Role, SessionId, Thread, ThreadSummary,
-    TokenId,
+    BoardId, BoardInfo, ChannelPath, ChannelSummary, Cursor, Event, EventFilter, IdempotencyKey,
+    MessageId, NewMessage, Page, Posted, Principal, PrincipalKind, Role, SessionId, Thread,
+    ThreadSummary, TokenId,
 };
 use stigmer_store::{
     Adoption, ChainReport, Consumed, Credential, EnableAudits, Entity, IdentityStore, Member, Mode,
     NewCredential, NewInvite, NewJoinCredential, SecurityEvent, Session, Store, StoreError,
+    TaskChange, TaskFilter, TaskStore,
 };
 use stigmer_store_sqlite::SqliteStore;
 
@@ -404,5 +406,65 @@ impl IdentityStore for LogFailingStore {
         limit: u32,
     ) -> impl Future<Output = Result<Vec<SecurityEvent>, StoreError>> + Send {
         self.inner.security_log(limit)
+    }
+}
+
+// Tasks pass straight through: the router serves the task routes too.
+impl TaskStore for LogFailingStore {
+    fn create_tasks(
+        &self,
+        board: &BoardId,
+        actor: &Actor,
+        specs: Vec<NewTaskSpec>,
+        key: Option<IdempotencyKey>,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Vec<Task>, StoreError>> + Send {
+        self.inner.create_tasks(board, actor, specs, key, now_ms)
+    }
+
+    fn get_task(
+        &self,
+        board: &BoardId,
+        id: &TaskId,
+    ) -> impl Future<Output = Result<Task, StoreError>> + Send {
+        self.inner.get_task(board, id)
+    }
+
+    fn list_tasks(
+        &self,
+        board: &BoardId,
+        filter: &TaskFilter,
+    ) -> impl Future<Output = Result<Vec<Task>, StoreError>> + Send {
+        self.inner.list_tasks(board, filter)
+    }
+
+    fn claim_next(
+        &self,
+        board: &BoardId,
+        actor: &Actor,
+        filter: &TaskFilter,
+        lease_ms: i64,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<Task>, StoreError>> + Send {
+        self.inner
+            .claim_next(board, actor, filter, lease_ms, now_ms)
+    }
+
+    fn act(
+        &self,
+        board: &BoardId,
+        id: &TaskId,
+        actor: &Actor,
+        change: TaskChange,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Task, StoreError>> + Send {
+        self.inner.act(board, id, actor, change, now_ms)
+    }
+
+    fn expire_overdue(
+        &self,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Vec<(BoardId, TaskId)>, StoreError>> + Send {
+        self.inner.expire_overdue(now_ms)
     }
 }

@@ -106,7 +106,7 @@ where
 }
 
 /// Resolves when the shutdown value changes; never resolves if the sender is gone.
-async fn shutdown_changed(shutdown: &mut watch::Receiver<bool>) {
+pub(crate) async fn shutdown_changed(shutdown: &mut watch::Receiver<bool>) {
     if shutdown.changed().await.is_err() {
         pending::<()>().await;
     }

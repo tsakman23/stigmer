@@ -1640,6 +1640,7 @@ dependencies = [
  "serde_json",
  "stigmer-core",
  "stigmer-store",
+ "stigmer-store-postgres",
  "stigmer-store-sqlite",
  "thiserror",
  "tokio",

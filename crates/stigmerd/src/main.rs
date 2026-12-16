@@ -13,7 +13,7 @@ use clap::{Args, Parser, Subcommand};
 use stigmer_api::{
     router, AllowAll, ApiConfig, IpNet, RoleAuthorize, DEFAULT_SESSION_IDLE, DEFAULT_SESSION_MAX,
 };
-use stigmer_store::{IdentityStore, Mode, Store};
+use stigmer_store::{IdentityStore, Mode, Store, TaskStore};
 use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
 
@@ -187,7 +187,7 @@ async fn serve(args: ServeArgs) -> Result<(), Failure> {
 
 /// Serves `store` until a shutdown signal, then drains; `place` says where the data is and
 /// `secured` whether TLS or a trusted proxy is configured.
-async fn serve_on<S: Store + IdentityStore>(
+async fn serve_on<S: Store + IdentityStore + TaskStore>(
     store: S,
     place: &str,
     args: &ServeArgs,

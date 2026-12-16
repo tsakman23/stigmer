@@ -5,10 +5,13 @@
 
 mod failing_log;
 mod session;
+mod tasks;
 #[allow(unused_imports)]
 pub use failing_log::{JoinAttempt, LogFailingStore};
 #[allow(unused_imports)]
 pub use session::*;
+#[allow(unused_imports)]
+pub use tasks::*;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -94,17 +97,22 @@ pub fn kind_for(role: Role) -> PrincipalKind {
 
 /// Makes `name` a member of `on` with `role` and returns a fresh token for them.
 pub async fn member_token(store: &SqliteStore, on: &BoardId, name: &str, role: Role) -> String {
-    let principal = Principal::new(name).unwrap();
-    store
-        .add_member(on, &principal, kind_for(role), role, NOW)
-        .await
-        .unwrap();
-    credential(store, CredentialScope::Board(on.clone()), name, NOW + DAY).await
+    member_of_kind(store, on, name, kind_for(role), role).await
 }
 
 /// Stores a credential for `name` (membership untouched) and returns the full token.
 pub async fn credential(
     store: &SqliteStore,
+    scope: CredentialScope,
+    name: &str,
+    expires: i64,
+) -> String {
+    credential_in(store, scope, name, expires).await
+}
+
+/// `credential`, on any identity store.
+pub async fn credential_in<S: IdentityStore>(
+    store: &S,
     scope: CredentialScope,
     name: &str,
     expires: i64,

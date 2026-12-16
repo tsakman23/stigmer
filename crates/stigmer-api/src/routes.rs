@@ -15,7 +15,9 @@ use axum::{Extension, Json, Router};
 use stigmer_core::{
     BoardId, BoardInfo, ErrorCode, NewMessage, PostRequest, Posted, Principal, Target,
 };
-use stigmer_store::{CredentialScope, IdentityStore, Mode, SecurityEvent, Store, StoreError};
+use stigmer_store::{
+    CredentialScope, IdentityStore, Mode, SecurityEvent, Store, StoreError, TaskStore,
+};
 use tokio::sync::{watch, Semaphore};
 
 use crate::admin_routes;
@@ -29,6 +31,7 @@ use crate::join_routes;
 use crate::ratelimit::FailureLimiter;
 use crate::read_routes;
 use crate::session_routes;
+use crate::task_routes;
 use crate::viewer;
 
 /// Largest accepted request body.
@@ -65,7 +68,7 @@ impl<S, A: Clone> Clone for AppState<S, A> {
 ///
 /// `config.mode` decides authentication; pass `AllowAll` in local mode and `RoleAuthorize` in
 /// network mode.
-pub fn router<S: Store + IdentityStore, A: Authorize>(
+pub fn router<S: Store + IdentityStore + TaskStore, A: Authorize>(
     store: Arc<S>,
     authz: A,
     shutdown: watch::Receiver<bool>,
@@ -95,6 +98,7 @@ pub fn router<S: Store + IdentityStore, A: Authorize>(
         .merge(join_routes::authenticated::<S, A>())
         .merge(read_routes::authenticated::<S, A>())
         .merge(session_routes::authenticated::<S, A>())
+        .merge(task_routes::authenticated::<S, A>())
         .route("/v1/boards/{board}/messages", post(post_message::<S, A>))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -251,7 +255,11 @@ pub(crate) fn reader(headers: &HeaderMap) -> Result<Principal, ApiError> {
 
 /// The author of a post. In network mode it is the credential's principal and `X-Stigmer-As`
 /// is ignored; in local mode the header is required.
-fn author(mode: Mode, who: &Authenticated, headers: &HeaderMap) -> Result<Principal, ApiError> {
+pub(crate) fn author(
+    mode: Mode,
+    who: &Authenticated,
+    headers: &HeaderMap,
+) -> Result<Principal, ApiError> {
     match mode {
         Mode::Network => Ok(who.principal.clone()),
         Mode::Local => principal_header(headers)?
@@ -279,6 +287,18 @@ pub(crate) fn parse_limit(raw: Option<&str>, default: u32) -> Result<u32, ApiErr
     }
 }
 
+/// The `Idempotency-Key` header as sent, if any; checking it is the caller's job.
+pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<Option<String>, ApiError> {
+    headers
+        .get("idempotency-key")
+        .map(|v| {
+            v.to_str()
+                .map(str::to_owned)
+                .map_err(|_| ApiError::invalid_input("Idempotency-Key is not valid text"))
+        })
+        .transpose()
+}
+
 async fn post_message<S: Store, A: Authorize>(
     State(state): State<AppState<S, A>>,
     Extension(who): Extension<Authenticated>,
@@ -288,14 +308,7 @@ async fn post_message<S: Store, A: Authorize>(
 ) -> Result<(StatusCode, Json<Posted>), ApiError> {
     let board = authorize_board(&state, &who, Action::Post, &path_or_400(path)?).await?;
     let author = author(state.config.mode, &who, &headers)?;
-    let key = headers
-        .get("idempotency-key")
-        .map(|v| {
-            v.to_str()
-                .map(str::to_owned)
-                .map_err(|_| ApiError::invalid_input("Idempotency-Key is not valid text"))
-        })
-        .transpose()?;
+    let key = idempotency_key(&headers)?;
     let bytes = body.map_err(|e| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
             ApiError::new(ErrorCode::TooLarge, "request body too large")

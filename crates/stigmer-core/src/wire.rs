@@ -69,6 +69,15 @@ pub enum ErrorCode {
     BoardArchived,
     /// The request body stalled: nothing arrived for longer than the server's body read timeout.
     RequestTimeout,
+    /// The task is already claimed by someone else (409).
+    TaskClaimed,
+    /// The caller's claim on the task has ended or was taken over: its epoch is old, its lease ran
+    /// out, or the task was cancelled or blocked (409).
+    StaleClaim,
+    /// The task's state does not allow the action (409).
+    WrongState,
+    /// Only a person can do this, such as clearing an approval block (403).
+    NeedsHuman,
     /// A code this version does not know. Only ever produced by deserializing a newer
     /// server's response; servers never send it.
     #[serde(other)]
@@ -321,6 +330,10 @@ mod tests {
             (ErrorCode::RateLimited, "rate_limited"),
             (ErrorCode::BoardArchived, "board_archived"),
             (ErrorCode::RequestTimeout, "request_timeout"),
+            (ErrorCode::TaskClaimed, "task_claimed"),
+            (ErrorCode::StaleClaim, "stale_claim"),
+            (ErrorCode::WrongState, "wrong_state"),
+            (ErrorCode::NeedsHuman, "needs_human"),
         ] {
             assert_eq!(serde_json::to_string(&code).unwrap(), format!("\"{name}\""));
             assert_eq!(
