@@ -79,3 +79,10 @@ Recorded while building the Postgres store (T3), before any release carried this
 - **A lazy expiry inside `act` is rolled back when the action is then refused.** `act` first records the expiry of an overdue claim on the task, then asks the rules; a refused action rolls back the whole transaction, expiry included. The expiry is not lost: the sweep or the next claim records it.
 - **The sweep reports the first failure last.** `expire_overdue` sweeps every board in its own transaction and returns the first failing board's error only after the others are done (their expiries commit and wake waiters).
 - **What "a server killed mid-lease" covers so far.** The store tests drop the handle that took the claim and sweep through another handle on the same database; they do not kill a process. A real process kill is part of the M3 exit test (T9).
+
+## Amendments before release (M3 T4)
+
+Recorded while building the web API (T4), before any release carried this ADR:
+
+- **Four new error codes on the wire.** `stale_claim` (409: the caller's claim ended, by an old epoch, a lease that ran out, a cancel or a block, or a takeover), `wrong_state` (409: the task's state does not allow the action), `needs_human` (403: only a person may clear this block) and `task_claimed` (409: someone else holds the task). `task_claimed` is reserved: no route produces it until a claim-by-id route exists, since claiming the next task answers no task instead. Older clients read all four as an unknown code.
+- **No write rate limit of their own.** Task routes have no per-route write rate limit beyond what every board route has: the failed-authentication limiter and, for a claim that waits, the open-wait cap it shares with the events wait (`--max-waits`). A member can therefore create and act on tasks as fast as the server answers, within the per-board limit of 1,000 open tasks.
