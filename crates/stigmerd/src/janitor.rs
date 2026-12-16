@@ -116,6 +116,9 @@ async fn every<F, Fut>(
 }
 
 #[cfg(test)]
+mod loop_tests;
+
+#[cfg(test)]
 mod task_tests;
 
 #[cfg(test)]
