@@ -11,11 +11,13 @@ use stigmer_core::BoardId;
 use stigmer_store::{Store, StoreError, TaskChange, TaskStore};
 
 use crate::fixture::Fixture;
-use crate::support::{fail, ok, LONG};
+use crate::support::{fail, ok, yield_times, LONG, YIELDS};
 use crate::tasks_support::{agent, claim_ok, create_one, head_of, reload, spec, DEAD, NOW};
 
-/// A wait on handle `a`, blocked before anything happens, wakes for a claim through handle `b`
-/// (on Postgres only NOTIFY can wake it: the fixture's safety poll is hourly).
+/// A wait on handle `a` wakes for a claim through handle `b` (on Postgres only NOTIFY can wake
+/// it: the fixture's safety poll is hourly), whether the claim lands before the waiter
+/// subscribes, while it does or after: every number of yields up to `YIELDS`, then once with
+/// the waiter known to be blocked.
 pub(crate) async fn a_wait_wakes_for_a_claim_on_the_other_handle<X: Fixture>(fixture: &X)
 where
     X::Store: TaskStore,
@@ -24,12 +26,39 @@ where
     let a = Arc::new(fixture.fresh().await);
     let b = fixture.second_handle(&a).await;
     let main = BoardId::main();
-    create_one(&b, &main, &agent("lead"), spec("eng", "x"), SCENARIO).await;
-    let head = head_of(&b, &main, SCENARIO)
-        .await
-        .unwrap_or_else(|| fail(format_args!("{SCENARIO}: a head after the create")));
+    let lead = agent("lead");
+    let ready_head = |text: String| {
+        let (b, main, lead) = (&b, &main, &lead);
+        async move {
+            create_one(b, main, lead, spec("eng", &text), SCENARIO).await;
+            head_of(b, main, SCENARIO)
+                .await
+                .unwrap_or_else(|| fail(format_args!("{SCENARIO}: a head after the create")))
+        }
+    };
+    for yields in 0..=YIELDS {
+        let head = ready_head(format!("after {yields} yields")).await;
+        let waiter = {
+            let a = Arc::clone(&a);
+            tokio::spawn(async move { a.wait_past(&BoardId::main(), Some(&head), LONG).await })
+        };
+        yield_times(yields).await;
+        assert!(
+            !waiter.is_finished(),
+            "{SCENARIO}: nothing claimed yet ({yields} yields)"
+        );
+        claim_ok(&b, &main, &agent("w"), NOW, SCENARIO).await;
+        let result = ok(waiter.await, format_args!("{SCENARIO}: waiter task failed"));
+        assert_eq!(
+            result,
+            Ok(true),
+            "{SCENARIO}: a claim through b wakes a ({yields} yields)"
+        );
+    }
+
+    let head = ready_head("blocked".to_owned()).await;
     let waiter = {
-        let (a, head) = (Arc::clone(&a), head.clone());
+        let a = Arc::clone(&a);
         tokio::spawn(async move { a.wait_past(&BoardId::main(), Some(&head), LONG).await })
     };
     // A condition wait, not a sleep: LONG is only an upper bound.
@@ -49,7 +78,11 @@ where
     claim_ok(&b, &main, &agent("w"), NOW, SCENARIO).await;
     let result = ok(waiter.await, format_args!("{SCENARIO}: waiter task failed"));
     let woke_after = claimed_at.elapsed();
-    assert_eq!(result, Ok(true), "{SCENARIO}: a claim through b wakes a");
+    assert_eq!(
+        result,
+        Ok(true),
+        "{SCENARIO}: a claim through b wakes a blocked waiter"
+    );
     assert!(
         woke_after < LONG / 2,
         "{SCENARIO}: woken well before the timeout, after {woke_after:?}"
