@@ -43,10 +43,18 @@ where
             }
         })
         .await;
-        let winners: Vec<Task> = results
-            .into_iter()
-            .filter_map(|r| ok(r, format_args!("{SCENARIO}: claim")))
-            .collect();
+        // A loser gets a clean Ok(None): any error (a backend "changed underneath", a deadlock,
+        // a duplicate sequence) is a failure, not a lost race.
+        let mut winners: Vec<Task> = Vec::new();
+        for (i, result) in results.into_iter().enumerate() {
+            match result {
+                Ok(Some(task)) => winners.push(task),
+                Ok(None) => {}
+                Err(e) => fail(format_args!(
+                    "{SCENARIO}: round {round}: claimer {i} got {e:?}, not a clean Ok(None)"
+                )),
+            }
+        }
         assert_eq!(winners.len(), 1, "{SCENARIO}: round {round}: one winner");
         let winner = &winners[0];
         assert_eq!(
@@ -126,7 +134,10 @@ where
                     // Only a release may answer success: it was done before the takeover and
                     // the task was ready, as the worker asked (ADR 0023, retries).
                     Ok(t) if a == 4 && t.state == TaskState::Ready => {}
-                    other => fail(format_args!("{round}: old worker got {other:?}")),
+                    // Anything else, a backend error included, is not a clean refusal.
+                    other => fail(format_args!(
+                        "{round}: old worker got {other:?}, not a clean StaleClaim"
+                    )),
                 }
                 assert_eq!((&taken.id, taken.claim_epoch), (&task.id, 2), "{round}");
                 let now = reload(&*store, &main, &task, SCENARIO).await;
