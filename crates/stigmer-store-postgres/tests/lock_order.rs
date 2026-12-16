@@ -1,6 +1,6 @@
 //! Multi-row writes on a board lock the board row first and only then its dependent rows
-//! (members, credentials, invites, messages), and single-credential writes lock only their own
-//! row, so mixed writers on one board never deadlock.
+//! (members, credentials, invites, messages, tasks), and single-credential writes lock only their
+//! own row, so mixed writers on one board never deadlock.
 //!
 //! The test runs rounds until about five seconds have passed in total (at least two rounds).
 //! Each round uses a fresh board, because an archive is irreversible: after the first archive a
@@ -8,23 +8,27 @@
 //! for. A round first prepares its board one step at a time (an admin with a credential, and the
 //! invites, members and credentials its operations need), then starts 50 concurrent operations
 //! on that board, alternating between two handles (two pools, as two replicas would have).
-//! Every round mixes all six kinds: posts, joins, credential revocations, member removals,
-//! credential issues and archives with revocation (about eight archives per round, the repeats
-//! idempotent). Every operation must succeed or return its documented conflict; a deadlock
+//! Every round mixes all ten kinds: posts, joins, credential revocations, member removals,
+//! credential issues, archives with revocation (five per round, started last, the repeats
+//! idempotent), and the
+//! task writes (ADR 0023): creates, claims, cancels of a ready task with a waiting dependent (so
+//! the cancel also moves the dependent) and the expiry sweep over a claim prepared overdue. Every operation must succeed or return its documented conflict; a deadlock
 //! (SQLSTATE 40P01) surfaces as a backend error and fails the test. After each round the board
 //! is archived, no credential but the admin's is live, every join that succeeded left a member,
-//! and the chain is valid and counts exactly the posts that succeeded. The time bound only
+//! and the chain is valid up to the head, with at least the posts that succeeded. The time bound only
 //! decides how many rounds run: nothing waits on a timer.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use stigmer_core::task::{Actor, NewTaskSpec, TaskAction, TaskId, TaskRef, MIN_LEASE_MS};
 use stigmer_core::{
     BoardId, ChannelPath, NewMessage, Principal, PrincipalKind, Role, Target, TokenId,
 };
 use stigmer_store::{
-    ChainReport, ConflictKind, CredentialScope, Entity, IdentityStore, NewCredential, NewInvite,
-    NewJoinCredential, SecurityEvent, SecurityEventKind, Store, StoreError,
+    ConflictKind, CredentialScope, Entity, IdentityStore, NewCredential, NewInvite,
+    NewJoinCredential, SecurityEvent, SecurityEventKind, Store, StoreError, TaskChange, TaskFilter,
+    TaskStore,
 };
 use stigmer_store_postgres::testing::{database_url, TestSchema};
 use stigmer_store_postgres::PgStore;
@@ -32,8 +36,49 @@ use stigmer_store_postgres::PgStore;
 const NOW: i64 = 1_700_000_000_000;
 const RUN_FOR: Duration = Duration::from_secs(5);
 const OPS: usize = 50;
-/// Operation kinds; operation `i` of a round is kind `i % KINDS`.
-const KINDS: usize = 6;
+/// Operation kinds; operation `i` of a round is kind [`kind`]`(i)`.
+const KINDS: usize = 10;
+/// The archive kind. A round's last `ARCHIVES` operations archive (started last, so the other
+/// writes contend on the open board first and the last of them still race the archive).
+const ARCHIVE: usize = 5;
+const ARCHIVES: usize = 5;
+
+/// The kind of operation `i`: archives last, the other nine kinds in turn before them.
+fn kind(i: usize) -> usize {
+    if i >= OPS - ARCHIVES {
+        return ARCHIVE;
+    }
+    let k = i % (KINDS - 1);
+    if k >= ARCHIVE {
+        k + 1
+    } else {
+        k
+    }
+}
+/// Long past any lease a round takes, grace included: the sweep's clock.
+const LATE: i64 = NOW + 3_600_000;
+
+fn agent(raw: &str) -> Actor {
+    Actor {
+        principal: name(raw),
+        kind: PrincipalKind::Agent,
+        role: Role::Member,
+    }
+}
+
+fn task_spec(text: &str, after: Option<&TaskId>) -> NewTaskSpec {
+    NewTaskSpec {
+        key: None,
+        channel: ChannelPath::new("work").unwrap(),
+        text: text.to_owned(),
+        labels: vec![],
+        depends_on: after
+            .map(|id| TaskRef::Id(id.clone()))
+            .into_iter()
+            .collect(),
+        assignee: None,
+    }
+}
 
 fn audit(kind: SecurityEventKind, on: &BoardId) -> SecurityEvent {
     SecurityEvent {
@@ -73,8 +118,10 @@ enum Outcome {
 }
 
 /// Prepares round `round` on `board`: an admin with a credential, and for each operation the
-/// invite, member or credential it needs.
-async fn prepare(store: &PgStore, round: usize, board: &BoardId) {
+/// invite, member, credential or task it needs. Returns, per operation, the task a cancel acts
+/// on: ready, created first (so concurrent claims pick these first), each with a waiting
+/// dependent. A claim taken at `NOW` is left for the sweep.
+async fn prepare(store: &PgStore, round: usize, board: &BoardId) -> Vec<Option<TaskId>> {
     store
         .create_board(board, None, audit(SecurityEventKind::BoardCreated, board))
         .await
@@ -86,8 +133,48 @@ async fn prepare(store: &PgStore, round: usize, board: &BoardId) {
     let ann = credential(token(round, 0, 9), board, "ann");
     let issued = audit(SecurityEventKind::MemberTokenIssued, board);
     store.create_credential(ann, issued).await.unwrap();
+    let lead = agent("lead");
+    let mut targets = vec![None; OPS];
+    for (i, target) in targets.iter_mut().enumerate() {
+        if kind(i) == 8 {
+            let dep = store
+                .create_tasks(board, &lead, vec![task_spec("dep", None)], None, NOW)
+                .await
+                .unwrap()
+                .remove(0);
+            let next = task_spec("next", Some(&dep.id));
+            store
+                .create_tasks(board, &lead, vec![next], None, NOW)
+                .await
+                .unwrap();
+            *target = Some(dep.id);
+        }
+    }
     for i in 0..OPS {
-        match i % KINDS {
+        match kind(i) {
+            9 => {
+                // The newest task, so the claims of the round pick the cancel targets first.
+                let spec = task_spec(&format!("overdue {i}"), None);
+                store
+                    .create_tasks(board, &lead, vec![spec], None, NOW)
+                    .await
+                    .unwrap();
+                let id = targets.iter().flatten().count();
+                let held = store
+                    .claim_next(
+                        board,
+                        &agent("sleeper"),
+                        &TaskFilter::default(),
+                        MIN_LEASE_MS,
+                        NOW,
+                    )
+                    .await
+                    .unwrap();
+                assert!(
+                    held.is_some(),
+                    "round {round}: a claim to sweep ({id} targets)"
+                );
+            }
             1 => {
                 let invite = NewInvite {
                     id: token(round, i, 0),
@@ -114,16 +201,23 @@ async fn prepare(store: &PgStore, round: usize, board: &BoardId) {
             _ => {}
         }
     }
+    targets
 }
 
 /// Runs operation `i` of round `round` on `board` and checks its result is a success or its
-/// documented conflict.
-async fn operate(store: Arc<PgStore>, round: usize, i: usize, board: BoardId) -> Outcome {
+/// documented conflict. `target` is the task a cancel acts on.
+async fn operate(
+    store: Arc<PgStore>,
+    round: usize,
+    i: usize,
+    board: BoardId,
+    target: Option<TaskId>,
+) -> Outcome {
     let refused_as = |result: &StoreError, allowed: &StoreError, what: &str| {
         assert_eq!(result, allowed, "round {round} op {i} ({what})");
     };
     let archived = StoreError::Conflict(ConflictKind::BoardArchived);
-    match i % KINDS {
+    match kind(i) {
         0 => {
             let post = NewMessage {
                 board,
@@ -187,10 +281,45 @@ async fn operate(store: Arc<PgStore>, round: usize, i: usize, board: BoardId) ->
             }
             Outcome::Done
         }
-        _ => {
+        5 => {
             let row = audit(SecurityEventKind::BoardArchived, &board);
             let result = store.archive_board_revoking(&board, row).await;
             assert!(result.is_ok(), "round {round} op {i} (archive): {result:?}");
+            Outcome::Done
+        }
+        6 => {
+            let spec = task_spec(&format!("task {i}"), None);
+            let result = store
+                .create_tasks(&board, &agent("lead"), vec![spec], None, NOW)
+                .await;
+            if let Err(e) = result {
+                refused_as(&e, &archived, "create task");
+            }
+            Outcome::Done
+        }
+        7 => {
+            let me = agent(&format!("w-{i}"));
+            let result = store
+                .claim_next(&board, &me, &TaskFilter::default(), MIN_LEASE_MS, NOW)
+                .await;
+            if let Err(e) = result {
+                refused_as(&e, &archived, "claim");
+            }
+            Outcome::Done
+        }
+        8 => {
+            let id = target.unwrap_or_else(|| panic!("round {round} op {i}: no target"));
+            let cancel = TaskChange::plain(TaskAction::Cancel);
+            let result = store.act(&board, &id, &agent("lead"), cancel, NOW).await;
+            if let Err(e) = result {
+                refused_as(&e, &archived, "cancel");
+            }
+            Outcome::Done
+        }
+        _ => {
+            // Sweeps every board; an archived one (this round's, once archived) is skipped.
+            let result = store.expire_overdue(LATE).await;
+            assert!(result.is_ok(), "round {round} op {i} (sweep): {result:?}");
             Outcome::Done
         }
     }
@@ -215,11 +344,13 @@ async fn lock_order_is_board_then_rows_no_deadlock_under_mixed_load() {
     while round == 0 || started.elapsed() < RUN_FOR {
         round += 1;
         let board = BoardId::new(&format!("load-{round}")).unwrap();
-        prepare(&handles[0], round, &board).await;
-        let tasks: Vec<_> = (0..OPS)
-            .map(|i| {
+        let targets = prepare(&handles[0], round, &board).await;
+        let tasks: Vec<_> = targets
+            .into_iter()
+            .enumerate()
+            .map(|(i, target)| {
                 let store = Arc::clone(&handles[i % handles.len()]);
-                tokio::spawn(operate(store, round, i, board.clone()))
+                tokio::spawn(operate(store, round, i, board.clone(), target))
             })
             .collect();
         let mut posts = 0;
@@ -253,15 +384,16 @@ async fn lock_order_is_board_then_rows_no_deadlock_under_mixed_load() {
                 "round {round}: {who} joined"
             );
         }
-        // Posts kept the chain gapless.
-        assert_eq!(
-            store.verify_chain(&board).await,
-            Ok(ChainReport {
-                valid: true,
-                checked: posts,
-                first_bad_seq: None,
-            }),
-            "round {round}: chain"
+        // Posts and task writes kept the chain gapless, up to the head.
+        let chain = store.verify_chain(&board).await.unwrap();
+        let head = store
+            .head(&board)
+            .await
+            .unwrap()
+            .map_or(0, |c| c.seq().unwrap());
+        assert!(
+            chain.valid && chain.checked == head && chain.checked >= posts,
+            "round {round}: chain {chain:?}, head {head}, {posts} posts"
         );
     }
     assert!(round > 1, "more than one round ran in {RUN_FOR:?}");
