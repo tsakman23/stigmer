@@ -114,16 +114,15 @@ async fn unknown_tasks_and_boards_are_the_same_404s() {
         .await;
         assert_eq!(reply.body, no_task, "{id}");
     }
-    assert_eq!(
-        get(
-            &net,
-            &format!("/v1/boards/main/tasks?after={unknown}"),
-            &ann
-        )
-        .await
-        .body,
-        no_task
-    );
+    // `after` is a paging parameter: unknown or malformed, it is a plain 400, not a 404.
+    for after in [unknown, "not-an-id", "%3Cb%3E"] {
+        let reply = get(&net, &format!("/v1/boards/main/tasks?after={after}"), &ann).await;
+        assert_refused(&reply, StatusCode::BAD_REQUEST, "invalid_input");
+        assert_eq!(
+            reply.json()["error"]["message"],
+            "after must be the id of a task on this board"
+        );
+    }
     let other_board = get(&net, "/v1/boards/other/tasks", &ann).await;
     let other_thread = get(&net, "/v1/boards/other/channels?prefix=eng", &ann).await;
     assert_eq!(other_board.status, StatusCode::NOT_FOUND);

@@ -114,6 +114,9 @@ async fn a_batch_is_created_listed_and_read_without_its_text() {
     );
     let after = format!("?limit=1&after={}", build["id"].as_str().unwrap());
     assert_eq!(ids(&list(&net, &ann, &after).await), [ship["id"].clone()]);
+    // Like the other read routes, `limit` is clamped to 1..=200, not refused.
+    assert_eq!(list(&net, &ann, "?limit=0").await.len(), 1);
+    assert_eq!(list(&net, &ann, "?limit=100000").await.len(), 2);
     for bad in ["?state=sleeping", "?stat=ready", "?limit=x", "?label=nokey"] {
         let reply = get(&net, &format!("/v1/boards/main/tasks{bad}"), &ann).await;
         assert_refused(&reply, StatusCode::BAD_REQUEST, "invalid_input");

@@ -3,12 +3,13 @@
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::{Extension, Json};
-use stigmer_core::task::{Task, TaskState};
-use stigmer_core::{parse_labels, ChannelPath, Principal};
-use stigmer_store::{IdentityStore, Store, TaskFilter, TaskStore};
+use stigmer_core::task::{Task, TaskId, TaskState};
+use stigmer_core::{parse_labels, ChannelPath, MessageId, Principal};
+use stigmer_store::{Entity, IdentityStore, Store, StoreError, TaskFilter, TaskStore};
 
 use super::create::TasksResponse;
 use super::{refused, task_id};
+
 use crate::authz::{Action, Authenticated, Authorize};
 use crate::error::ApiError;
 use crate::routes::{authorize_board, parse_limit, path_or_400, query_or_400, AppState};
@@ -17,7 +18,7 @@ const DEFAULT_LIST_LIMIT: u32 = 100;
 
 /// Tasks oldest first. Query: `state` and `label` (`k=v`) may repeat (a task matches any of
 /// the states and all of the labels), `channel` is a prefix, `for` an assignee, `limit`
-/// (default 100, at most 200) and `after` (the last task id of the previous page). Any other
+/// (default 100, clamped to 1..=200 like the other read routes' limits) and `after` (the last task id of the previous page). Any other
 /// parameter is refused, so a misspelled filter never silently lists everything.
 pub(super) async fn list<S: Store + IdentityStore + TaskStore, A: Authorize>(
     State(state): State<AppState<S, A>>,
@@ -27,7 +28,14 @@ pub(super) async fn list<S: Store + IdentityStore + TaskStore, A: Authorize>(
 ) -> Result<Json<TasksResponse>, ApiError> {
     let board = authorize_board(&state, &who, Action::Read, &path_or_400(path)?).await?;
     let filter = filter(query_or_400(query)?)?;
-    let tasks = state.store.list_tasks(&board, &filter).await?;
+    let tasks = match state.store.list_tasks(&board, &filter).await {
+        // `after` is a paging parameter: one that names no task of the board is a bad request.
+        Err(StoreError::NotFound {
+            entity: Entity::Task,
+            ..
+        }) => return Err(bad_after()),
+        other => other?,
+    };
     Ok(Json(TasksResponse { tasks }))
 }
 
@@ -44,7 +52,7 @@ fn filter(params: Vec<(String, String)>) -> Result<TaskFilter, ApiError> {
             "label" => labels.push(value),
             "for" => filter.assignee = Some(Principal::new(&value).map_err(refused)?),
             "limit" => filter.limit = parse_limit(Some(&value), DEFAULT_LIST_LIMIT)?,
-            "after" => filter.after = Some(task_id(&value)?),
+            "after" => filter.after = Some(after(&value)?),
             _ => {
                 return Err(ApiError::invalid_input(
                     "unknown query parameter; use state, channel, label, for, limit or after",
@@ -54,6 +62,14 @@ fn filter(params: Vec<(String, String)>) -> Result<TaskFilter, ApiError> {
     }
     filter.labels = parse_labels(&labels).map_err(refused)?;
     Ok(filter)
+}
+
+fn after(raw: &str) -> Result<TaskId, ApiError> {
+    MessageId::new(raw).map_err(|_| bad_after())
+}
+
+fn bad_after() -> ApiError {
+    ApiError::invalid_input("after must be the id of a task on this board")
 }
 
 fn state(raw: &str) -> Result<TaskState, ApiError> {
