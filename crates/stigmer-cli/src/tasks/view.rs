@@ -9,10 +9,10 @@ use crate::ctx::Ctx;
 use crate::exit::CliError;
 use crate::render::render_frame;
 
-/// `{"task": Task}`, or `{"task": null}`.
+/// `{"task": Task}`: what claim and every action print with `--json`.
 #[derive(Serialize)]
 pub(crate) struct TaskOutput<'a> {
-    pub(crate) task: Option<&'a Task>,
+    pub(crate) task: &'a Task,
 }
 
 /// `{"tasks": [Task]}`.
@@ -24,7 +24,7 @@ pub(crate) struct TasksOutput<'a> {
 /// Prints `heading` then the task's block, or `{"task": Task}` with `--json`.
 pub(crate) fn emit_task(ctx: &Ctx, heading: &str, task: &Task) -> Result<(), CliError> {
     let text = format!("{heading}{}", render_task(task, now_ms()));
-    ctx.emit(&TaskOutput { task: Some(task) }, &text)
+    ctx.emit(&TaskOutput { task }, &text)
 }
 
 /// Prints a block per task (or `empty`), or `{"tasks": [Task]}` with `--json`.

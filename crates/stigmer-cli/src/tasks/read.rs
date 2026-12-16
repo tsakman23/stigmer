@@ -127,8 +127,10 @@ pub(crate) fn claim(ctx: &Ctx, args: ClaimArgs) -> Result<Exit, CliError> {
     let deadline = Instant::now().checked_add(args.wait);
     let claimed = claim_loop(deadline, |secs| {
         request.wait_seconds = secs;
-        let answer: ClaimResponse = client.post_json_with(&url, &request, None, secs)?;
-        Ok(answer.task)
+        let answer: Result<ClaimResponse, _> = client.post_json_with(&url, &request, None, secs);
+        answer
+            .map(|a| a.task)
+            .map_err(|e| maybe_claimed(e, ctx.who.as_deref()))
     })?;
     let Some(task) = claimed else {
         return Err(nothing_to_claim(args.wait));
@@ -157,6 +159,30 @@ pub(crate) fn claim_loop<T>(
             return Ok(None);
         }
     }
+}
+
+/// A claim whose connection failed once the request may have reached the server (anything but a
+/// refused connection) may have claimed a task. Saying so plainly matters because the CLI does not
+/// retry on purpose: a retry could claim a second task while the first sits held until its lease
+/// ends.
+pub(crate) fn maybe_claimed(err: CliError, who: Option<&str>) -> CliError {
+    if !err.is_transient() || err.code == "unavailable" {
+        return err;
+    }
+    let name = who.unwrap_or("<your name>");
+    CliError::new(
+        err.exit,
+        err.code,
+        format!(
+            "{}; the claim may have succeeded, and it was not retried on purpose (a retry could \
+             claim a second task)",
+            err.message()
+        ),
+        format!(
+            "check with: stigmer tasks list --state claimed (look for \"claimed by: {name}\"), \
+             or let the lease end and the task go back to ready"
+        ),
+    )
 }
 
 /// Exit 3 with the `timeout` code, as a wait that saw nothing.

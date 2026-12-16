@@ -25,33 +25,92 @@ fn a_plan_file_becomes_the_request_body() {
 }
 
 #[test]
-fn plan_file_errors_are_plain_and_never_echo_the_file() {
+fn a_plan_entry_without_a_channel_goes_to_tasks_like_text() {
+    let tasks = parse_plan(br#"[{"text": "only text"}]"#).unwrap();
+    let body = serde_json::to_value(super::plan::CreateRequest { tasks }).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"tasks": [
+            {"channel": "tasks", "text": "only text", "labels": [], "needs": []}
+        ]})
+    );
+}
+
+#[test]
+fn plan_file_errors_name_the_entry_and_field_and_never_echo_the_file() {
     const SECRET: &str = "stg1_SECRET_contents";
-    let cases: [(&str, &str); 9] = [
-        ("not json STG", "not valid JSON"),
-        ("{\"channel\": \"eng\"}", "not an object"),
-        ("[]", "no tasks"),
+    let cases: &[(&str, &str)] = &[
         (
-            "[{\"channel\": \"eng\", \"text\": \"x\", \"STG\": 1}]",
-            "field is missing, unknown",
+            "not json STG",
+            "plan file: not valid JSON (line 1, column 2)",
         ),
         (
-            "[{\"channel\": \"Bad STG\", \"text\": \"x\"}]",
-            "entry 1: channel",
+            r#"{"text": "STG"}"#,
+            "plan file: the top level is not a JSON array",
+        ),
+        (r#""STG""#, "plan file: the top level is not a JSON array"),
+        ("[]", "plan file: no tasks in it"),
+        (
+            r#"[{"text": "x"}, "STG"]"#,
+            "plan file: entry 2: is not an object",
+        ),
+        (r#"[null]"#, "plan file: entry 1: is not an object"),
+        (
+            r#"[{"channel": "eng"}]"#,
+            "plan file: entry 1: text is missing",
         ),
         (
-            "[{\"channel\": \"eng\", \"text\": \"x\"}, {\"channel\": \"eng\", \"text\": \"\"}]",
-            "entry 2: text",
+            r#"[{"text": "x", "STG": 1}]"#,
+            "plan file: entry 1: has a field other than key, channel, text, labels, needs, for",
         ),
         (
-            "[{\"channel\": \"eng\", \"text\": \"x\", \"labels\": [\"STG\"]}]",
-            "entry 1: labels",
+            r#"[{"text": null}]"#,
+            "plan file: entry 1: text must be a string",
         ),
         (
-            "[{\"channel\": \"eng\", \"text\": \"x\", \"for\": \"STG!\"}]",
-            "entry 1: for",
+            r#"[{"text": 7}]"#,
+            "plan file: entry 1: text must be a string",
         ),
-        ("[{\"channel\": \"eng\", \"text\": 7}]", "field is missing"),
+        (
+            r#"[{"text": "x", "channel": null}]"#,
+            "plan file: entry 1: channel must be a string",
+        ),
+        (
+            r#"[{"text": "x", "key": ["STG"]}]"#,
+            "plan file: entry 1: key must be a string",
+        ),
+        (
+            r#"[{"text": "x", "for": {"a": "STG"}}]"#,
+            "plan file: entry 1: for must be a string",
+        ),
+        (
+            r#"[{"text": "x", "labels": "STG"}]"#,
+            "plan file: entry 1: labels must be an array of strings",
+        ),
+        (
+            r#"[{"text": "x", "labels": null}]"#,
+            "plan file: entry 1: labels must be an array of strings",
+        ),
+        (
+            r#"[{"text": "x", "needs": [1]}]"#,
+            "plan file: entry 1: needs must be an array of strings",
+        ),
+        (
+            r#"[{"text": "x", "channel": "Bad STG"}]"#,
+            "plan file: entry 1: channel is not a valid",
+        ),
+        (
+            r#"[{"text": "x"}, {"text": ""}]"#,
+            "plan file: entry 2: text must be 1 to 10000",
+        ),
+        (
+            r#"[{"text": "x", "labels": ["STG"]}]"#,
+            "plan file: entry 1: labels must be at most 32",
+        ),
+        (
+            r#"[{"text": "x", "for": "STG!"}]"#,
+            "plan file: entry 1: for is not a valid name",
+        ),
     ];
     for (raw, expected) in cases {
         let raw = raw.replace("STG", SECRET);

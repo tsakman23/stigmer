@@ -278,8 +278,13 @@ fn single_task_flags_cancel_assign_and_a_replayed_key() {
     assert_eq!(missing_as.code, 2, "{missing_as:?}");
 }
 
+/// A `claim --wait` started before the create returns the task created after it started. The
+/// claim may reach the server before or after the create, so this does not prove the wake order;
+/// the API's tests do (`a_task_landing_during_an_attempt_is_claimed_at_once` and the long-poll
+/// tests), and `a_waiting_claim_holds_its_request_open_and_prints_the_late_answer` proves the
+/// CLI keeps a held claim open.
 #[test]
-fn a_waiting_claim_wakes_when_a_task_is_created() {
+fn a_claim_started_before_a_create_returns_the_task_created_afterwards() {
     let l = Local::new();
     let waiting = Guard::spawn(&mut l.user.cmd(&[
         "--url",

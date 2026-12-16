@@ -1,14 +1,16 @@
 //! `tasks create`: one task from TEXT and flags, or a batch from a plan file.
 //!
-//! A plan file is a JSON array of `{key, channel, text, labels, needs, for}` (`labels` as
-//! `"k=v"` strings, `needs` as keys of the file or task ids). It is checked before any request;
-//! a refusal names the entry and the field, never the file's content.
+//! A plan file is a JSON array of `{key, channel, text, labels, needs, for}` (only `text` is
+//! required; `channel` defaults to `tasks`; `labels` as `"k=v"` strings, `needs` as keys of the
+//! file or task ids). It is checked before any request; a refusal names the entry (counted from 1)
+//! and the field, never the file's content. The shape is read by hand from a JSON value, since
+//! serde's own messages quote the input.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-use serde_json::error::Category;
+use serde::Serialize;
+use serde_json::{Map, Value};
 use stigmer_core::{
     check_text_and_labels, parse_labels, ChannelPath, IdempotencyKey, Label, MessageId, Principal,
     MAX_IDEMPOTENCY_KEY_CHARS,
@@ -27,18 +29,16 @@ pub(crate) const DEFAULT_CHANNEL: &str = "tasks";
 /// How long create retries a network failure (with the same idempotency key).
 const RETRY_FOR: Duration = Duration::from_secs(30);
 
+/// The fields a plan entry may have.
+const FIELDS: [&str; 6] = ["key", "channel", "text", "labels", "needs", "for"];
+
 /// One entry of a plan file, as written.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PlanEntry {
+struct PlanEntry {
     key: Option<String>,
-    channel: String,
+    channel: Option<String>,
     text: String,
-    #[serde(default)]
     labels: Vec<String>,
-    #[serde(default)]
     needs: Vec<String>,
-    #[serde(rename = "for")]
     assignee: Option<String>,
 }
 
@@ -65,27 +65,26 @@ fn plan_error(message: String, next: &str) -> CliError {
 }
 
 const PLAN_HINT: &str = "a plan file is a JSON array of {key, channel, text, labels, needs, for}; \
-labels are \"k=v\" strings; run: stigmer tasks create --help";
+only text is required; labels are \"k=v\" strings; run: stigmer tasks create --help";
 
-/// Parses a plan file's bytes. Errors say where, never what: serde's own messages quote the
-/// input, which is task text.
+/// Parses a plan file's bytes. Errors say where, never what.
 pub(crate) fn parse_plan(raw: &[u8]) -> Result<Vec<TaskInput>, CliError> {
-    let entries: Vec<PlanEntry> = serde_json::from_slice(raw).map_err(|e| {
-        let what = match e.classify() {
-            Category::Data => {
-                "an entry is not an object, or a field is missing, unknown or of the wrong type"
-            }
-            Category::Syntax | Category::Eof | Category::Io => "not valid JSON",
-        };
+    let value: Value = serde_json::from_slice(raw).map_err(|e| {
         plan_error(
             format!(
-                "plan file: {what} (line {}, column {})",
+                "plan file: not valid JSON (line {}, column {})",
                 e.line(),
                 e.column()
             ),
             PLAN_HINT,
         )
     })?;
+    let Value::Array(entries) = value else {
+        return Err(plan_error(
+            "plan file: the top level is not a JSON array of entries".to_owned(),
+            PLAN_HINT,
+        ));
+    };
     if entries.is_empty() {
         return Err(plan_error(
             "plan file: no tasks in it".to_owned(),
@@ -96,17 +95,62 @@ pub(crate) fn parse_plan(raw: &[u8]) -> Result<Vec<TaskInput>, CliError> {
         .into_iter()
         .enumerate()
         .map(|(at, entry)| {
-            check_entry(entry).map_err(|field| {
+            plan_entry(entry).and_then(check_entry).map_err(|field| {
                 plan_error(format!("plan file: entry {}: {field}", at + 1), PLAN_HINT)
             })
         })
         .collect()
 }
 
+/// An entry's fields by name and type; the error names the field, never its value.
+fn plan_entry(value: Value) -> Result<PlanEntry, String> {
+    let Value::Object(mut map) = value else {
+        return Err("is not an object".to_owned());
+    };
+    if map.keys().any(|name| !FIELDS.contains(&name.as_str())) {
+        return Err(format!("has a field other than {}", FIELDS.join(", ")));
+    }
+    Ok(PlanEntry {
+        key: string(&mut map, "key")?,
+        channel: string(&mut map, "channel")?,
+        text: string(&mut map, "text")?.ok_or("text is missing")?,
+        labels: strings(&mut map, "labels")?,
+        needs: strings(&mut map, "needs")?,
+        assignee: string(&mut map, "for")?,
+    })
+}
+
+/// An optional string field; `null` or another type is refused.
+fn string(map: &mut Map<String, Value>, name: &str) -> Result<Option<String>, String> {
+    match map.remove(name) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(format!("{name} must be a string")),
+    }
+}
+
+/// An optional array of strings; `null` or another type is refused.
+fn strings(map: &mut Map<String, Value>, name: &str) -> Result<Vec<String>, String> {
+    let wrong = || format!("{name} must be an array of strings");
+    match map.remove(name) {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .map(|item| match item {
+                Value::String(s) => Ok(s),
+                _ => Err(wrong()),
+            })
+            .collect(),
+        Some(_) => Err(wrong()),
+    }
+}
+
 /// An entry checked with stigmer-core's rules; the error names what is wrong in plain words.
-fn check_entry(entry: PlanEntry) -> Result<TaskInput, &'static str> {
-    let channel = ChannelPath::new(entry.channel.strip_suffix('/').unwrap_or(&entry.channel))
-        .map_err(|_| "channel is not a valid channel (segments of [a-z0-9._-] joined by /)")?;
+fn check_entry(entry: PlanEntry) -> Result<TaskInput, String> {
+    let raw = entry.channel.as_deref().unwrap_or(DEFAULT_CHANNEL);
+    let channel = ChannelPath::new(raw.strip_suffix('/').unwrap_or(raw)).map_err(|_| {
+        "channel is not a valid channel (segments of [a-z0-9._-] joined by /)".to_owned()
+    })?;
     let labels = parse_labels(&entry.labels)
         .map_err(|_| "labels must be at most 32 \"k=v\" strings with valid keys and values")?;
     check_text_and_labels(&entry.text, &labels)
@@ -116,7 +160,7 @@ fn check_entry(entry: PlanEntry) -> Result<TaskInput, &'static str> {
         .as_deref()
         .map(Principal::new)
         .transpose()
-        .map_err(|_| "for is not a valid name ([a-z0-9._-])")?;
+        .map_err(|_| "for is not a valid name ([a-z0-9._-])".to_owned())?;
     Ok(TaskInput {
         key: entry.key,
         channel,

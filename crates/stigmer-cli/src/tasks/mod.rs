@@ -4,9 +4,11 @@
 //! neutraliser inside an untrusted-data frame, and `--json` marks every task and message
 //! `"untrusted": true`. Outputs with `--json`: `create` and `list` print
 //! `{"tasks": [Task]}`, `show` prints `{"task": Task, "root": Message, "replies": [Message]}`,
-//! `claim` and every action print `{"task": Task}`, where Task is the server's task JSON.
+//! `claim` and every action print `{"task": Task}`, where Task is the server's task JSON. A claim
+//! that gets nothing exits 3 and prints no JSON on stdout (the error report goes to stderr).
 
 mod act;
+pub(crate) mod help;
 mod plan;
 mod read;
 mod view;
@@ -30,16 +32,19 @@ use crate::wait::parse_timeout;
 #[derive(Subcommand)]
 pub(crate) enum TasksCommand {
     /// Create a task from TEXT, or a batch from a plan file; prints each task.
+    #[command(after_help = help::CREATE)]
     Create(CreateArgs),
     /// List tasks, oldest first.
     List(ListArgs),
     /// Show a task: its state, then its brief and the replies in its thread, framed.
+    #[command(after_help = help::SHOW)]
     Show {
         /// Task id (msg_...).
         id: String,
     },
     /// Claim the oldest ready task that matches; prints it and its claim epoch. Exit 3 when
     /// none came within --wait.
+    #[command(after_help = help::CLAIM)]
     Claim(ClaimArgs),
     /// Extend your claim's lease.
     Heartbeat {
@@ -115,8 +120,8 @@ pub(crate) struct CreateArgs {
     /// A task (msg_...) that must be done first; repeat for more.
     #[arg(long, value_name = "ID", conflicts_with = "file")]
     pub(crate) needs: Vec<String>,
-    /// A JSON array of {key, channel, text, labels, needs, for}: labels as "k=v" strings, needs
-    /// as keys of the file or task ids.
+    /// A JSON array of {key, channel, text, labels, needs, for}: only text is required, channel
+    /// defaults to tasks, labels are "k=v" strings, needs are keys of the file or task ids.
     #[arg(long, value_name = "FILE")]
     pub(crate) file: Option<PathBuf>,
     /// Idempotency key: retrying with the same key returns the first result (one is made up

@@ -162,6 +162,7 @@ enum Command {
         command: manage::TokenCommand,
     },
     /// The board's tasks: create, list, show, claim and act on them.
+    #[command(after_help = tasks::help::TASKS)]
     Tasks {
         #[command(subcommand)]
         command: tasks::TasksCommand,

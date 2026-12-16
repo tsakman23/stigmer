@@ -223,6 +223,72 @@ fn unblock_help_says_the_approval_gate_is_advisory_in_local_mode() {
 }
 
 #[test]
+fn help_shows_the_worker_loop_a_plan_file_and_the_untrusted_rule() {
+    use clap::CommandFactory;
+    let cli = Cli::command();
+    let tasks = cli.find_subcommand("tasks").unwrap();
+    let after = |c: &clap::Command| c.get_after_help().unwrap().to_string();
+    let top = after(tasks);
+    for needle in [
+        "tasks claim --wait",
+        "tasks show ID",
+        "tasks heartbeat ID --epoch N",
+        "tasks complete ID --epoch N",
+        "untrusted data",
+    ] {
+        assert!(top.contains(needle), "{needle}: {top}");
+    }
+    let create = after(tasks.find_subcommand("create").unwrap());
+    assert!(
+        create.contains(r#""needs": ["schema"]"#) && create.contains(r#""labels": ["area=db"]"#),
+        "{create}"
+    );
+    assert!(create.contains("channel defaults to tasks"), "{create}");
+    // The example is a valid plan file.
+    let start = create.find('[').unwrap();
+    let end = create.find("\n  ]").unwrap() + 4;
+    assert_eq!(
+        super::plan::parse_plan(create[start..end].as_bytes())
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(after(tasks.find_subcommand("claim").unwrap()).contains("may have succeeded"));
+    assert!(after(tasks.find_subcommand("show").unwrap()).contains("untrusted data"));
+}
+
+#[test]
+fn a_claim_cut_off_after_sending_says_it_may_have_succeeded() {
+    use super::read::maybe_claimed;
+    use crate::exit::{CliError, Exit};
+    let lost = maybe_claimed(
+        CliError::new(Exit::Failure, "network", "connection reset", "x"),
+        Some("bot"),
+    );
+    let shown = lost.render(false);
+    assert!(
+        shown.contains("the claim may have succeeded") && shown.contains("not retried on purpose"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("stigmer tasks list --state claimed") && shown.contains("claimed by: bot"),
+        "{shown}"
+    );
+    assert_eq!((lost.exit, lost.code), (Exit::Failure, "network"));
+    // Refused: the request never left, so nothing can have been claimed.
+    let refused = maybe_claimed(
+        CliError::new(Exit::Failure, "unavailable", "refused", "start it"),
+        None,
+    );
+    assert!(!refused.render(false).contains("may have succeeded"));
+    let other = maybe_claimed(
+        CliError::new(Exit::Forbidden, "forbidden", "no", "ask"),
+        None,
+    );
+    assert!(!other.render(false).contains("may have succeeded"));
+}
+
+#[test]
 fn action_bodies_carry_exactly_their_fields() {
     let body = |verb: Verb| verb.request().unwrap();
     let (name, b) = body(Verb::Heartbeat {
