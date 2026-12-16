@@ -8,6 +8,7 @@ use stigmer_core::{parse_labels, Label, Message, MAX_WAIT_SECS};
 
 use super::view::{emit_task, emit_tasks, now_ms, render_task};
 use super::{ClaimArgs, Filter, ListArgs};
+use crate::client::Client;
 use crate::commands::{channel, message_id, principal};
 use crate::ctx::Ctx;
 use crate::exit::{CliError, Exit};
@@ -105,10 +106,28 @@ struct ClaimRequest {
 /// `tasks claim`: claims the oldest matching ready task, waiting up to `--wait` in requests
 /// of at most `MAX_WAIT_SECS`. Nothing within the wait is exit 3, like a wait that times out.
 pub(crate) fn claim(ctx: &Ctx, args: ClaimArgs) -> Result<Exit, CliError> {
+    let (client, _) = ctx.writer("claim")?;
+    let Some(task) = claim_next(ctx, &client, args.filter, args.lease, args.wait)? else {
+        return Err(nothing_to_claim(args.wait));
+    };
+    let heading = format!("claimed {} with epoch {}\n", task.id, task.claim_epoch);
+    emit_task(ctx, &heading, &task)?;
+    Ok(Exit::Ok)
+}
+
+/// Claims the oldest ready task that matches `filter` with `client`, waiting up to `wait`;
+/// `None` when none came. A claim cut off after sending is never retried.
+pub(crate) fn claim_next(
+    ctx: &Ctx,
+    client: &Client,
+    filter: Filter,
+    lease: Option<u64>,
+    wait: Duration,
+) -> Result<Option<Task>, CliError> {
     let Filter {
         channel: c,
         labels: l,
-    } = args.filter;
+    } = filter;
     let filter = ClaimFilter {
         channel: c
             .as_deref()
@@ -117,27 +136,20 @@ pub(crate) fn claim(ctx: &Ctx, args: ClaimArgs) -> Result<Exit, CliError> {
             .map(|p| p.to_string()),
         labels: labels(&l)?,
     };
-    let (client, _) = ctx.writer("claim")?;
     let url = client.board_route("tasks/claim");
     let mut request = ClaimRequest {
         filter,
-        lease_seconds: args.lease,
+        lease_seconds: lease,
         wait_seconds: 0,
     };
-    let deadline = Instant::now().checked_add(args.wait);
-    let claimed = claim_loop(deadline, |secs| {
+    let deadline = Instant::now().checked_add(wait);
+    claim_loop(deadline, |secs| {
         request.wait_seconds = secs;
         let answer: Result<ClaimResponse, _> = client.post_json_with(&url, &request, None, secs);
         answer
             .map(|a| a.task)
             .map_err(|e| maybe_claimed(e, ctx.who.as_deref()))
-    })?;
-    let Some(task) = claimed else {
-        return Err(nothing_to_claim(args.wait));
-    };
-    let heading = format!("claimed {} with epoch {}\n", task.id, task.claim_epoch);
-    emit_task(ctx, &heading, &task)?;
-    Ok(Exit::Ok)
+    })
 }
 
 /// Calls `attempt` with the seconds the server may wait (rounded up, at most

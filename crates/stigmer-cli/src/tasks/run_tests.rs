@@ -1,0 +1,172 @@
+//! Unit tests of `tasks run`: its arguments, the command's environment and exit notes.
+
+use std::os::unix::process::ExitStatusExt;
+use std::process::ExitStatus;
+use std::time::Duration;
+
+use clap::error::ErrorKind;
+use clap::CommandFactory;
+use stigmer_core::task::{Task, DEFAULT_LEASE_MS};
+use stigmer_core::BoardId;
+
+use super::run::child::child_env;
+use super::run::{describe, DEFAULT_LEASE_SECS};
+use super::tests::ID;
+use super::{RunArgs, TasksCommand};
+use crate::{Cli, Command};
+
+fn parse(args: &[&str]) -> Result<RunArgs, clap::Error> {
+    use clap::Parser;
+    let mut all = vec!["stigmer", "tasks", "run"];
+    all.extend_from_slice(args);
+    match Cli::try_parse_from(all)?.command {
+        Command::Tasks {
+            command: TasksCommand::Run(args),
+        } => Ok(args),
+        _ => panic!("not tasks run"),
+    }
+}
+
+fn refused(args: &[&str]) -> ErrorKind {
+    match parse(args) {
+        Ok(_) => panic!("{args:?} parsed"),
+        Err(e) => e.kind(),
+    }
+}
+
+#[test]
+fn the_command_comes_after_the_separator_as_given() {
+    let args = parse(&[
+        "--channel",
+        "eng",
+        "--label",
+        "a=b",
+        "--lease",
+        "1m",
+        "--wait",
+        "10m",
+        "--timeout",
+        "90s",
+        "--",
+        "agent",
+        "--lease",
+        "two words",
+        "--",
+    ])
+    .unwrap();
+    assert_eq!(args.command, ["agent", "--lease", "two words", "--"]);
+    assert_eq!(args.filter.channel.as_deref(), Some("eng"));
+    assert_eq!(args.filter.labels, ["a=b"]);
+    assert_eq!(args.lease, Some(60));
+    assert_eq!(args.wait, Duration::from_secs(600));
+    assert_eq!(args.timeout, Some(Duration::from_secs(90)));
+    let plain = parse(&["--", "agent"]).unwrap();
+    assert_eq!(
+        (plain.lease, plain.wait, plain.timeout),
+        (None, Duration::ZERO, None)
+    );
+}
+
+#[test]
+fn a_missing_command_or_a_bad_value_is_a_usage_error() {
+    assert_eq!(refused(&[]), ErrorKind::MissingRequiredArgument);
+    assert_eq!(refused(&["--"]), ErrorKind::MissingRequiredArgument);
+    assert_eq!(refused(&["agent"]), ErrorKind::UnknownArgument);
+    for bad in [
+        ["--wait", "5x"],
+        ["--lease", "29s"],
+        ["--lease", "2h"],
+        ["--timeout", "0"],
+        ["--timeout", "0s"],
+        ["--timeout", "1.5m"],
+        ["--timeout", "soon"],
+    ] {
+        assert_eq!(
+            refused(&[bad[0], bad[1], "--", "agent"]),
+            ErrorKind::ValueValidation,
+            "{bad:?}"
+        );
+    }
+    assert!(parse(&["--lease", "30s", "--", "agent"]).is_ok());
+    assert!(parse(&["--lease", "1h", "--", "agent"]).is_ok());
+}
+
+#[test]
+fn the_default_lease_is_the_servers() {
+    assert_eq!(
+        i64::try_from(DEFAULT_LEASE_SECS * 1000).unwrap(),
+        DEFAULT_LEASE_MS
+    );
+}
+
+/// A claimed task whose brief marker hides in every text field the task carries.
+fn task() -> Task {
+    serde_json::from_value(serde_json::json!({
+        "id": ID, "channel": "eng", "state": "claimed", "block_reason": null,
+        "creator": "ann", "creator_kind": "human", "assignee": null, "claimed_by": "bot",
+        "claim_epoch": 7, "lease_expires_at_ms": null, "expiries": 0, "depends_on": [],
+        "labels": [{"key": "brief", "value": "MARKER-run-env"}],
+        "revision": 2, "created_at_ms": 0, "updated_at_ms": 0
+    }))
+    .unwrap()
+}
+
+#[test]
+fn the_command_gets_the_task_id_board_and_epoch_and_nothing_else() {
+    let board = BoardId::new("ops").unwrap();
+    let env = child_env(&task(), &board);
+    let pairs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    assert_eq!(
+        pairs,
+        [
+            ("STIGMER_TASK", ID),
+            ("STIGMER_BOARD", "ops"),
+            ("STIGMER_CLAIM_EPOCH", "7")
+        ]
+    );
+    assert!(!format!("{env:?}").contains("MARKER"), "{env:?}");
+}
+
+#[test]
+fn an_exit_note_says_the_status_or_the_signal() {
+    let exited = |code: i32| Ok(ExitStatus::from_raw(code << 8));
+    assert_eq!(
+        describe(&exited(0)),
+        (Some(0), "the command exited with status 0".to_owned())
+    );
+    assert_eq!(
+        describe(&exited(3)),
+        (Some(3), "the command exited with status 3".to_owned())
+    );
+    assert_eq!(
+        describe(&Ok(ExitStatus::from_raw(9))),
+        (None, "the command was killed by signal 9".to_owned())
+    );
+}
+
+#[test]
+fn the_help_names_the_environment_the_rule_and_every_ending() {
+    let mut cli = Cli::command();
+    let help = cli
+        .find_subcommand_mut("tasks")
+        .and_then(|t| t.find_subcommand_mut("run"))
+        .unwrap()
+        .render_long_help()
+        .to_string();
+    for needle in [
+        "STIGMER_TASK",
+        "STIGMER_BOARD",
+        "STIGMER_CLAIM_EPOCH",
+        "untrusted data",
+        "STIGMER_TOKEN",
+        "completed",
+        "failed",
+        "stale_claim",
+        "released",
+        "only while the runner lives",
+        "kill -KILL -- -PID",
+        "while true; do stigmer",
+    ] {
+        assert!(help.contains(needle), "{needle:?} missing from: {help}");
+    }
+}
