@@ -1,5 +1,5 @@
 //! Who may use the task routes: roles and kinds in network mode, the instance credential, no
-//! credential, browser sessions with and without the request token, and local mode.
+//! credential, and local mode. Browser sessions are in `tasks_session.rs`.
 
 mod common;
 
@@ -13,37 +13,6 @@ use stigmer_core::{PrincipalKind, Role};
 use stigmer_store::IdentityStore;
 use stigmer_store_sqlite::SqliteStore;
 use tokio::sync::watch;
-
-/// Every task route, as (method, uri, body), on a task `id` of board `main`.
-fn task_routes(id: &str) -> Vec<(Method, String, Option<Value>)> {
-    let on = |verb: &str| format!("/v1/boards/main/tasks/{id}/{verb}");
-    vec![
-        (
-            Method::POST,
-            tasks_uri("main"),
-            Some(json!({"tasks": [{"channel": "eng", "text": "t"}]})),
-        ),
-        (Method::GET, tasks_uri("main"), None),
-        (Method::GET, format!("/v1/boards/main/tasks/{id}"), None),
-        (
-            Method::POST,
-            "/v1/boards/main/tasks/claim".to_owned(),
-            Some(json!({})),
-        ),
-        (Method::POST, on("heartbeat"), Some(json!({"epoch": 1}))),
-        (Method::POST, on("complete"), Some(json!({"epoch": 1}))),
-        (Method::POST, on("fail"), Some(json!({"epoch": 1}))),
-        (
-            Method::POST,
-            on("block"),
-            Some(json!({"epoch": 1, "reason": "needs_input"})),
-        ),
-        (Method::POST, on("release"), Some(json!({"epoch": 1}))),
-        (Method::POST, on("unblock"), Some(json!({}))),
-        (Method::POST, on("assign"), Some(json!({"to": null}))),
-        (Method::POST, on("cancel"), Some(json!({}))),
-    ]
-}
 
 async fn call(
     net: &Net,
@@ -245,44 +214,6 @@ async fn an_admin_change_to_another_s_task_is_in_the_security_log() {
         StatusCode::FORBIDDEN,
         "forbidden",
     );
-}
-
-#[tokio::test]
-async fn a_browser_session_needs_its_request_token_for_task_writes() {
-    let net = network().await;
-    let ann = member_token(&net.store, &board("main"), "ann", Role::Member).await;
-    let browser = sign_in(&net, &ann).await;
-    let id = one_task(&net.app, &ann, "t").await["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    for (method, uri, body) in task_routes(&id) {
-        let bare = with_cookie(
-            request(method.clone(), &uri, None, body.as_ref()),
-            &browser.cookie,
-        );
-        let reply = send(&net.app, bare).await;
-        if method == Method::GET {
-            assert_eq!(reply.status, StatusCode::OK, "{uri}: {}", reply.body);
-            continue;
-        }
-        assert_refused(&reply, StatusCode::FORBIDDEN, "forbidden");
-        assert_eq!(
-            reply.json()["error"]["message"],
-            "missing or wrong request token"
-        );
-    }
-    let req = with_cookie(
-        request(
-            Method::POST,
-            &tasks_uri("main"),
-            None,
-            Some(&json!({"tasks": [{"channel": "eng", "text": "b"}]})),
-        ),
-        &browser.cookie,
-    );
-    let reply = send(&net.app, with_header(req, "x-stigmer-csrf", &browser.csrf)).await;
-    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
 }
 
 async fn local() -> (axum::Router, Arc<SqliteStore>, watch::Sender<bool>) {

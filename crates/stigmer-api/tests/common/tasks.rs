@@ -87,3 +87,34 @@ pub async fn until(what: &str, mut reached: impl FnMut() -> bool) {
     .await;
     assert!(done.is_ok(), "never reached: {what}");
 }
+
+/// Every task route, as (method, uri, body), on a task `id` of board `main`.
+pub fn task_routes(id: &str) -> Vec<(Method, String, Option<Value>)> {
+    let on = |verb: &str| format!("/v1/boards/main/tasks/{id}/{verb}");
+    vec![
+        (
+            Method::POST,
+            tasks_uri("main"),
+            Some(json!({"tasks": [{"channel": "eng", "text": "t"}]})),
+        ),
+        (Method::GET, tasks_uri("main"), None),
+        (Method::GET, format!("/v1/boards/main/tasks/{id}"), None),
+        (
+            Method::POST,
+            "/v1/boards/main/tasks/claim".to_owned(),
+            Some(json!({})),
+        ),
+        (Method::POST, on("heartbeat"), Some(json!({"epoch": 1}))),
+        (Method::POST, on("complete"), Some(json!({"epoch": 1}))),
+        (Method::POST, on("fail"), Some(json!({"epoch": 1}))),
+        (
+            Method::POST,
+            on("block"),
+            Some(json!({"epoch": 1, "reason": "needs_input"})),
+        ),
+        (Method::POST, on("release"), Some(json!({"epoch": 1}))),
+        (Method::POST, on("unblock"), Some(json!({}))),
+        (Method::POST, on("assign"), Some(json!({"to": null}))),
+        (Method::POST, on("cancel"), Some(json!({}))),
+    ]
+}
