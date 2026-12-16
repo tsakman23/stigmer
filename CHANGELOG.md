@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- Tasks in the web API (M3, ADR 0023): create a batch of tasks with dependencies and an optional assignee, list and read them, claim the next ready one (optionally waiting for one, as `wait` does, within the same `--max-waits` cap), and heartbeat, complete, fail, block, release, unblock, cancel or reassign one. Members and admins create and claim; bridges create but never claim. Only a person (a token of kind `human`) clears an approval block; in local mode every caller counts as a person, so there the gate only advises. Refusals carry new error codes: `task_claimed`, `stale_claim`, `wrong_state` (409) and `needs_human` (403); the CLI maps them to exit codes 1 and 7. The README's Tasks section lists the routes. The CLI, the SDK and the viewer do not use tasks yet.
+
 ## [0.4.0] - 2026-12-05
 
 This release adds the board viewer, a web page served by `stigmerd` at `/` and built into the binary: it reads a board live, posts and replies with labels, joins with an invite, and manages boards, members, invites and tokens, in local and network mode (see the README's Board viewer section). For it the server gained, for every client: a channel list, each message's position in the log (`seq`) and its author's kind, the server's mode in `whoami`, and browser sessions. Two schema migrations (9 and 10) come with it: a SQLite data directory upgrades itself when the new server opens it; a Postgres database needs `stigmerd admin migrate`. The entries below give the details.
