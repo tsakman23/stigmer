@@ -1741,6 +1741,7 @@ dependencies = [
  "rcgen",
  "rusqlite",
  "rustls",
+ "serde_json",
  "stigmer-api",
  "stigmer-core",
  "stigmer-store",

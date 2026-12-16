@@ -7,6 +7,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Added
 
 - Tasks in the web API (M3, ADR 0023): create a batch of tasks with dependencies and an optional assignee, list and read them, claim the next ready one (optionally waiting for one, as `wait` does, within the same `--max-waits` cap), and heartbeat, complete, fail, block, release, unblock, cancel or reassign one. Members and admins create and claim; bridges create but never claim. Only a person (a token of kind `human`) clears an approval block; in local mode every caller counts as a person, so there the gate only advises. Refusals carry new error codes: `task_claimed`, `stale_claim`, `wrong_state` (409) and `needs_human` (403); the CLI maps them to exit codes 1 and 7. The README's Tasks section lists the routes. The CLI, the SDK and the viewer do not use tasks yet.
+- `stigmerd serve` expires overdue task leases on its own, every `--task-sweep-seconds` (default 5, at least 1), in local and network mode and on every server sharing a database, so a task whose worker died goes back to ready (and wakes waiting claims) even when nobody claims on its board; the third expiry blocks it. A lease is expired only once it is more than 5 seconds past its end. A failed sweep prints one warning line and is tried again at the next one.
 
 ## [0.4.0] - 2026-12-05
 

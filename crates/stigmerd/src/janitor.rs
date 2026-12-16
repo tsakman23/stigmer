@@ -1,16 +1,25 @@
-//! The session janitor: deletes expired and revoked browser sessions about once an hour, so the
+//! The janitors: background sweeps that run on a timer until shutdown.
+//!
+//! The session sweep deletes expired and revoked browser sessions about once an hour, so the
 //! sessions table does not grow without bound (ADR 0018). Deleting is housekeeping only: an
 //! expired or revoked session is refused on every request whether or not its row is still there.
+//!
+//! The task sweep expires overdue task leases every `--task-sweep-seconds` (ADR 0023), so a
+//! task whose worker died goes back to ready (or, the third time, to blocked) even when nobody
+//! claims on its board. It runs in both modes and on every server sharing a database: each board
+//! is swept under its own lock, so sweeps on several servers at once are safe, and the expiry
+//! events it writes wake waiting claims the way any other event does.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use stigmer_api::Clock;
-use stigmer_store::{IdentityStore, StoreError};
+use stigmer_store::{IdentityStore, Mode, StoreError, TaskStore};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
-/// How often the janitor sweeps.
+/// How often the session janitor sweeps.
 pub(crate) const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// One sweep: deletes every session that expired or was revoked before `now_ms` and returns how
@@ -19,25 +28,95 @@ pub(crate) async fn sweep<S: IdentityStore>(store: &S, now_ms: i64) -> Result<u6
     store.delete_expired_sessions(now_ms).await
 }
 
-/// Sweeps at once and then every `SWEEP_EVERY` until `shutdown` turns true. A failed sweep is
-/// reported on stderr (the kind of failure only) and retried at the next tick.
+/// One task sweep: expires every overdue lease on every live board as of `now_ms`.
+pub(crate) async fn sweep_tasks<S: TaskStore>(store: &S, now_ms: i64) -> Result<(), StoreError> {
+    store.expire_overdue(now_ms).await.map(drop)
+}
+
+/// Starts the sweeps `mode` needs, each ending with `shutdown`: the task sweep every
+/// `task_every` in both modes, and the session sweep in network mode (local mode has no
+/// sessions).
+pub(crate) fn spawn<S: IdentityStore + TaskStore>(
+    mode: Mode,
+    store: &Arc<S>,
+    clock: &Clock,
+    task_every: Duration,
+    shutdown: &watch::Receiver<bool>,
+) {
+    tokio::spawn(run_tasks(
+        Arc::clone(store),
+        Arc::clone(clock),
+        task_every,
+        shutdown.clone(),
+    ));
+    if mode == Mode::Network {
+        tokio::spawn(run(Arc::clone(store), Arc::clone(clock), shutdown.clone()));
+    }
+}
+
+/// Deletes sessions at once and then every `SWEEP_EVERY` until `shutdown` turns true.
 pub(crate) async fn run<S: IdentityStore>(
     store: Arc<S>,
     clock: Clock,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
 ) {
-    let mut ticks = tokio::time::interval(SWEEP_EVERY);
+    let failed = "stigmerd: warning: deleting expired sessions failed; retrying in an hour";
+    every(SWEEP_EVERY, shutdown, failed, || {
+        let (store, clock) = (Arc::clone(&store), Arc::clone(&clock));
+        async move { sweep(&*store, clock()).await.map(drop) }
+    })
+    .await;
+}
+
+/// Expires overdue task leases at once and then every `period` until `shutdown` turns true.
+pub(crate) async fn run_tasks<S: TaskStore>(
+    store: Arc<S>,
+    clock: Clock,
+    period: Duration,
+    shutdown: watch::Receiver<bool>,
+) {
+    let failed =
+        "stigmerd: warning: expiring overdue task leases failed; retrying at the next sweep";
+    every(period, shutdown, failed, || {
+        let (store, clock) = (Arc::clone(&store), Arc::clone(&clock));
+        async move { sweep_tasks(&*store, clock()).await }
+    })
+    .await;
+}
+
+/// Runs `work` at once and then every `period`, one run at a time (a run that overruns delays
+/// the next tick instead of overlapping it), until `shutdown` turns true, which also ends a run
+/// in progress. A failed run prints `failed` on stderr (never the error, which could quote
+/// stored data) and the next tick tries again.
+async fn every<F, Fut>(
+    period: Duration,
+    mut shutdown: watch::Receiver<bool>,
+    failed: &str,
+    mut work: F,
+) where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<(), StoreError>>,
+{
+    let mut ticks = tokio::time::interval(period);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             _ = shutdown.wait_for(|stop| *stop) => return,
             _ = ticks.tick() => {}
         }
-        if sweep(&*store, clock()).await.is_err() {
-            eprintln!("stigmerd: warning: deleting expired sessions failed; retrying in an hour");
+        tokio::select! {
+            _ = shutdown.wait_for(|stop| *stop) => return,
+            result = work() => {
+                if result.is_err() {
+                    eprintln!("{failed}");
+                }
+            }
         }
     }
 }
+
+#[cfg(test)]
+mod task_tests;
 
 #[cfg(test)]
 mod tests {
