@@ -180,4 +180,6 @@ async fn shutdown_ends_the_wait() {
         () = flip => unreachable!(),
     };
     assert!(matches!(claimed, Claimed::Done(None)));
+    // Answered at once: no claim after the shutdown wake.
+    assert_eq!(queue.attempts(), 1);
 }

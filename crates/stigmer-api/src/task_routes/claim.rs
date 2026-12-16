@@ -183,9 +183,13 @@ where
         if remaining.is_zero() || *shutdown.borrow() {
             return Ok(Claimed::Done(None));
         }
-        tokio::select! {
-            woke = queue.wait_past(head.as_ref(), remaining) => { woke?; }
-            _ = shutdown_changed(&mut shutdown) => {}
+        let shutting_down = tokio::select! {
+            woke = queue.wait_past(head.as_ref(), remaining) => { woke?; false }
+            () = shutdown_changed(&mut shutdown) => *shutdown.borrow(),
+        };
+        // The server is going away: answer at once rather than claim a task nobody will work.
+        if shutting_down {
+            return Ok(Claimed::Done(None));
         }
         if !still_allowed().await? {
             return Ok(Claimed::NoLongerAllowed);
