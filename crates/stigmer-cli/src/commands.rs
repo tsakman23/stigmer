@@ -16,14 +16,14 @@ use crate::render::{render_message, render_preview};
 /// Characters of a thread's root text shown by `read`.
 const PREVIEW_CHARS: usize = 80;
 
-/// Fields of the JSON outputs that hold one message (or thread summary) written by
-/// another party.
-const MESSAGE_FIELDS: [&str; 2] = ["message", "root"];
+/// Fields of the JSON outputs that hold one message, thread summary or task (whose labels are
+/// another party's text) written by another party.
+const MESSAGE_FIELDS: [&str; 3] = ["message", "root", "task"];
 /// Fields of the JSON outputs that hold a list of them.
-const MESSAGE_LIST_FIELDS: [&str; 3] = ["messages", "replies", "threads"];
+const MESSAGE_LIST_FIELDS: [&str; 4] = ["messages", "replies", "threads", "tasks"];
 
-/// Adds `"untrusted": true` to every message object in a top-level JSON output
-/// (`Posted`, `Thread`, `ChannelsResponse`, and the wait and tail outputs), so a
+/// Adds `"untrusted": true` to every message (and task) object in a top-level JSON output
+/// (`Posted`, `Thread`, `ChannelsResponse`, the wait and tail outputs and the task outputs), so a
 /// program reading `--json` sees that the text is data from another party.
 pub(crate) fn mark_untrusted(output: &mut serde_json::Value) {
     let Some(fields) = output.as_object_mut() else {

@@ -112,6 +112,41 @@ impl Client {
         self.finish(self.identify(self.agent.post(url)).send_json(body))
     }
 
+    /// GETs `url` with the query `pairs` (a name may repeat) and decodes the JSON response.
+    pub(crate) fn get_query<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        pairs: &[(&str, String)],
+    ) -> Result<T, CliError> {
+        let mut request = self.identify(self.agent.get(url));
+        for (name, value) in pairs {
+            request = request.query(*name, value);
+        }
+        self.finish(request.call())
+    }
+
+    /// POSTs `body` as JSON with an optional `Idempotency-Key`. A request the server may hold
+    /// for `wait_s` seconds gets that long plus a grace, as an events wait does.
+    pub(crate) fn post_json_with<B: serde::Serialize, T: DeserializeOwned>(
+        &self,
+        url: &str,
+        body: &B,
+        key: Option<&str>,
+        wait_s: u64,
+    ) -> Result<T, CliError> {
+        let mut request = self.identify(self.agent.post(url));
+        if let Some(key) = key {
+            request = request.header("Idempotency-Key", key);
+        }
+        if wait_s > 0 {
+            request = request
+                .config()
+                .timeout_global(Some(Duration::from_secs(wait_s) + WAIT_GRACE))
+                .build();
+        }
+        self.finish(request.send_json(body))
+    }
+
     /// POSTs an empty body to `url` and decodes the JSON response.
     pub(crate) fn post_empty<T: DeserializeOwned>(&self, url: &str) -> Result<T, CliError> {
         self.finish(self.identify(self.agent.post(url)).send_empty())

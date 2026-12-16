@@ -100,7 +100,7 @@ impl FeedArgs {
 
 /// Seconds to ask the server to wait with `remaining` left: rounded up, at most
 /// `MAX_WAIT_SECS`.
-fn chunk_secs(remaining: Duration) -> u64 {
+pub(crate) fn chunk_secs(remaining: Duration) -> u64 {
     let secs = remaining.as_secs();
     let secs = if remaining.subsec_nanos() > 0 {
         secs.saturating_add(1)
