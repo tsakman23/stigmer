@@ -71,11 +71,18 @@ impl Verb {
     /// The holder's actions need the right to claim (never a bridge); the others are open to
     /// anyone who may create tasks, and the task rules decide (creator, admin, person).
     fn authz(self) -> Action {
+        if self.is_holder() {
+            Action::TaskClaim
+        } else {
+            Action::TaskCreate
+        }
+    }
+
+    /// The actions of the worker holding the claim, which present its epoch.
+    fn is_holder(self) -> bool {
         match self {
-            Verb::Heartbeat | Verb::Complete | Verb::Fail | Verb::Block | Verb::Release => {
-                Action::TaskClaim
-            }
-            Verb::Unblock | Verb::Cancel | Verb::Assign => Action::TaskCreate,
+            Verb::Heartbeat | Verb::Complete | Verb::Fail | Verb::Block | Verb::Release => true,
+            Verb::Unblock | Verb::Cancel | Verb::Assign => false,
         }
     }
 
@@ -169,11 +176,7 @@ fn action(verb: Verb, req: ActRequest) -> Result<(TaskAction, Option<NewNote>), 
     )?;
     only(verb, "reason", reason.is_some(), Verb::Block)?;
     only(verb, "to", to.is_some(), Verb::Assign)?;
-    let holder = matches!(
-        verb,
-        Verb::Heartbeat | Verb::Complete | Verb::Fail | Verb::Block | Verb::Release
-    );
-    if !holder && epoch.is_some() {
+    if !verb.is_holder() && epoch.is_some() {
         return Err(ApiError::invalid_input(
             "epoch does not apply to this action",
         ));
