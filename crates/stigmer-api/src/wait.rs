@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use stigmer_core::{BoardId, Cursor, EventFilter, EventsResponse};
 use stigmer_store::{Store, StoreError};
-use tokio::sync::watch;
+
+use crate::error::ApiError;
+use tokio::sync::{watch, Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
 /// What an events read came to.
@@ -105,8 +107,24 @@ where
     }
 }
 
+/// The open-wait slot of a request that may wait (`timeout > 0`), held until its response is
+/// sent or the request is dropped; none for a request that does not wait. 429 when every slot
+/// is taken. The events read and the task claim share the one cap (`Limits::max_waits`).
+pub(crate) fn acquire_wait_slot(
+    waits: &Semaphore,
+    timeout: Duration,
+) -> Result<Option<SemaphorePermit<'_>>, ApiError> {
+    if timeout.is_zero() {
+        return Ok(None);
+    }
+    waits
+        .try_acquire()
+        .map(Some)
+        .map_err(|_| ApiError::rate_limited(1))
+}
+
 /// Resolves when the shutdown value changes; never resolves if the sender is gone.
-async fn shutdown_changed(shutdown: &mut watch::Receiver<bool>) {
+pub(crate) async fn shutdown_changed(shutdown: &mut watch::Receiver<bool>) {
     if shutdown.changed().await.is_err() {
         pending::<()>().await;
     }

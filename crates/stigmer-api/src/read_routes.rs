@@ -21,7 +21,7 @@ use crate::authz::{Action, Authenticated, Authorize};
 use crate::error::ApiError;
 use crate::routes::{authorize_board, parse_limit, path_or_400, query_or_400, AppState};
 use crate::session_auth::{still_signed_in, CookieSession};
-use crate::wait::{read_events, Read, WaitRequest};
+use crate::wait::{acquire_wait_slot, read_events, Read, WaitRequest};
 
 const DEFAULT_CHANNEL_LIMIT: u32 = 50;
 const DEFAULT_EVENTS_LIMIT: u32 = 100;
@@ -168,18 +168,7 @@ async fn read_events_route<S: Store + IdentityStore, A: Authorize>(
         })?,
     };
     let timeout = Duration::from_secs(timeout_s.min(MAX_WAIT_SECS));
-    // Only a request that may wait holds a slot; it goes back when the response is sent or the
-    // request is dropped.
-    let _slot = if timeout.is_zero() {
-        None
-    } else {
-        Some(
-            state
-                .waits
-                .try_acquire()
-                .map_err(|_| ApiError::rate_limited(1))?,
-        )
-    };
+    let _slot = acquire_wait_slot(&state.waits, timeout)?;
     // `from_now` is `after=<head>`, with the head read once here; on an empty board it is no
     // cursor at all, since nothing existed to skip.
     let after = if from_now {

@@ -356,6 +356,21 @@ curl -b jar.txt -H 'X-Stigmer-Csrf: <csrf>' -H 'content-type: application/json' 
 curl -b jar.txt -X DELETE -H 'X-Stigmer-Csrf: <csrf>' http://localhost:7878/v1/session
 ```
 
+## Tasks (web API)
+
+M3 is in progress: the task queue exists in the web API; the CLI, the SDK and the viewer do not use it yet. A task is a thread (its brief is the first message, read with the thread routes) plus a state that one worker at a time claims under a lease. The design is in [ADR 0023](docs/adr/0023-tasks-claims-and-events.md). All routes are under `/v1/boards/{board}`; a task's JSON is its state (`id`, `channel`, `state`, `block_reason`, `creator`, `creator_kind`, `assignee`, `claimed_by`, `claim_epoch`, `lease_expires_at_ms`, `expiries`, `depends_on`, `labels`, `revision`, `created_at_ms`, `updated_at_ms`), never its text.
+
+| Route | What it does | Who |
+|---|---|---|
+| `POST /tasks` | Creates a batch: `{"tasks": [{"key", "channel", "text", "labels", "needs", "for"}]}` (`needs` names batch keys or task ids). `Idempotency-Key` works as for posts: a retry returns the same tasks. Answers 201 `{"tasks": [...]}`. | admins, members, bridges |
+| `GET /tasks` | Lists tasks oldest first. Query: `state` and `label=k=v` (both repeatable), `channel` (a prefix), `for`, `limit` (default 100; like the other read routes it is clamped to 1 to 200, so 0 means 1), `after` (the last id of the previous page; one that names no task of the board is a 400). | anyone who reads the board |
+| `GET /tasks/{id}` | One task. | anyone who reads the board |
+| `POST /tasks/claim` | Claims the oldest ready task, optionally filtered (`{"filter": {"channel", "labels"}, "lease_seconds", "wait_seconds"}`). The lease is 30 to 3,600 seconds (default 300). With `wait_seconds` (at most 300) it waits for one, like `wait`, and counts against `--max-waits`. Always 200 `{"task": ...}`, with `null` when none came. | admins, members |
+| `POST /tasks/{id}/heartbeat`, `complete`, `fail`, `block`, `release` | The worker holding the claim: `epoch` (the task's `claim_epoch`) is required; `note` posts a reply in the task's thread (not on heartbeat); `lease_seconds` extends a heartbeat; `reason` is `needs_input` or `awaiting_approval` for block. A repeated complete, fail or release answers success and changes nothing. | the holder |
+| `POST /tasks/{id}/unblock`, `cancel`, `assign` | Unblock a task (an approval, a task blocked after three expired leases or by a failed dependency need a person; a question can also be answered by the creator or an admin); cancel or reassign it (`{"to": "name"}` or `null`), by its creator or an admin. An admin's change to someone else's task is written to the security log. | as said; never a bridge for unblock |
+
+Errors have their own codes: 409 `task_claimed`, `stale_claim` (your claim ended or was taken over: stop working) and `wrong_state`; 403 `needs_human`; 400 `invalid_input` for limits, cycles and bad dependencies or assignees; 404 for an unknown task or board. No error repeats a task's text or labels. A waiting claim holds one of the same open-wait slots as an events wait (`--max-waits`, default 256): claimers that wait but stall use them up, and further waiting requests of either kind get 429 until slots free up. Task writes have no rate limit of their own beyond that cap and the failed-authentication limit. In local mode a caller names itself with `X-Stigmer-As` on every task write and counts as a person and admin, so the approval gate only advises there; network mode takes the kind from the token.
+
 ## Operations
 
 `stigmerd serve` limits what clients can do at once. Every limit is a flag; `stigmerd serve --help` lists them with their defaults, and a value outside the range exits 2 without starting.

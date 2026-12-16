@@ -2,8 +2,9 @@
 
 use std::future::{ready, Future};
 
+use stigmer_core::task::Actor;
 use stigmer_core::{BoardId, ChannelPath, Principal, PrincipalKind, Role, TokenId};
-use stigmer_store::CredentialScope;
+use stigmer_store::{CredentialScope, Mode};
 use thiserror::Error;
 
 /// Who is calling, as established by authentication.
@@ -47,6 +48,40 @@ pub enum Action {
     ManageMembers,
     /// Create and archive boards.
     ManageBoards,
+    /// Create tasks, and ask to cancel, reassign or unblock one (the task rules decide each).
+    TaskCreate,
+    /// Claim tasks, and heartbeat, complete, fail, block or release a claim. Never a bridge.
+    TaskClaim,
+}
+
+/// Who a task route acts as (ADR 0023): the principal, kind and role the task rules judge.
+///
+/// In network mode all three come from the credential, so the person-only gate (an approval
+/// block, a task blocked for expiries or a failed dependency) holds: only a credential of kind
+/// `human` passes it. In local mode the caller is the `X-Stigmer-As` name (`named`), treated as
+/// a person and admin, because the local session is the person at the keyboard (the plan's
+/// local-mode Decision). An agent on the same machine reaches the same unauthenticated caller, so
+/// in local mode the approval gate is advisory, not a security boundary.
+///
+/// `Denied` for a caller with no board role (the instance credential), which the authorizer
+/// has already refused before any task route gets here.
+pub(crate) fn task_actor(
+    mode: Mode,
+    who: &Authenticated,
+    named: Principal,
+) -> Result<Actor, Denied> {
+    match mode {
+        Mode::Network => Ok(Actor {
+            principal: who.principal.clone(),
+            kind: who.kind,
+            role: who.role.ok_or(Denied)?,
+        }),
+        Mode::Local => Ok(Actor {
+            principal: named,
+            kind: PrincipalKind::Human,
+            role: Role::Admin,
+        }),
+    }
 }
 
 /// The principal may not do this.
@@ -82,8 +117,9 @@ impl Authorize for AllowAll {
 
 /// Network mode's implementation: coarse roles per board.
 ///
-/// A board admin may read, post and manage members on its own board; a member or bridge may
-/// read and post there. The instance credential may manage boards and members anywhere but never
+/// A board admin may read, post, manage members, create and claim tasks on its own board; a
+/// member may read, post, create and claim tasks there; a bridge may read, post and create tasks
+/// but never claim (ADR 0023). The instance credential may manage boards and members anywhere but never
 /// read or post content. A board credential is denied everything outside its board.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RoleAuthorize;
@@ -110,10 +146,21 @@ fn role_allows(who: &Authenticated, action: Action, scope: &Scope<'_>) -> bool {
         }
         (CredentialScope::Board(own), Scope::Board { board, .. }) if own == *board => {
             match who.role {
-                Some(Role::Admin) => {
-                    matches!(action, Action::Read | Action::Post | Action::ManageMembers)
+                Some(Role::Admin) => matches!(
+                    action,
+                    Action::Read
+                        | Action::Post
+                        | Action::ManageMembers
+                        | Action::TaskCreate
+                        | Action::TaskClaim
+                ),
+                Some(Role::Member) => matches!(
+                    action,
+                    Action::Read | Action::Post | Action::TaskCreate | Action::TaskClaim
+                ),
+                Some(Role::Bridge) => {
+                    matches!(action, Action::Read | Action::Post | Action::TaskCreate)
                 }
-                Some(Role::Member | Role::Bridge) => matches!(action, Action::Read | Action::Post),
                 None => false,
             }
         }
@@ -125,11 +172,13 @@ fn role_allows(who: &Authenticated, action: Action, scope: &Scope<'_>) -> bool {
 mod tests {
     use super::*;
 
-    const ALL: [Action; 4] = [
+    const ALL: [Action; 6] = [
         Action::Read,
         Action::Post,
         Action::ManageMembers,
         Action::ManageBoards,
+        Action::TaskCreate,
+        Action::TaskClaim,
     ];
 
     fn who(scope: CredentialScope, role: Option<Role>) -> Authenticated {
@@ -167,12 +216,29 @@ mod tests {
         let admin = who(mine.clone(), Some(Role::Admin));
         assert_eq!(
             allowed(&admin, &on(&main)).await,
-            [Action::Read, Action::Post, Action::ManageMembers]
+            [
+                Action::Read,
+                Action::Post,
+                Action::ManageMembers,
+                Action::TaskCreate,
+                Action::TaskClaim
+            ]
         );
-        for role in [Role::Member, Role::Bridge] {
-            let w = who(mine.clone(), Some(role));
-            assert_eq!(allowed(&w, &on(&main)).await, [Action::Read, Action::Post]);
-        }
+        let member = who(mine.clone(), Some(Role::Member));
+        assert_eq!(
+            allowed(&member, &on(&main)).await,
+            [
+                Action::Read,
+                Action::Post,
+                Action::TaskCreate,
+                Action::TaskClaim
+            ]
+        );
+        let bridge = who(mine.clone(), Some(Role::Bridge));
+        assert_eq!(
+            allowed(&bridge, &on(&main)).await,
+            [Action::Read, Action::Post, Action::TaskCreate]
+        );
         for role in [Role::Admin, Role::Member, Role::Bridge] {
             let w = who(mine.clone(), Some(role));
             assert!(allowed(&w, &on(&other)).await.is_empty(), "{role:?}");

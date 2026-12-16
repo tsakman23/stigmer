@@ -181,6 +181,26 @@ impl CliError {
                 "request_timeout",
                 "the request body arrived too slowly; check the network and retry".into(),
             ),
+            ErrorCode::TaskClaimed => (
+                Exit::Failure,
+                "task_claimed",
+                "someone else holds this task; claim another".into(),
+            ),
+            ErrorCode::StaleClaim => (
+                Exit::Failure,
+                "stale_claim",
+                "your claim on this task ended; stop working on it".into(),
+            ),
+            ErrorCode::WrongState => (
+                Exit::Failure,
+                "wrong_state",
+                "the task's state does not allow that; check it again".into(),
+            ),
+            ErrorCode::NeedsHuman => (
+                Exit::Forbidden,
+                "needs_human",
+                "only a person can do this; ask one".into(),
+            ),
             ErrorCode::Unknown => (
                 Exit::Failure,
                 "unknown",
@@ -250,6 +270,11 @@ mod tests {
         assert_eq!(api(ErrorCode::RequestTimeout).exit.code(), 1);
         assert_eq!(api(ErrorCode::RequestTimeout).code, "request_timeout");
         assert_eq!(api(ErrorCode::InvalidCursor).code, "invalid_cursor");
+        assert_eq!(api(ErrorCode::StaleClaim).exit.code(), 1);
+        assert_eq!(api(ErrorCode::TaskClaimed).exit.code(), 1);
+        assert_eq!(api(ErrorCode::WrongState).exit.code(), 1);
+        assert_eq!(api(ErrorCode::NeedsHuman).exit.code(), 7);
+        assert_eq!(api(ErrorCode::NeedsHuman).code, "needs_human");
     }
 
     #[test]

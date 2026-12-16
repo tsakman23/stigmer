@@ -4,6 +4,7 @@
 //! Details carry public ids, names and the source address only. A secret, a secret hash or a
 //! full token never reaches these constructors.
 
+use stigmer_core::task::TaskId;
 use stigmer_core::{BoardId, Principal, PrincipalKind, Role, SessionId, TokenId};
 use stigmer_store::{SecurityEvent, SecurityEventKind};
 
@@ -62,6 +63,17 @@ impl Audit<'_> {
             board,
             format!("token={token} principal={owner}"),
         )
+    }
+
+    /// An admin's cancel, reassign or unblock of a task that is not theirs (ADR 0023): the kind
+    /// says which; the task's id is public, its text never appears here.
+    pub(crate) fn task_changed(
+        &self,
+        kind: SecurityEventKind,
+        board: &BoardId,
+        task: &TaskId,
+    ) -> SecurityEvent {
+        self.event(kind, board, format!("task={task}"))
     }
 
     pub(crate) fn member_removed(&self, board: &BoardId, member: &Principal) -> SecurityEvent {

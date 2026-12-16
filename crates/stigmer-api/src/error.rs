@@ -4,8 +4,9 @@ use axum::http::header::{RETRY_AFTER, WWW_AUTHENTICATE};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use stigmer_core::task::TaskError;
 use stigmer_core::{CoreError, ErrorBody, ErrorCode, ErrorDetail};
-use stigmer_store::{ConflictKind, StoreError};
+use stigmer_store::{ConflictKind, Entity, StoreError};
 
 use crate::authz::Denied;
 
@@ -72,6 +73,10 @@ impl ApiError {
             ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::BoardArchived => StatusCode::CONFLICT,
             ErrorCode::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
+            ErrorCode::TaskClaimed | ErrorCode::StaleClaim | ErrorCode::WrongState => {
+                StatusCode::CONFLICT
+            }
+            ErrorCode::NeedsHuman => StatusCode::FORBIDDEN,
             // Servers never send Unknown; if one ever reaches here it is a bug.
             ErrorCode::Internal | ErrorCode::Unknown => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -90,6 +95,11 @@ impl From<CoreError> for ApiError {
 impl From<StoreError> for ApiError {
     fn from(err: StoreError) -> Self {
         match err {
+            // A task id comes from the client; the answer does not repeat it.
+            StoreError::NotFound {
+                entity: Entity::Task,
+                ..
+            } => Self::not_found(NO_SUCH_TASK),
             StoreError::NotFound { .. } => Self::not_found(err.to_string()),
             StoreError::InvalidCursor => Self::new(ErrorCode::InvalidCursor, err.to_string()),
             StoreError::Conflict(ConflictKind::BoardArchived) => {
@@ -99,25 +109,76 @@ impl From<StoreError> for ApiError {
                 Self::new(ErrorCode::Conflict, kind.to_string())
             }
             StoreError::Conflict(_) => Self::new(ErrorCode::Conflict, err.to_string()),
-            // shortcut: coarse codes until the task routes (M3 T4) add task_claimed, stale_claim
-            // and the rest.
-            StoreError::Task(ref refusal) => {
-                use stigmer_core::task::TaskError;
-                let code = match refusal {
-                    TaskError::AlreadyClaimed
-                    | TaskError::StaleClaim
-                    | TaskError::WrongState { .. } => ErrorCode::Conflict,
-                    TaskError::NotAllowed
-                    | TaskError::NeedsHuman
-                    | TaskError::BridgeCannotClaim => ErrorCode::Forbidden,
-                    _ => ErrorCode::InvalidInput,
-                };
-                Self::new(code, err.to_string())
-            }
+            StoreError::Task(refusal) => refusal.into(),
             // Backend text may carry SQL or file paths; never send it to a client.
             StoreError::Backend(_) => Self::new(ErrorCode::Internal, "internal error"),
         }
     }
+}
+
+/// The answer to an unknown task, whatever the reason (no such id, or not one of this board).
+pub(crate) const NO_SUCH_TASK: &str = "no such task";
+
+/// A refusal by the task rules (ADR 0023), with its stable code. The messages never repeat task
+/// text, keys, labels or names (`TaskError` promises that; `plain` keeps it for the wrapped
+/// `CoreError`).
+impl From<TaskError> for ApiError {
+    fn from(err: TaskError) -> Self {
+        let code = match err {
+            TaskError::AlreadyClaimed => ErrorCode::TaskClaimed,
+            TaskError::StaleClaim => ErrorCode::StaleClaim,
+            TaskError::WrongState { .. } => ErrorCode::WrongState,
+            TaskError::NeedsHuman => ErrorCode::NeedsHuman,
+            TaskError::NotAllowed | TaskError::BridgeCannotClaim => ErrorCode::Forbidden,
+            TaskError::Invalid { index, ref source } => {
+                return Self::invalid_input(format!("task {index} of the batch: {}", plain(source)))
+            }
+            TaskError::BadLease
+            | TaskError::BadBlockReason
+            | TaskError::EmptyBatch
+            | TaskError::TooMany { .. }
+            | TaskError::BadKey { .. }
+            | TaskError::DuplicateKey { .. }
+            | TaskError::UnknownKey { .. }
+            | TaskError::SelfDependency { .. }
+            | TaskError::DuplicateDependency { .. }
+            | TaskError::Cycle
+            | TaskError::BadDependency { .. }
+            | TaskError::BadAssignee => ErrorCode::InvalidInput,
+        };
+        Self::new(code, err.to_string())
+    }
+}
+
+/// A `CoreError`'s message without the rejected value: some variants quote what the client sent
+/// (a label key, a channel path), and task text and labels are never repeated in an answer.
+pub(crate) fn plain(err: &CoreError) -> String {
+    match err {
+        CoreError::BadLabel(_) => {
+            "invalid label: a key is a-z, 0-9, '.', '_' or '-', and a value is not empty or too long"
+                .to_owned()
+        }
+        CoreError::BadChannel(_) => "invalid channel path".to_owned(),
+        CoreError::BadPrincipal(_) => "invalid principal name".to_owned(),
+        CoreError::BadId(_) | CoreError::DotsOnlyBoard(_) => "invalid id".to_owned(),
+        CoreError::BadIdempotencyKey(_) => "invalid Idempotency-Key".to_owned(),
+        CoreError::BadCursor(_) => "invalid cursor".to_owned(),
+        CoreError::EmptyText
+        | CoreError::TooLong { .. }
+        | CoreError::TooManyLabels { .. }
+        | CoreError::NulCharacter(_)
+        | CoreError::BadToken
+        | CoreError::Entropy(_) => err.to_string(),
+    }
+}
+
+/// A `CoreError` as `From<CoreError>` maps it, with the message from `plain`.
+pub(crate) fn plain_core(err: &CoreError) -> ApiError {
+    let code = match err {
+        CoreError::TooLong { .. } => ErrorCode::TooLarge,
+        _ => ErrorCode::InvalidInput,
+    };
+    ApiError::new(code, plain(err))
 }
 
 impl From<Denied> for ApiError {
@@ -154,18 +215,67 @@ mod tests {
     use stigmer_core::task::{TaskError, TaskState};
 
     #[test]
-    fn task_refusals_map_to_conflict_forbidden_or_invalid_input() {
-        let code = |e: TaskError| ApiError::from(StoreError::Task(e)).code;
-        assert_eq!(code(TaskError::StaleClaim), ErrorCode::Conflict);
-        assert_eq!(code(TaskError::AlreadyClaimed), ErrorCode::Conflict);
+    fn task_refusals_map_to_their_own_codes_and_statuses() {
+        let answer = |e: TaskError| {
+            let err = ApiError::from(StoreError::Task(e));
+            (err.code, err.status())
+        };
         let done = TaskState::Done;
+        let cases = [
+            (TaskError::AlreadyClaimed, ErrorCode::TaskClaimed, 409),
+            (TaskError::StaleClaim, ErrorCode::StaleClaim, 409),
+            (
+                TaskError::WrongState { state: done },
+                ErrorCode::WrongState,
+                409,
+            ),
+            (TaskError::NeedsHuman, ErrorCode::NeedsHuman, 403),
+            (TaskError::NotAllowed, ErrorCode::Forbidden, 403),
+            (TaskError::BridgeCannotClaim, ErrorCode::Forbidden, 403),
+            (TaskError::Cycle, ErrorCode::InvalidInput, 400),
+            (TaskError::BadAssignee, ErrorCode::InvalidInput, 400),
+            (TaskError::BadLease, ErrorCode::InvalidInput, 400),
+            (
+                TaskError::BadDependency { index: 0 },
+                ErrorCode::InvalidInput,
+                400,
+            ),
+        ];
+        for (refusal, code, status) in cases {
+            let what = format!("{refusal:?}");
+            assert_eq!(
+                answer(refusal),
+                (code, StatusCode::from_u16(status).unwrap()),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn refusals_never_repeat_what_the_client_sent() {
+        let sneaky = "<b>\u{202e}evil";
+        for err in [
+            CoreError::BadLabel(format!("invalid key {sneaky:?}")),
+            CoreError::BadChannel(sneaky.to_owned()),
+            CoreError::BadPrincipal(sneaky.to_owned()),
+            CoreError::BadId(sneaky.to_owned()),
+        ] {
+            let batch = ApiError::from(TaskError::Invalid {
+                index: 2,
+                source: err.clone(),
+            });
+            assert!(batch.message.starts_with("task 2 of the batch: "));
+            for message in [batch.message, plain_core(&err).message] {
+                assert!(!message.contains("evil"), "{message}");
+            }
+        }
+        let unknown = ApiError::from(StoreError::NotFound {
+            entity: Entity::Task,
+            id: sneaky.to_owned(),
+        });
         assert_eq!(
-            code(TaskError::WrongState { state: done }),
-            ErrorCode::Conflict
+            (unknown.code, unknown.message.as_str()),
+            (ErrorCode::NotFound, NO_SUCH_TASK)
         );
-        assert_eq!(code(TaskError::NeedsHuman), ErrorCode::Forbidden);
-        assert_eq!(code(TaskError::BridgeCannotClaim), ErrorCode::Forbidden);
-        assert_eq!(code(TaskError::Cycle), ErrorCode::InvalidInput);
-        assert_eq!(code(TaskError::BadAssignee), ErrorCode::InvalidInput);
     }
 }
