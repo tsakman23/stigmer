@@ -10,6 +10,7 @@ mod manage;
 mod neterr;
 mod render;
 mod retry;
+mod tasks;
 mod tls;
 mod wait;
 
@@ -31,13 +32,14 @@ use crate::wait::FeedArgs;
 const EXIT_CODES: &str = "\
 Exit codes:
   0  ok
-  1  failure: network or server error, conflict, archived board or a bad login file
+  1  failure: network or server error, conflict, archived board, a bad login file, or a
+     task refusal (task_claimed, stale_claim: your claim ended, wrong_state)
   2  usage: a wrong command line, or a credential refused over plain http
-  3  wait timed out
+  3  wait timed out, or tasks claim found no task within --wait
   4  not found (an unknown id, or a board your credential cannot see)
   5  invalid input
   6  unauthorized: no valid token; run stigmer join or stigmer login
-  7  forbidden: your role cannot do this
+  7  forbidden: your role cannot do this (needs_human: only a person can)
   8  rate limited: wait the seconds shown, then retry
 
 Credentials: STIGMER_TOKEN, else the login saved by join or login for --url and --board.";
@@ -158,6 +160,11 @@ enum Command {
     Token {
         #[command(subcommand)]
         command: manage::TokenCommand,
+    },
+    /// The board's tasks: create, list, show, claim and act on them.
+    Tasks {
+        #[command(subcommand)]
+        command: tasks::TasksCommand,
     },
     /// Print matching events as they arrive (one JSON object per line with --json).
     Tail {
@@ -281,6 +288,7 @@ fn run(ctx: &Ctx, command: Command) -> Result<Exit, CliError> {
         Command::Members { command } => manage::members(ctx, command),
         Command::Invite { command } => manage::invite(ctx, command),
         Command::Token { command } => manage::token(ctx, command),
+        Command::Tasks { command } => tasks::run(ctx, command),
     }
 }
 
