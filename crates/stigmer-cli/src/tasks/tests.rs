@@ -248,7 +248,7 @@ fn help_shows_the_worker_loop_a_plan_file_and_the_untrusted_rule() {
     let start = create.find('[').unwrap();
     let end = create.find("\n  ]").unwrap() + 4;
     assert_eq!(
-        super::plan::parse_plan(create[start..end].as_bytes())
+        super::plan::parse_plan(&create.as_bytes()[start..end])
             .unwrap()
             .len(),
         2
