@@ -30,7 +30,7 @@ use crate::config::Clock;
 use crate::error::ApiError;
 use crate::routes::{authorize_board, path_or_400, AppState};
 use crate::session_auth::{still_signed_in, CookieSession};
-use crate::wait::shutdown_changed;
+use crate::wait::{acquire_wait_slot, shutdown_changed};
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -84,18 +84,7 @@ pub(super) async fn claim<S: Store + IdentityStore + TaskStore, A: Authorize>(
     };
     let lease_ms = lease_ms(req.lease_seconds)?;
     let timeout = Duration::from_secs(req.wait_seconds.unwrap_or(0).min(MAX_WAIT_SECS));
-    // Only a request that may wait holds a slot; it goes back when the response is sent or the
-    // request is dropped.
-    let _slot = if timeout.is_zero() {
-        None
-    } else {
-        Some(
-            state
-                .waits
-                .try_acquire()
-                .map_err(|_| ApiError::rate_limited(1))?,
-        )
-    };
+    let _slot = acquire_wait_slot(&state.waits, timeout)?;
     let (store, config, caller) = (&*state.store, &*state.config, &who);
     let session = session.as_ref().map(|Extension(s)| &s.id);
     let queue = StoreQueue {
