@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::credentials::sha256_hex;
 use crate::ids::is_slug_char;
 use crate::message::check_text_and_labels;
 use crate::{ChannelPath, Label, Principal};
@@ -86,6 +87,50 @@ pub fn check_batch(specs: &[NewTaskSpec]) -> Result<(), TaskError> {
         return Err(TaskError::Cycle);
     }
     Ok(())
+}
+
+/// A fingerprint of a whole batch request, to tell a retried create from a different one under the
+/// same idempotency key. Every field is length-prefixed, so no two different batches share the
+/// encoding; the store keeps only the sha256 of it.
+pub fn batch_fingerprint(specs: &[NewTaskSpec]) -> String {
+    fn put(out: &mut String, field: &str) {
+        out.push_str(&field.len().to_string());
+        out.push(':');
+        out.push_str(field);
+    }
+    let mut out = String::new();
+    for spec in specs {
+        out.push('T');
+        match &spec.key {
+            Some(key) => put(&mut out, key),
+            None => out.push('-'),
+        }
+        put(&mut out, spec.channel.as_str());
+        put(&mut out, &spec.text);
+        out.push_str(&format!("L{}", spec.labels.len()));
+        for label in &spec.labels {
+            put(&mut out, &label.key);
+            put(&mut out, &label.value);
+        }
+        out.push_str(&format!("D{}", spec.depends_on.len()));
+        for dep in &spec.depends_on {
+            match dep {
+                TaskRef::Id(id) => {
+                    out.push('i');
+                    put(&mut out, id.as_str());
+                }
+                TaskRef::Key(key) => {
+                    out.push('k');
+                    put(&mut out, key);
+                }
+            }
+        }
+        match &spec.assignee {
+            Some(who) => put(&mut out, who.as_str()),
+            None => out.push('-'),
+        }
+    }
+    sha256_hex(out.as_bytes())
 }
 
 /// Kahn's algorithm: a cycle leaves some task whose dependencies never all finish.

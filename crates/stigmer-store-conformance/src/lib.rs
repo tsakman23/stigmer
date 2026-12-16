@@ -34,11 +34,19 @@ mod posts;
 mod reads;
 mod reads_threads;
 mod support;
+mod tasks_actions;
+mod tasks_board;
+mod tasks_claims;
+mod tasks_create;
+mod tasks_edges;
+mod tasks_flow;
+mod tasks_list;
+mod tasks_support;
 mod wait;
 
 use std::future::Future;
 
-use stigmer_store::{IdentityStore, Store};
+use stigmer_store::{IdentityStore, Store, TaskStore};
 
 pub use fixture::Fixture;
 
@@ -58,6 +66,44 @@ where
         fixture::write_summary(&mut std::io::stderr().lock(), X::CROSS_PROCESS_WAKE),
         "conformance: summary line",
     );
+}
+
+/// Runs every task scenario (ADR 0023), claim races first, each against fresh stores from
+/// `fixture`. Kept apart from [`run_all`] so a backend can wire it when it implements
+/// `TaskStore`.
+pub async fn run_task_suite<X>(fixture: &X)
+where
+    X: Fixture,
+    X::Store: TaskStore + IdentityStore,
+{
+    let fresh = || fixture.fresh();
+    tasks_claims::many_claimers_one_winner(fixture).await;
+    tasks_claims::an_expired_worker_never_beats_the_takeover(fixture).await;
+    tasks_edges::concurrent_creates_never_pass_the_open_limit(fixture).await;
+    tasks_edges::create_checks_the_board_before_the_batch(fresh().await).await;
+    tasks_edges::a_bridge_is_refused_before_the_queue_is_read(fresh().await).await;
+    tasks_edges::a_failed_dependency_does_not_cascade(fresh().await).await;
+    tasks_edges::expiry_notes_and_dependents_keep_the_chain(fresh().await).await;
+    tasks_claims::claim_next_expires_overdue_claims_first(fresh().await).await;
+    tasks_claims::expire_overdue_sweeps_live_boards(fresh().await).await;
+    tasks_claims::bridges_and_other_principals_cannot_claim(fresh().await).await;
+    tasks_claims::assignees_must_be_members_and_removed_members_claims_expire(fresh().await).await;
+    tasks_create::create_posts_the_brief_and_reads_back(fresh().await).await;
+    tasks_create::unknown_task_or_another_boards_task_is_not_found(fresh().await).await;
+    tasks_create::a_batch_wires_keys_and_waits_on_its_dependencies(fresh().await).await;
+    tasks_create::a_refused_batch_writes_nothing(fresh().await).await;
+    tasks_create::create_with_a_key_replays_and_refuses_a_changed_request(fresh().await).await;
+    tasks_list::the_open_task_limit_is_checked_at_creation(fresh().await).await;
+    tasks_list::list_tasks_filters_and_pages_in_creation_order(fresh().await).await;
+    tasks_flow::finishing_a_dependency_moves_its_dependents(fresh().await).await;
+    tasks_flow::dependents_move_in_the_same_transaction(fixture).await;
+    tasks_actions::only_a_person_clears_an_approval(fresh().await).await;
+    tasks_actions::cancel_ends_a_lease(fresh().await).await;
+    tasks_actions::a_note_is_a_reply_in_the_tasks_thread(fresh().await).await;
+    tasks_actions::admin_actions_write_their_audit_row(fresh().await).await;
+    tasks_board::an_archived_board_refuses_task_writes(fresh().await).await;
+    tasks_board::each_action_records_its_event_and_the_chain_holds(fresh().await).await;
+    tasks_board::waits_wake_on_task_events(fresh().await).await;
 }
 
 /// Runs every `Store` scenario, each against a fresh store from `factory`.

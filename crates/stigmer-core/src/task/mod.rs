@@ -21,8 +21,8 @@ use thiserror::Error;
 
 use crate::{ChannelPath, CoreError, EventKind, Label, MessageId, Principal, PrincipalKind, Role};
 
-pub use batch::{check_batch, NewTaskSpec, TaskRef};
-pub use rules::{dependent_move, expire, transition};
+pub use batch::{batch_fingerprint, check_batch, NewTaskSpec, TaskRef};
+pub use rules::{check_claimer, dependent_move, expire, transition};
 
 /// A task's id is the id of its thread's root message, the brief.
 pub type TaskId = MessageId;
@@ -248,6 +248,13 @@ pub enum TaskError {
     DuplicateDependency { index: usize },
     #[error("the dependencies in the batch form a cycle")]
     Cycle,
+    #[error(
+        "task {index} of the batch depends on a task that is not on this board or ended failed or \
+         cancelled"
+    )]
+    BadDependency { index: usize },
+    #[error("a task can be assigned only to a current member of the board who may claim tasks")]
+    BadAssignee,
     #[error("task {index} of the batch: {source}")]
     Invalid { index: usize, source: CoreError },
 }

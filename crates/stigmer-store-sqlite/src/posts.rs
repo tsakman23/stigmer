@@ -7,6 +7,7 @@ use stigmer_core::{
 };
 use stigmer_store::{ChainReport, ConflictKind, Entity, Posted, StoreError};
 
+use crate::append::{append_event, Head, NewEvent};
 use crate::boards::writable_head;
 use crate::members;
 use crate::threads::{insert_thread, record_reply};
@@ -31,7 +32,7 @@ struct AuthorStorage {
 
 /// How a new post by `author` on `board` is stored, from the author's membership of the board.
 fn author_storage(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     board: &BoardId,
     author: &Principal,
 ) -> Result<AuthorStorage, StoreError> {
@@ -72,38 +73,37 @@ pub(crate) fn post(conn: &mut Connection, msg: NewMessage) -> Result<Posted, Sto
         .map_err(backend)?;
 
     // First, so an archived board refuses even a retry and no sequence number is read.
-    let (head_seq, head_hash) = writable_head(&tx, &msg.board)?;
+    let (seq, hash) = writable_head(&tx, &msg.board)?;
 
     if let Some(key) = &msg.idempotency_key {
         if let Some(original) = find_keyed(&tx, &msg.board, &msg.author, key)? {
             return replay(&tx, original, &msg);
         }
     }
+    let mut head = Head { seq, hash };
+    let posted = append_message(&tx, &mut head, id, msg, stigmer_core::now_ms())?;
+    tx.commit().map_err(backend)?;
+    Ok(posted)
+}
 
+/// Stores `msg` as message `id` at `at_ms` inside `tx`, appends its `thread.created` or
+/// `message.replied` event and keeps the thread summary in step. No idempotency check.
+pub(crate) fn append_message(
+    tx: &Connection,
+    head: &mut Head,
+    id: MessageId,
+    msg: NewMessage,
+    at_ms: i64,
+) -> Result<Posted, StoreError> {
     let (kind, channel, thread_id) = match msg.target {
         Target::NewThread { channel } => (EventKind::ThreadCreated, channel, id.clone()),
         Target::Reply { thread } => {
-            let channel = thread_root_channel(&tx, &msg.board, &thread)?
+            let channel = thread_root_channel(tx, &msg.board, &thread)?
                 .ok_or_else(|| not_found(Entity::Thread, &thread))?;
             (EventKind::MessageReplied, channel, thread)
         }
     };
-    let seq = head_seq
-        .checked_add(1)
-        .ok_or_else(|| StoreError::Backend("event sequence overflow".into()))?;
-    let at_ms = stigmer_core::now_ms();
-    let hash = event_hash(&HashInput {
-        prev: &head_hash,
-        seq,
-        kind,
-        actor: &msg.author,
-        message_id: &id,
-        thread_id: &thread_id,
-        channel: &channel,
-        at_ms,
-    });
-    let seq_sql = i64::try_from(seq).map_err(backend)?;
-    let storage = author_storage(&tx, &msg.board, &msg.author)?;
+    let storage = author_storage(tx, &msg.board, &msg.author)?;
 
     tx.execute(
         "INSERT INTO messages
@@ -131,46 +131,26 @@ pub(crate) fn post(conn: &mut Connection, msg: NewMessage) -> Result<Posted, Sto
         )
         .map_err(backend)?;
     }
-    tx.execute(
-        "INSERT INTO events (board_id, seq, kind, actor, message_id, thread_id, channel, at_ms, hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        (
-            msg.board.as_str(),
-            seq_sql,
-            kind.as_str(),
-            msg.author.as_str(),
-            id.as_str(),
-            thread_id.as_str(),
-            channel.as_str(),
+    let event = append_event(
+        tx,
+        &msg.board,
+        head,
+        &NewEvent {
+            kind,
+            actor: &msg.author,
+            message_id: &id,
+            thread_id: &thread_id,
+            channel: &channel,
             at_ms,
-            &hash,
-        ),
-    )
-    .map_err(backend)?;
+        },
+    )?;
+    let seq_sql = i64::try_from(event.seq).map_err(backend)?;
     match kind {
         EventKind::ThreadCreated => insert_thread(
-            &tx, &msg.board, &thread_id, &channel, &msg.text, seq_sql, at_ms,
+            tx, &msg.board, &thread_id, &channel, &msg.text, seq_sql, at_ms,
         )?,
-        _ => record_reply(&tx, &msg.board, &thread_id, seq_sql, at_ms)?,
+        _ => record_reply(tx, &msg.board, &thread_id, seq_sql, at_ms)?,
     }
-    tx.execute(
-        "UPDATE boards SET head_seq = ?1, head_hash = ?2 WHERE id = ?3",
-        (seq_sql, &hash, msg.board.as_str()),
-    )
-    .map_err(backend)?;
-    tx.commit().map_err(backend)?;
-
-    let event = Event {
-        seq,
-        cursor: Cursor::from_seq(seq),
-        kind,
-        actor: msg.author.clone(),
-        message_id: id.clone(),
-        thread_id: thread_id.clone(),
-        channel: channel.clone(),
-        at_ms,
-        hash,
-    };
     let message = Message {
         id,
         board: msg.board,
@@ -181,7 +161,7 @@ pub(crate) fn post(conn: &mut Connection, msg: NewMessage) -> Result<Posted, Sto
         text: msg.text,
         labels: msg.labels,
         at_ms,
-        seq,
+        seq: event.seq,
     };
     Ok(Posted {
         message,
@@ -193,10 +173,9 @@ pub(crate) fn post(conn: &mut Connection, msg: NewMessage) -> Result<Posted, Sto
 /// The message `author` already posted on `board` under `key`, if any, with the sequence of the
 /// event that recorded it.
 ///
-/// The join to `events` relies on every message having exactly one event (its `thread.created`
-/// or `message.replied` event); the `events_message` index on `(board_id, message_id)` is not
-/// unique, so nothing in the schema enforces that. A future event kind that points at an
-/// existing message must revisit this join: `query_row` would silently take the first matching row.
+/// The join to `events` takes only the message's own event (its `thread.created` or
+/// `message.replied`), as does `replay`. Defensive: task events (ADR 0023) also point at a
+/// task's brief, but a brief carries no idempotency key, so no failure was observed without it.
 fn find_keyed(
     tx: &Transaction<'_>,
     board: &BoardId,
@@ -208,6 +187,7 @@ fn find_keyed(
             "SELECT m.id, m.channel, m.thread_id, m.at_ms, e.seq, m.author_principal_kind
                FROM messages m
                JOIN events e ON e.board_id = m.board_id AND e.message_id = m.id
+                             AND e.kind IN ('thread.created', 'message.replied')
              WHERE m.board_id = ?1 AND m.author = ?2 AND m.idempotency_key = ?3",
             (board.as_str(), author.as_str(), key),
             |row| {
@@ -278,7 +258,8 @@ fn replay(
     let mut stmt = tx
         .prepare(
             "SELECT seq, kind, actor, message_id, thread_id, channel, at_ms, hash
-             FROM events WHERE board_id = ?1 AND message_id = ?2",
+             FROM events WHERE board_id = ?1 AND message_id = ?2
+               AND kind IN ('thread.created', 'message.replied')",
         )
         .map_err(backend)?;
     let mut rows = stmt
@@ -413,7 +394,7 @@ pub(crate) fn board_head(
 
 /// The channel of thread root `thread` on `board`, or `None` if `thread` is not a root there.
 fn thread_root_channel(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     board: &BoardId,
     thread: &MessageId,
 ) -> Result<Option<ChannelPath>, StoreError> {

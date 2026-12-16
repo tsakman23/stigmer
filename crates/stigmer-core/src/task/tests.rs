@@ -393,3 +393,15 @@ fn state_and_reason_serde_names_are_their_wire_names() {
         assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());
     }
 }
+
+#[test]
+fn only_bridges_are_refused_as_claimers() {
+    assert_eq!(check_claimer(&worker()), Ok(()));
+    assert_eq!(check_claimer(&boss()), Ok(()));
+    for bridge in [
+        actor("relay", PrincipalKind::Bridge, Role::Member),
+        actor("pipe", PrincipalKind::Agent, Role::Bridge),
+    ] {
+        assert_eq!(check_claimer(&bridge), Err(TaskError::BridgeCannotClaim));
+    }
+}

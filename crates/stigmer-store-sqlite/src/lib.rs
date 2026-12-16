@@ -2,6 +2,7 @@
 //!
 //! One connection behind a mutex; every database call runs on tokio's blocking pool.
 
+mod append;
 mod boards;
 mod credentials;
 mod events;
@@ -14,6 +15,10 @@ mod reads;
 mod schema;
 mod second_handle;
 mod sessions;
+mod task_create;
+mod task_rows;
+mod task_writes;
+mod tasks;
 mod threads;
 
 use std::fmt::Display;

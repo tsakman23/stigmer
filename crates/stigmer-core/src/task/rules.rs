@@ -20,9 +20,7 @@ pub fn transition(
     let mut next = task.clone();
     let event = match action {
         TaskAction::Claim { lease_ms } => {
-            if is_bridge(actor) {
-                return Err(TaskError::BridgeCannotClaim);
-            }
+            check_claimer(actor)?;
             if task
                 .assignee
                 .as_ref()
@@ -140,6 +138,16 @@ pub fn transition(
         }
     };
     Ok(changed(next, event, now_ms))
+}
+
+/// Whether `actor` may claim tasks at all: a bridge (by role or by kind) never may. The store asks
+/// this before it looks at the queue, so a bridge learns nothing about it.
+pub fn check_claimer(actor: &Actor) -> Result<(), TaskError> {
+    if is_bridge(actor) {
+        Err(TaskError::BridgeCannotClaim)
+    } else {
+        Ok(())
+    }
 }
 
 /// Ends a claim whose lease ran out more than [`LEASE_GRACE_MS`] ago: back to ready, or

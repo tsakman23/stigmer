@@ -221,10 +221,16 @@ pub enum SecurityEventKind {
     SessionStarted,
     /// A browser session was ended (signed out or ended by the server).
     SessionEnded,
+    /// An admin cancelled a task that was not theirs.
+    TaskCancelled,
+    /// An admin named another assignee for a task that was not theirs.
+    TaskReassigned,
+    /// An admin cleared a block on a task that was not theirs.
+    TaskUnblocked,
 }
 
 impl SecurityEventKind {
-    const ALL: [SecurityEventKind; 14] = [
+    const ALL: [SecurityEventKind; 17] = [
         SecurityEventKind::Join,
         SecurityEventKind::TokenRevoked,
         SecurityEventKind::MemberRemoved,
@@ -239,6 +245,9 @@ impl SecurityEventKind {
         SecurityEventKind::PrincipalsAdopted,
         SecurityEventKind::SessionStarted,
         SecurityEventKind::SessionEnded,
+        SecurityEventKind::TaskCancelled,
+        SecurityEventKind::TaskReassigned,
+        SecurityEventKind::TaskUnblocked,
     ];
 
     /// The stored name, in snake case.
@@ -258,6 +267,9 @@ impl SecurityEventKind {
             SecurityEventKind::PrincipalsAdopted => "principals_adopted",
             SecurityEventKind::SessionStarted => "session_started",
             SecurityEventKind::SessionEnded => "session_ended",
+            SecurityEventKind::TaskCancelled => "task_cancelled",
+            SecurityEventKind::TaskReassigned => "task_reassigned",
+            SecurityEventKind::TaskUnblocked => "task_unblocked",
         }
     }
 
@@ -613,6 +625,9 @@ mod tests {
             (SecurityEventKind::PrincipalsAdopted, "principals_adopted"),
             (SecurityEventKind::SessionStarted, "session_started"),
             (SecurityEventKind::SessionEnded, "session_ended"),
+            (SecurityEventKind::TaskCancelled, "task_cancelled"),
+            (SecurityEventKind::TaskReassigned, "task_reassigned"),
+            (SecurityEventKind::TaskUnblocked, "task_unblocked"),
         ];
         assert_eq!(
             kinds.len(),

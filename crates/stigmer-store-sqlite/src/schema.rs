@@ -55,6 +55,14 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     // secret is stored. The indexes serve ending every session of a credential and the janitor's
     // sweep of expired ones. No backfill: an upgraded data directory has no sessions.
     include_str!("../migrations/0010_sessions.sql"),
+    // 11: tasks (ADR 0023). A task is a thread root (its id is the brief's message id) plus this
+    // record; its labels are the brief's. `created_seq` is the sequence of the brief's event: it
+    // orders listings and "oldest ready first" without wall-clock time. `task_deps` keeps each
+    // task's dependencies in order, indexed by the task depended on so finishing a task finds
+    // its dependents. `task_batches` remembers a keyed create (the sha256 fingerprint of the
+    // request and the ids it made, space-separated in one text column: portable, and only ever
+    // read whole) so a retry replays it. No backfill. Postgres (T3) uses BIGINT for the ms columns.
+    include_str!("../migrations/0011_tasks.sql"),
 ];
 
 /// Brings the database up to the latest schema and makes sure board `main` exists.

@@ -132,10 +132,7 @@ fn set_archived(
 
 /// The head `(seq, hash)` of a board that accepts posts: `NotFound` for an unknown board,
 /// `Conflict(BoardArchived)` for an archived one.
-pub(crate) fn writable_head(
-    tx: &Transaction<'_>,
-    id: &BoardId,
-) -> Result<(u64, String), StoreError> {
+pub(crate) fn writable_head(tx: &Connection, id: &BoardId) -> Result<(u64, String), StoreError> {
     let row: Option<(i64, String, Option<i64>)> = tx
         .query_row(
             "SELECT head_seq, head_hash, archived_at_ms FROM boards WHERE id = ?1",
