@@ -157,11 +157,9 @@ fn summary_from_row(row: &Row) -> Result<ThreadSummary, StoreError> {
 /// id): the message's sequence is its event's. The author's kind is the one stored with the
 /// message (ADR 0017), never the current membership.
 ///
-/// `read_thread`'s joins on these columns rely on every message having exactly one event (its
-/// `thread.created` or `message.replied` event); the `events_message` index on
-/// `(board_id, message_id)` is not unique, so nothing in the schema enforces that. A future event
-/// kind that points at an existing message must revisit them: the root read (`query_opt`) would
-/// fail on a second matching row and a reply would be listed once per event.
+/// `read_thread`'s joins on these columns take only each message's own event (its
+/// `thread.created` or `message.replied`): task events (ADR 0023) also point at a task's brief,
+/// and without the filter the root read (`query_opt`) would fail on a second matching row.
 const MESSAGE_COLUMNS: &str =
     "SELECT m.id, m.board_id, m.channel, m.thread_id, m.author, m.text, m.at_ms, e.seq,
             m.author_principal_kind";
@@ -180,6 +178,7 @@ pub(crate) async fn read_thread(
             &format!(
                 "{MESSAGE_COLUMNS} FROM messages m
                    JOIN events e ON e.board_id = m.board_id AND e.message_id = m.id
+                                 AND e.kind IN ('thread.created', 'message.replied')
                   WHERE m.id = $1 AND m.board_id = $2 AND m.thread_id = m.id"
             ),
             &[&thread.as_str(), &board.as_str()],
@@ -193,6 +192,7 @@ pub(crate) async fn read_thread(
             &format!(
                 "{MESSAGE_COLUMNS} FROM messages m
                    JOIN events e ON e.board_id = m.board_id AND e.message_id = m.id
+                                 AND e.kind IN ('thread.created', 'message.replied')
                   WHERE m.board_id = $1 AND m.thread_id = $2 AND m.id <> m.thread_id
                   ORDER BY e.seq"
             ),

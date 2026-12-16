@@ -41,6 +41,10 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0009_author_principal_kind.sql"),
     // 10: browser sessions, as SQLite's migration 10.
     include_str!("../migrations/0010_sessions.sql"),
+    // 11: tasks (ADR 0023), as SQLite's migration 11: the same tables, columns, CHECKs and
+    // indexes, with `bigint` for every time, sequence and counter, and `task_batches.task_ids`
+    // kept as one space-separated text column so both stores replay a keyed create alike.
+    include_str!("../migrations/0011_tasks.sql"),
 ];
 
 /// Creates the version table if it is missing.
@@ -117,7 +121,7 @@ mod tests {
     #[test]
     fn state_compares_with_the_latest_migration() {
         let need = latest();
-        assert_eq!(need, 10);
+        assert_eq!(need, 11);
         assert_eq!(state(need), SchemaState::Current);
         assert_eq!(state(0), SchemaState::Behind { have: 0, need });
         assert_eq!(state(99), SchemaState::Ahead { have: 99, need });
@@ -143,12 +147,16 @@ mod tests {
     /// before it, as shipped in v0.4.0.
     const V9_FINGERPRINT: u64 = 15_020_524_535_272_089_536;
 
-    /// `fingerprint(MIGRATIONS)` with migration 10 (browser sessions), as shipped in v0.4.0.
+    /// `fingerprint(&MIGRATIONS[..10])`: migration 10 (browser sessions) and those before it, as
+    /// shipped in v0.4.0.
     const V10_FINGERPRINT: u64 = 3_882_265_820_665_053_022;
+
+    /// `fingerprint(MIGRATIONS)` with migration 11 (tasks, ADR 0023).
+    const V11_FINGERPRINT: u64 = 8_399_417_085_342_658_075;
 
     #[test]
     fn migration_files_are_byte_identical_to_the_shipped_sql() {
-        assert_eq!(MIGRATIONS.len(), 10, "a new migration needs a new pin here");
+        assert_eq!(MIGRATIONS.len(), 11, "a new migration needs a new pin here");
         assert_eq!(
             fingerprint(&MIGRATIONS[..8]),
             SHIPPED_V8_FINGERPRINT,
@@ -161,9 +169,14 @@ mod tests {
             "migration 9 is pinned too; add a numbered file instead of editing one"
         );
         assert_eq!(
-            fingerprint(MIGRATIONS),
+            fingerprint(&MIGRATIONS[..10]),
             V10_FINGERPRINT,
             "migration 10 is pinned too; add a numbered file instead of editing one"
+        );
+        assert_eq!(
+            fingerprint(MIGRATIONS),
+            V11_FINGERPRINT,
+            "migration 11 is pinned too; add a numbered file instead of editing one"
         );
     }
 }

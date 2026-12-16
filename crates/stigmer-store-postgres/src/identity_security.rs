@@ -28,6 +28,15 @@ pub(crate) async fn mode(pool: &Pool) -> Result<Mode, StoreError> {
     parse_mode(row.try_get(0).map_err(db)?)
 }
 
+/// The instance mode, read inside `tx` (a task write checking a named assignee).
+pub(crate) async fn mode_in(tx: &tokio_postgres::Transaction<'_>) -> Result<Mode, StoreError> {
+    let row = tx
+        .query_one("SELECT mode FROM instance WHERE id = 1", &[])
+        .await
+        .map_err(db)?;
+    parse_mode(row.try_get(0).map_err(db)?)
+}
+
 /// Moves a local instance to network mode and writes the audit row; `AlreadyNetwork` if it is
 /// there already.
 pub(crate) async fn enable_network_mode(
