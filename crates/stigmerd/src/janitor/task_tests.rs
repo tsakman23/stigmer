@@ -21,13 +21,13 @@ use tower::ServiceExt;
 
 use super::*;
 
-const NOW: i64 = 1_800_000_000_000;
+pub(super) const NOW: i64 = 1_800_000_000_000;
 /// The lease every claim here takes: the shortest allowed.
-const LEASE: i64 = MIN_LEASE_MS;
+pub(super) const LEASE: i64 = MIN_LEASE_MS;
 /// Time after a claim at which its lease is over, grace included.
-const DEAD: i64 = LEASE + LEASE_GRACE_MS + 1;
+pub(super) const DEAD: i64 = LEASE + LEASE_GRACE_MS + 1;
 /// An upper bound for anything that must happen, never a pause.
-const BOUND: Duration = Duration::from_secs(20);
+pub(super) const BOUND: Duration = Duration::from_secs(20);
 
 fn agent(name: &str) -> Actor {
     Actor {
@@ -48,7 +48,7 @@ fn spec(text: &str) -> NewTaskSpec {
     }
 }
 
-async fn create<S: TaskStore>(store: &S, board: &BoardId, text: &str) -> Task {
+pub(super) async fn create<S: TaskStore>(store: &S, board: &BoardId, text: &str) -> Task {
     let mut tasks = store
         .create_tasks(board, &agent("lead"), vec![spec(text)], None, NOW)
         .await
@@ -57,7 +57,7 @@ async fn create<S: TaskStore>(store: &S, board: &BoardId, text: &str) -> Task {
 }
 
 /// `w` claims the oldest ready task on `board` at `at`.
-async fn claim<S: TaskStore>(store: &S, board: &BoardId, at: i64) -> Task {
+pub(super) async fn claim<S: TaskStore>(store: &S, board: &BoardId, at: i64) -> Task {
     store
         .claim_next(board, &agent("w"), &TaskFilter::default(), LEASE, at)
         .await
@@ -66,12 +66,12 @@ async fn claim<S: TaskStore>(store: &S, board: &BoardId, at: i64) -> Task {
 }
 
 /// A new task on `board`, claimed by `w` at `NOW`, whose worker never comes back.
-async fn abandoned<S: TaskStore>(store: &S, board: &BoardId) -> Task {
+pub(super) async fn abandoned<S: TaskStore>(store: &S, board: &BoardId) -> Task {
     create(store, board, "work").await;
     claim(store, board, NOW).await
 }
 
-async fn reload<S: TaskStore>(store: &S, board: &BoardId, task: &Task) -> Task {
+pub(super) async fn reload<S: TaskStore>(store: &S, board: &BoardId, task: &Task) -> Task {
     store.get_task(board, &task.id).await.unwrap()
 }
 
@@ -273,7 +273,7 @@ async fn a_lease_is_expired_only_past_the_grace_however_far_ahead_the_clock() {
     assert_eq!(reload(&store, &main, &task).await.state, TaskState::Ready);
 }
 
-fn audit(kind: SecurityEventKind, board: &BoardId) -> SecurityEvent {
+pub(super) fn audit(kind: SecurityEventKind, board: &BoardId) -> SecurityEvent {
     SecurityEvent {
         at_ms: NOW,
         kind,
@@ -305,6 +305,18 @@ async fn the_sweep_skips_archived_boards() {
     );
 }
 
+/// Gives `task`, in the SQLite database at `path`, a row no valid task could have, so sweeping
+/// its board fails.
+pub(super) fn break_task(path: &std::path::Path, task: &Task) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute(
+            "UPDATE tasks SET creator = 'Not A Name' WHERE id = ?1",
+            [task.id.to_string()],
+        )
+        .unwrap();
+}
+
 #[tokio::test]
 async fn one_failing_board_does_not_stop_the_sweep_of_the_others() {
     let dir = tempfile::tempdir().unwrap();
@@ -321,14 +333,7 @@ async fn one_failing_board_does_not_stop_the_sweep_of_the_others() {
         let task = abandoned(&store, &board).await;
         held.push((board, task));
     }
-    // A row no valid task could have makes board aaa's sweep fail.
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
-            "UPDATE tasks SET creator = 'Not A Name' WHERE id = ?1",
-            [held[0].1.id.to_string()],
-        )
-        .unwrap();
+    break_task(&path, &held[0].1);
     let result = sweep_tasks(&store, NOW + DEAD).await;
     assert!(
         matches!(result, Err(StoreError::Backend(_))),
