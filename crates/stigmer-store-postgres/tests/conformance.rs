@@ -1,4 +1,4 @@
-//! Runs the shared conformance suites (store, identity and cross-instance) against Postgres,
+//! Runs the shared conformance suites (store, identity, cross-instance and tasks) against Postgres,
 //! each store in a schema of its own on the test database (`STIGMER_TEST_DATABASE_URL`).
 
 use std::sync::{Mutex, PoisonError};
@@ -62,4 +62,17 @@ async fn postgres_store_passes_conformance_suite() {
         schemas: Mutex::default(),
     };
     stigmer_store_conformance::run_all(&fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postgres_store_passes_task_suite() {
+    const TEST: &str = "postgres_store_passes_task_suite";
+    let Some(url) = database_url(TEST).unwrap() else {
+        return;
+    };
+    let fixture = PgFixture {
+        url,
+        schemas: Mutex::default(),
+    };
+    stigmer_store_conformance::run_task_suite(&fixture).await;
 }

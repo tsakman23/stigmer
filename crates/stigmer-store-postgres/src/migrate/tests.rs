@@ -1,6 +1,6 @@
 //! Migrations on real schemas at an older version: migration 9 backfills the author's kind from
-//! the members that still exist (ADR 0017); migration 10 adds browser sessions and leaves every
-//! existing row as it was.
+//! the members that still exist (ADR 0017); migrations 10 (browser sessions) and 11 (tasks) add
+//! empty tables and leave every existing row as it was.
 
 use stigmer_core::{
     BoardId, ChannelPath, MessageId, NewMessage, Principal, PrincipalKind, SessionId, Target,
@@ -8,7 +8,7 @@ use stigmer_core::{
 };
 use stigmer_store::{IdentityStore, SecurityEvent, SecurityEventKind, Session, Store};
 
-use crate::schema::{MIGRATIONS, VERSION_TABLE};
+use crate::schema::{latest, MIGRATIONS, VERSION_TABLE};
 use crate::testing::{database_url, TestSchema};
 use crate::{MigrationReport, PgStore};
 
@@ -34,7 +34,7 @@ const V8_MEMBERS: &[(&str, &str, &str)] = &[
 
 /// Applies migrations 1 to 8 as the v0.3.0 server did and writes `V8_MEMBERS` and one thread
 /// root per `V8_MESSAGES` entry, each with its event; returns the message ids in order.
-async fn write_v8_schema(client: &tokio_postgres::Client) -> Vec<MessageId> {
+pub(super) async fn write_v8_schema(client: &tokio_postgres::Client) -> Vec<MessageId> {
     client.batch_execute(VERSION_TABLE).await.unwrap();
     for (version, sql) in (1i32..=8).zip(&MIGRATIONS[..8]) {
         client.batch_execute(sql).await.unwrap();
@@ -116,7 +116,13 @@ async fn v8_schema_migrates_to_v9_and_backfills_the_kind_of_existing_members() {
         .unwrap();
 
     let report = store.migrate().await.unwrap();
-    assert_eq!(report, MigrationReport { from: 8, to: 10 });
+    assert_eq!(
+        report,
+        MigrationReport {
+            from: 8,
+            to: latest()
+        }
+    );
 
     let mut read = Vec::new();
     for (id, (board, author, _)) in ids.iter().zip(V8_MESSAGES) {
@@ -183,13 +189,16 @@ async fn v8_schema_migrates_to_v9_and_backfills_the_kind_of_existing_members() {
     assert!(bad.is_err(), "only a principal kind's wire name is stored");
     assert_eq!(
         store.migrate().await.unwrap(),
-        MigrationReport { from: 10, to: 10 },
+        MigrationReport {
+            from: latest(),
+            to: latest()
+        },
         "a second migrate applies nothing"
     );
 }
 
 /// Every row of every table in the schema, as text, sorted: what an upgrade must keep.
-async fn dump_tables(client: &tokio_postgres::Client) -> Vec<(String, Vec<String>)> {
+pub(super) async fn dump_tables(client: &tokio_postgres::Client) -> Vec<(String, Vec<String>)> {
     let tables: Vec<String> = client
         .query(
             "SELECT table_name::text FROM information_schema.tables
@@ -256,15 +265,24 @@ async fn v9_schema_migrates_to_v10_with_an_empty_sessions_table_and_old_rows_unt
         .unwrap();
 
     let report = store.migrate().await.unwrap();
-    assert_eq!(report, MigrationReport { from: 9, to: 10 });
+    assert_eq!(
+        report,
+        MigrationReport {
+            from: 9,
+            to: latest()
+        }
+    );
 
     let mut expected = before;
-    expected.push(("sessions".to_owned(), Vec::new()));
+    // Migration 10's table, and migration 11's (tasks), all empty.
+    for table in ["sessions", "task_batches", "task_deps", "tasks"] {
+        expected.push((table.to_owned(), Vec::new()));
+    }
     expected.sort();
     assert_eq!(
         dump_tables(&client).await,
         expected,
-        "every old row kept, one new empty table"
+        "every old row kept, the new tables empty"
     );
     for index in ["sessions_credential", "sessions_expires"] {
         let found: i64 = client
@@ -347,7 +365,10 @@ async fn v9_schema_migrates_to_v10_with_an_empty_sessions_table_and_old_rows_unt
     assert_eq!(store.find_session(&session.id).await, Ok(Some(session)));
     assert_eq!(
         store.migrate().await.unwrap(),
-        MigrationReport { from: 10, to: 10 },
+        MigrationReport {
+            from: latest(),
+            to: latest()
+        },
         "a second migrate applies nothing"
     );
 }

@@ -5,22 +5,25 @@
 //! transaction. Writers on one board queue on that lock, in this process or any other, so the
 //! sequence is gapless; a post that fails anywhere rolls back whole and uses no number. Its last
 //! statement before the commit is the NOTIFY that wakes waits on every replica (`listener`).
+//! Task writes (ADR 0023) post their briefs and notes through [`append_message`] under the
+//! same lock.
 
 use deadpool_postgres::Pool;
 use stigmer_core::{
-    event_hash, BoardId, ChannelPath, Cursor, Event, EventKind, HashInput, Label, Message,
-    MessageId, NewMessage, Principal, PrincipalKind, Target,
+    BoardId, ChannelPath, EventKind, Label, Message, MessageId, NewMessage, Principal,
+    PrincipalKind, Target,
 };
 use stigmer_store::{ConflictKind, Entity, Posted, StoreError};
 use tokio_postgres::Transaction;
 
+use crate::append::{append_event, Head, NewEvent};
 use crate::boards::lock_writable_head;
 use crate::chain::{event_from_row, EVENT_COLUMNS};
 use crate::error::{backend, db, not_found};
 use crate::identity_members;
 use crate::listener::notify;
+use crate::pool;
 use crate::threads::{insert_thread, record_reply};
-use crate::{hash, pool};
 
 /// `messages.author_kind` of a post whose author is not a member of the board.
 pub(crate) const LOCAL_AUTHOR_KIND: &str = "local";
@@ -39,7 +42,7 @@ pub(crate) async fn post(pool: &Pool, msg: NewMessage) -> Result<Posted, StoreEr
     let tx = client.transaction().await.map_err(db)?;
 
     // First, so an archived board refuses even a retry and no sequence number is read.
-    let (head_seq, head_hash) = lock_writable_head(&tx, &msg.board).await?;
+    let (seq, hash) = lock_writable_head(&tx, &msg.board).await?;
 
     if let Some(key) = &msg.idempotency_key {
         if let Some(original) = find_keyed(&tx, &msg.board, &msg.author, key).await? {
@@ -48,33 +51,35 @@ pub(crate) async fn post(pool: &Pool, msg: NewMessage) -> Result<Posted, StoreEr
             return Ok(replayed);
         }
     }
+    let mut head = Head { seq, hash };
+    let board = msg.board.clone();
+    let posted = append_message(&tx, &mut head, id, msg, stigmer_core::now_ms()).await?;
+    // Inside the transaction: delivered to listeners only if, and once, the post commits.
+    notify(&tx, &board, head.seq).await?;
+    tx.commit().await.map_err(db)?;
+    Ok(posted)
+}
 
+/// Stores `msg` as message `id` at `at_ms` inside `tx`, appends its `thread.created` or
+/// `message.replied` event and keeps the thread summary in step. No idempotency check, no
+/// NOTIFY: the caller holds the board's row lock and notifies before its commit.
+pub(crate) async fn append_message(
+    tx: &Transaction<'_>,
+    head: &mut Head,
+    id: MessageId,
+    msg: NewMessage,
+    at_ms: i64,
+) -> Result<Posted, StoreError> {
     let (kind, channel, thread_id) = match msg.target {
         Target::NewThread { channel } => (EventKind::ThreadCreated, channel, id.clone()),
         Target::Reply { thread } => {
-            let channel = thread_root_channel(&tx, &msg.board, &thread)
+            let channel = thread_root_channel(tx, &msg.board, &thread)
                 .await?
                 .ok_or_else(|| not_found(Entity::Thread, &thread))?;
             (EventKind::MessageReplied, channel, thread)
         }
     };
-    let seq = head_seq
-        .checked_add(1)
-        .ok_or_else(|| StoreError::Backend("event sequence overflow".into()))?;
-    let at_ms = stigmer_core::now_ms();
-    let hash = event_hash(&HashInput {
-        prev: &head_hash,
-        seq,
-        kind,
-        actor: &msg.author,
-        message_id: &id,
-        thread_id: &thread_id,
-        channel: &channel,
-        at_ms,
-    });
-    let hash_bytes = hash::to_bytes(&hash)?;
-    let seq_sql = i64::try_from(seq).map_err(backend)?;
-    let storage = author_storage(&tx, &msg.board, &msg.author).await?;
+    let storage = author_storage(tx, &msg.board, &msg.author).await?;
     let (board, author) = (msg.board.as_str(), msg.author.as_str());
 
     tx.execute(
@@ -105,52 +110,23 @@ pub(crate) async fn post(pool: &Pool, msg: NewMessage) -> Result<Posted, StoreEr
         .await
         .map_err(db)?;
     }
-    tx.execute(
-        "INSERT INTO events (board_id, seq, kind, actor, message_id, thread_id, channel, at_ms, hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-        &[
-            &board,
-            &seq_sql,
-            &kind.as_str(),
-            &author,
-            &id.as_str(),
-            &thread_id.as_str(),
-            &channel.as_str(),
-            &at_ms,
-            &hash_bytes,
-        ],
-    )
-    .await
-    .map_err(db)?;
+    let new = NewEvent {
+        kind,
+        actor: &msg.author,
+        message_id: &id,
+        thread_id: &thread_id,
+        channel: &channel,
+        at_ms,
+    };
+    let event = append_event(tx, &msg.board, head, &new).await?;
+    let seq_sql = i64::try_from(event.seq).map_err(backend)?;
     match kind {
         EventKind::ThreadCreated => {
             let text = &msg.text;
-            insert_thread(&tx, &msg.board, &thread_id, &channel, text, seq_sql, at_ms).await?
+            insert_thread(tx, &msg.board, &thread_id, &channel, text, seq_sql, at_ms).await?
         }
-        _ => record_reply(&tx, &msg.board, &thread_id, seq_sql, at_ms).await?,
+        _ => record_reply(tx, &msg.board, &thread_id, seq_sql, at_ms).await?,
     }
-    // The head moves last: everything the event stands for is written by then.
-    tx.execute(
-        "UPDATE boards SET head_seq = $1, head_hash = $2 WHERE id = $3",
-        &[&seq_sql, &hash_bytes, &board],
-    )
-    .await
-    .map_err(db)?;
-    // Inside the transaction: delivered to listeners only if, and once, the post commits.
-    notify(&tx, &msg.board, seq).await?;
-    tx.commit().await.map_err(db)?;
-
-    let event = Event {
-        seq,
-        cursor: Cursor::from_seq(seq),
-        kind,
-        actor: msg.author.clone(),
-        message_id: id.clone(),
-        thread_id: thread_id.clone(),
-        channel: channel.clone(),
-        at_ms,
-        hash,
-    };
     let message = Message {
         id,
         board: msg.board,
@@ -161,7 +137,7 @@ pub(crate) async fn post(pool: &Pool, msg: NewMessage) -> Result<Posted, StoreEr
         text: msg.text,
         labels: msg.labels,
         at_ms,
-        seq,
+        seq: event.seq,
     };
     Ok(Posted {
         message,
@@ -215,10 +191,9 @@ pub(crate) fn stored_author_kind(raw: Option<&str>) -> Result<Option<PrincipalKi
 /// The message `author` already posted on `board` under `key`, if any, with the sequence of the
 /// event that recorded it.
 ///
-/// The join to `events` relies on every message having exactly one event (its `thread.created`
-/// or `message.replied` event); the `events_message` index on `(board_id, message_id)` is not
-/// unique, so nothing in the schema enforces that. A future event kind that points at an
-/// existing message must revisit this join: `query_opt` would fail on a second matching row.
+/// The join to `events` takes only the message's own event (its `thread.created` or
+/// `message.replied`), as does `replay`: task events (ADR 0023) also point at a task's brief,
+/// and `query_opt` would fail on a second matching row.
 async fn find_keyed(
     tx: &Transaction<'_>,
     board: &BoardId,
@@ -230,6 +205,7 @@ async fn find_keyed(
             "SELECT m.id, m.channel, m.thread_id, m.text, m.at_ms, e.seq, m.author_principal_kind
                FROM messages m
                JOIN events e ON e.board_id = m.board_id AND e.message_id = m.id
+                             AND e.kind IN ('thread.created', 'message.replied')
               WHERE m.board_id = $1 AND m.author = $2 AND m.idempotency_key = $3",
             &[&board.as_str(), &author.as_str(), &key],
         )
@@ -295,7 +271,8 @@ async fn replay(
     let row = tx
         .query_opt(
             &format!(
-                "SELECT {EVENT_COLUMNS} FROM events e WHERE e.board_id = $1 AND e.message_id = $2"
+                "SELECT {EVENT_COLUMNS} FROM events e WHERE e.board_id = $1 AND e.message_id = $2
+                   AND e.kind IN ('thread.created', 'message.replied')"
             ),
             &[&original.board.as_str(), &original.id.as_str()],
         )

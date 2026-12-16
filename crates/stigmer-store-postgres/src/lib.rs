@@ -21,6 +21,7 @@
 //! A connection string's password never appears in an error, a log line or `Debug` output:
 //! errors name the host, port and database only.
 
+mod append;
 mod audit;
 mod boards;
 mod chain;
@@ -42,6 +43,10 @@ mod reads;
 mod schema;
 mod second_handle;
 mod store;
+mod task_create;
+mod task_rows;
+mod task_writes;
+mod tasks;
 mod threads;
 mod tls;
 mod wait;

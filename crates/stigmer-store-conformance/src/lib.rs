@@ -38,6 +38,7 @@ mod tasks_actions;
 mod tasks_board;
 mod tasks_claims;
 mod tasks_create;
+mod tasks_cross;
 mod tasks_edges;
 mod tasks_flow;
 mod tasks_list;
@@ -80,6 +81,8 @@ where
     tasks_claims::many_claimers_one_winner(fixture).await;
     tasks_claims::an_expired_worker_never_beats_the_takeover(fixture).await;
     tasks_edges::concurrent_creates_never_pass_the_open_limit(fixture).await;
+    tasks_cross::a_wait_wakes_for_a_claim_on_the_other_handle(fixture).await;
+    tasks_cross::an_expired_lease_from_the_other_handle_is_claimable(fixture).await;
     tasks_edges::create_checks_the_board_before_the_batch(fresh().await).await;
     tasks_edges::a_bridge_is_refused_before_the_queue_is_read(fresh().await).await;
     tasks_edges::a_failed_dependency_does_not_cascade(fresh().await).await;

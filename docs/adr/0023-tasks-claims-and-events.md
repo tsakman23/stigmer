@@ -54,3 +54,28 @@ Recorded while building the store (T2), before any release carried this ADR:
 - **Local mode.** There are no members, so the store accepts any assignee name; a name nobody uses leaves the task unclaimable until someone acts under that name or it is reassigned. The API (T4) treats the loopback caller as a person and admin, because the local CLI session is the person at the keyboard. An agent on the same machine uses the same unauthenticated caller and can name itself the same way, so in local mode the approval gate is advisory, not a security boundary. Network mode, where each credential carries its kind, is where the person-only gate holds.
 - **Store checks before rules.** `create_tasks` answers an unknown or archived board before it checks the batch, and `claim_next` refuses a bridge before it reads the queue, so a bridge learns nothing about the queue and no lazy expiry is rolled back for nothing. The expiry sweep runs one transaction per board, so one failing board neither stops the others nor holds the lock for the whole sweep.
 - **What SQLite cannot prove.** SQLite has a single writer, so four of the planted faults (dropping the board lock, claiming outside the transaction, reading the brief's sequence from the wrong event, moving dependents after the commit with a narrow window) cannot produce their failure there, or produce only a "database is locked" error. They are proven on Postgres in T3, with the same faults planted.
+
+## Amendments before release (M3 T3)
+
+Recorded while building the Postgres store (T3), before any release carried this ADR:
+
+- **The board lock is the guarantee; the revision guard is a safety net.** Every task write on Postgres locks the board row first (`SELECT ... FOR UPDATE`), as a post does. The task row's revision check (`UPDATE ... WHERE revision = old`) only turns a lost race into an error if the lock were ever missing; the shared suite treats any such error as a failure (a losing claimer must get a clean `Ok(None)`, a stale worker a clean `StaleClaim`).
+- **Faults planted on Postgres, each reverted.** Each one made the shared suite or the lock-order test fail:
+
+  | Fault | What failed |
+  |---|---|
+  | No board lock in `claim_next` | `many_claimers_one_winner`: a loser got "changed underneath", not `Ok(None)` |
+  | No board lock in `act` | `an_expired_worker_never_beats_the_takeover`: deadlock |
+  | No board lock in `create_tasks` | `concurrent_creates_never_pass_the_open_limit`: duplicate event sequence |
+  | Claim candidate read before the lock, in its own transaction | `many_claimers_one_winner` ("changed underneath"); with the revision guard also removed, two winners |
+  | Dependents moved after the commit | `dependents_move_in_the_same_transaction`: torn read |
+  | Archived check skipped | `create_checks_the_board_before_the_batch` |
+  | Open-task limit counted before the lock | `concurrent_creates_never_pass_the_open_limit`: four batches fit where one should |
+  | A brief's sequence from any event (thread root read) | `create_posts_the_brief_and_reads_back` |
+  | Task writes without the NOTIFY | `a_wait_wakes_for_a_claim_on_the_other_handle` |
+  | A task row locked before the board row (in `act`, and separately in `claim_next`) | the lock-order test: deadlock detected |
+
+  The same event-kind filter on thread replies, on finding a keyed post and on its replay is defensive: no task event points at a reply or at a keyed post, so removing it there changes no result today.
+- **A lazy expiry inside `act` is rolled back when the action is then refused.** `act` first records the expiry of an overdue claim on the task, then asks the rules; a refused action rolls back the whole transaction, expiry included. The expiry is not lost: the sweep or the next claim records it.
+- **The sweep reports the first failure last.** `expire_overdue` sweeps every board in its own transaction and returns the first failing board's error only after the others are done (their expiries commit and wake waiters).
+- **What "a server killed mid-lease" covers so far.** The store tests drop the handle that took the claim and sweep through another handle on the same database; they do not kill a process. A real process kill is part of the M3 exit test (T9).
