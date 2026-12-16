@@ -34,7 +34,7 @@ const V8_MEMBERS: &[(&str, &str, &str)] = &[
 
 /// Applies migrations 1 to 8 as the v0.3.0 server did and writes `V8_MEMBERS` and one thread
 /// root per `V8_MESSAGES` entry, each with its event; returns the message ids in order.
-async fn write_v8_schema(client: &tokio_postgres::Client) -> Vec<MessageId> {
+pub(super) async fn write_v8_schema(client: &tokio_postgres::Client) -> Vec<MessageId> {
     client.batch_execute(VERSION_TABLE).await.unwrap();
     for (version, sql) in (1i32..=8).zip(&MIGRATIONS[..8]) {
         client.batch_execute(sql).await.unwrap();
@@ -198,7 +198,7 @@ async fn v8_schema_migrates_to_v9_and_backfills_the_kind_of_existing_members() {
 }
 
 /// Every row of every table in the schema, as text, sorted: what an upgrade must keep.
-async fn dump_tables(client: &tokio_postgres::Client) -> Vec<(String, Vec<String>)> {
+pub(super) async fn dump_tables(client: &tokio_postgres::Client) -> Vec<(String, Vec<String>)> {
     let tables: Vec<String> = client
         .query(
             "SELECT table_name::text FROM information_schema.tables
