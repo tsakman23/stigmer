@@ -301,3 +301,7 @@ The viewer (`web/viewer`, TypeScript with no UI framework, bundled by esbuild; t
 - `crates/stigmer-cli/tests/e2e_m1.rs` checks that no secret reaches the server's output by reading what a background thread has captured so far, without waiting for that thread to finish, so the last lines may not be checked yet; the capture should be joined (or the server stopped) before the check.
 - No automated test upgrades a v0.2 SQLite database (as noted in section 15); migrations 9 and 10 were checked by hand on a v0.3.0 database and by the fingerprint and migration tests.
 - The `viewer` and `viewer-e2e` CI jobs are not required checks yet; the maintainer decides after two green runs on `main`.
+
+## 17. M3 Tasks (in progress)
+
+M3 adds a task queue on the board: a task is a thread plus a state that one worker at a time claims under a lease. The design is [docs/superpowers/specs/2026-12-07-m3-tasks-design.md](superpowers/specs/2026-12-07-m3-tasks-design.md), the task-by-task plan is [docs/superpowers/plans/2026-12-07-m3-tasks.md](superpowers/plans/2026-12-07-m3-tasks.md), and the decisions are in [ADR 0023](adr/0023-tasks-claims-and-events.md). This section becomes "M3 as built" when the milestone ships.
