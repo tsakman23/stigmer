@@ -57,30 +57,25 @@ fn spawn_long_wait(addr: &str) -> std::thread::JoinHandle<(u16, String)> {
 fn max_waits_bounds_concurrent_waits() {
     let dir = tempfile::tempdir().expect("tempdir");
     let server = start_with(&dir.path().join("data"), &["--max-waits", "1"]);
-    let mut first = spawn_long_wait(&server.addr);
-    // No sleep: probe with short waits until one is refused, which proves the long wait holds
-    // the only slot. A probe that gets in first holds the slot itself for its 1 s and returns
-    // 200; if the long wait was refused meanwhile it is started again.
+    // Start two long waits at once: with one slot exactly one of them is refused at once (429)
+    // and the other holds the slot. No probing and no race with a probe for the slot.
+    let mut a = Some(spawn_long_wait(&server.addr));
+    let mut b = Some(spawn_long_wait(&server.addr));
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let (status, body) = http(
-            &server.addr,
-            "GET",
-            "/v1/boards/main/events?timeout_s=1",
-            &[],
-            "",
-        );
-        if status == 429 {
-            break;
-        }
-        assert_eq!(status, 200, "{body}");
-        if first.is_finished() {
-            let (status, body) = first.join().expect("first wait");
+    let first = loop {
+        if a.as_ref().is_some_and(|h| h.is_finished()) {
+            let (status, body) = a.take().expect("a").join().expect("refused wait");
             assert_eq!(status, 429, "only a refused wait ends this early: {body}");
-            first = spawn_long_wait(&server.addr);
+            break b.take().expect("b");
+        }
+        if b.as_ref().is_some_and(|h| h.is_finished()) {
+            let (status, body) = b.take().expect("b").join().expect("refused wait");
+            assert_eq!(status, 429, "only a refused wait ends this early: {body}");
+            break a.take().expect("a");
         }
         assert!(Instant::now() < deadline, "a second wait was never refused");
-    }
+        std::thread::sleep(Duration::from_millis(1));
+    };
     // A read that does not wait needs no slot.
     let (status, _) = http(
         &server.addr,
