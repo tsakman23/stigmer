@@ -1,6 +1,6 @@
 //! `wait` and `tail`: long-poll the event feed and print each event's message framed.
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -173,6 +173,33 @@ fn shell_word(value: &str) -> String {
     }
 }
 
+/// The most threads `tail` keeps for message text; it runs for days, so the cache is bounded.
+const THREAD_CACHE: usize = 256;
+
+/// Threads already fetched for message text, oldest fetch first, at most `THREAD_CACHE`.
+/// Only saves requests: a message missing from it is fetched again.
+#[derive(Default)]
+struct Threads(VecDeque<(MessageId, Thread)>);
+
+impl Threads {
+    fn message(&self, event: &Event) -> Option<Message> {
+        let (_, thread) = self.0.iter().find(|(id, _)| *id == event.thread_id)?;
+        std::iter::once(&thread.root)
+            .chain(&thread.replies)
+            .find(|message| message.id == event.message_id)
+            .cloned()
+    }
+
+    /// Keeps `thread` as the newest entry, dropping its older copy, or the oldest thread when full.
+    fn insert(&mut self, id: MessageId, thread: Thread) {
+        self.0.retain(|(cached, _)| *cached != id);
+        if self.0.len() >= THREAD_CACHE {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, thread));
+    }
+}
+
 /// The position just before `event`, so resuming from it shows `event` first.
 fn just_before(event: &Event) -> Start {
     match event.seq.checked_sub(1).filter(|seq| *seq >= 1) {
@@ -186,7 +213,7 @@ struct Feed {
     client: Client,
     filter: EventFilter,
     start: Start,
-    threads: HashMap<MessageId, Thread>,
+    threads: Threads,
 }
 
 impl Feed {
@@ -215,12 +242,12 @@ impl Feed {
     /// The message an event refers to. Events carry no text, so its thread is fetched,
     /// once per thread, and again only if a newer reply is missing from the cached copy.
     fn message(&mut self, event: &Event) -> Result<Message, CliError> {
-        if let Some(found) = self.cached(event) {
+        if let Some(found) = self.threads.message(event) {
             return Ok(found);
         }
         let thread = self.client.thread(&event.thread_id)?;
         self.threads.insert(event.thread_id.clone(), thread);
-        self.cached(event).ok_or_else(|| {
+        self.threads.message(event).ok_or_else(|| {
             CliError::new(
                 Exit::Failure,
                 "internal",
@@ -231,14 +258,6 @@ impl Feed {
                 "retry; if it persists, report this as a bug",
             )
         })
-    }
-
-    fn cached(&self, event: &Event) -> Option<Message> {
-        let thread = self.threads.get(&event.thread_id)?;
-        std::iter::once(&thread.root)
-            .chain(&thread.replies)
-            .find(|message| message.id == event.message_id)
-            .cloned()
     }
 }
 
@@ -283,7 +302,7 @@ pub(crate) fn wait(ctx: &Ctx, args: FeedArgs, timeout: Duration) -> Result<Exit,
         client: ctx.client()?,
         filter,
         start,
-        threads: HashMap::new(),
+        threads: Threads::default(),
     };
     // A timeout too large to add to the clock waits until killed.
     let deadline = Instant::now().checked_add(timeout);
@@ -339,7 +358,7 @@ pub(crate) fn tail(ctx: &Ctx, args: FeedArgs, timeout: Option<Duration>) -> Resu
         client: ctx.client()?,
         filter,
         start,
-        threads: HashMap::new(),
+        threads: Threads::default(),
     };
     let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
     'feed: while let Some(events) = retrying(deadline, || feed.next_batch(deadline))? {
@@ -384,6 +403,29 @@ mod tests {
             serde_json::from_value(event).unwrap(),
             serde_json::from_value(thread).unwrap(),
         )
+    }
+
+    #[test]
+    fn thread_cache_keeps_at_most_the_newest_threads() {
+        let mut threads = Threads::default();
+        let all: Vec<_> = (1..=1_000).map(event_and_thread).collect();
+        for (event, thread) in &all {
+            threads.insert(event.thread_id.clone(), thread.clone());
+            assert!(threads.0.len() <= THREAD_CACHE);
+        }
+        assert_eq!(threads.0.len(), THREAD_CACHE);
+        let kept = all.len() - THREAD_CACHE;
+        assert!(
+            threads.message(&all[kept - 1].0).is_none(),
+            "oldest dropped"
+        );
+        assert!(threads.message(&all[kept].0).is_some());
+        assert!(threads.message(&all[999].0).is_some());
+        // A refetched thread replaces its copy and becomes the newest.
+        let (event, thread) = &all[kept];
+        threads.insert(event.thread_id.clone(), thread.clone());
+        assert_eq!(threads.0.len(), THREAD_CACHE);
+        assert_eq!(threads.0.back().map(|(id, _)| id), Some(&event.thread_id));
     }
 
     #[test]

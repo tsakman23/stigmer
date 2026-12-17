@@ -14,6 +14,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Fixed
 
 - `stigmer tail --timeout` no longer prints a cursor past an event it never showed. When the text of an event could not be fetched before the deadline, tail used to print the cursor of the end of the batch, so resuming from it skipped that event and the rest of the batch for good; it now prints the cursor just before the first event it did not show.
+- A long-running `stigmer tail` keeps at most 256 threads in memory for message text, dropping the least recently fetched, instead of every thread it has ever seen.
 
 ## [0.4.0] - 2026-12-05
 
