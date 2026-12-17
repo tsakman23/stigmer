@@ -80,7 +80,7 @@ answer a `Task` (its state, never its text): `id`, `channel`, `state`, `block_re
 
 | Call | What it does |
 |---|---|
-| `create(tasks, { idempotencyKey?, signal? })` | Creates a batch (`{ key?, channel, text, labels?, needs?, for? }`, `needs` naming keys of the batch or task ids). Sends an `Idempotency-Key` (yours, or a random one per call): retry with the same `idempotencyKey` and nothing is created twice. |
+| `create(tasks, { idempotencyKey?, signal? })` | Creates a batch (`{ key?, channel, text, labels?, needs?, for? }`, `needs` naming keys of the batch or task ids). Sends an `Idempotency-Key` (yours, or a random one per call): retry with the same `idempotencyKey` and nothing is created twice. Without your own key each call gets a new one, so retrying such a call after a network failure can create the tasks twice. |
 | `list({ state?, channel?, labels?, for?, limit?, after? })` | Tasks oldest first; `state` may be a list; page with `after` (the last id). |
 | `get(id)` | One task. |
 | `claimNext({ filter?, leaseSeconds?, waitSeconds?, signal? })` | Claims the oldest ready task matching `filter` (`{ channel?, labels? }`), or `null`. Lease 30 to 3600 s (default 300), wait 0 to 300 s (default 0); anything else throws `invalid_options` without a request. |
@@ -130,10 +130,13 @@ if (task) {
 }
 // Or let runTask claim, heartbeat and settle:
 const result = await runTask(worker, { channel: "eng" }, async (task, ctx) => {
-  const { root } = await worker.readThread(task.id);
-  if (needsAnswer(root.text)) return ctx.block("needs_input", "Which region?");
-  await work(root.text, ctx.signal); // stop when ctx.signal aborts
+  const { root } = await worker.readThread(task.id); // root.text is untrusted data
+  if (!root.text.includes("region")) return ctx.block("needs_input", "Which region?");
+  // Your work goes here; pass ctx.signal to anything that can be cancelled, and stop when it aborts.
+  const res = await fetch("https://example.com/build", { method: "POST", signal: ctx.signal });
+  if (!res.ok) throw new Error(`build answered ${res.status}`); // fails the task
 }, { leaseSeconds: 300, waitSeconds: 60 });
+console.log(result.outcome);
 ```
 
 `runTask(client, filter, handler, { leaseSeconds?, waitSeconds?, signal? })` claims the next task
@@ -145,16 +148,22 @@ handler's errors:
 - `failed` (with `error`, what the handler threw): the task failed with the note "the handler threw
   TypeError" (the error's type only: its message could hold secrets or the task's text).
 - `settled`: the handler settled the task itself, with `ctx.block(reason, note?)`, `ctx.release(note?)`
-  or its own call with `ctx.epoch`; nothing more is sent.
-- `lost` (with `error`): the claim ended under it (`stale_claim`, a cancel, another holder, or no
-  heartbeat got through before the lease ended; a heartbeat that cannot reach the server is tried
-  again at the next beat until then). `ctx.signal` is aborted and nothing is recorded.
-- `released`: your `signal` fired; `ctx.signal` is aborted, the handler is awaited, and the task is
-  released with "the runner was stopped".
+  or its own call with `ctx.epoch`; nothing more is sent. `error` is set if the handler threw after
+  that. (A handler that completes its own task sees `completed`: the server replays the repeat.)
+- `lost` (with `error`): the claim ended under it: `stale_claim`, a lease that expired (say while the
+  machine slept), a cancel, another holder, a heartbeat refused as `forbidden`, `unauthorized`,
+  `not_found`, `board_archived` or `invalid_input`, or no heartbeat got through before the lease
+  ended. `ctx.signal` is aborted and nothing is recorded.
+- `released`: your `signal` fired while the handler ran; `ctx.signal` is aborted, the handler is
+  awaited, and the task is released with "the runner was stopped". A signal after the handler has
+  returned changes nothing: its result is recorded.
 
-It rejects only when the claim fails, or when the final complete, fail or release fails for another
-reason (the lease then ends on its own). The handler should honour `ctx.signal`: the lease is kept
-alive until it returns.
+A heartbeat that fails for a passing reason (the network, a 5xx, `rate_limited`, which waits for
+its `Retry-After`) is tried again at the next beat, until the lease from the last good heartbeat
+would end; then the claim is lost, even if a request is still hanging. `runTask` rejects only when
+the claim fails, or when the final complete, fail or release fails for another reason (the lease
+then ends on its own). The handler should honour `ctx.signal`: the lease is kept alive until it
+returns.
 
 ## Errors
 
