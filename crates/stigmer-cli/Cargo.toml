@@ -33,3 +33,8 @@ tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net"] }
 # Only to create and drop the e2e tests' Postgres role; the same client the Postgres store uses.
 tokio-postgres = "0.7.18"
+
+[target."cfg(unix)".dependencies]
+# Only so tasks run can catch SIGINT, SIGTERM and SIGHUP without unsafe code; it sits on
+# signal-hook-registry, which tokio's signal support already brings into the tree.
+signal-hook = "0.4.6"

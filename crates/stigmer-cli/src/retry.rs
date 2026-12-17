@@ -20,6 +20,23 @@ fn next_delay(delay: Duration) -> Duration {
 /// retries until the process is killed. Any other failure is returned at once.
 pub(crate) fn retrying<T>(
     deadline: Option<Instant>,
+    op: impl FnMut() -> Result<T, CliError>,
+) -> Result<Option<T>, CliError> {
+    retrying_with(
+        deadline,
+        |pause| {
+            std::thread::sleep(pause);
+            true
+        },
+        op,
+    )
+}
+
+/// `retrying`, pausing between attempts with `pause`, which may end the retries early by
+/// returning false (then `None`, as at the deadline).
+pub(crate) fn retrying_with<T>(
+    deadline: Option<Instant>,
+    mut pause: impl FnMut(Duration) -> bool,
     mut op: impl FnMut() -> Result<T, CliError>,
 ) -> Result<Option<T>, CliError> {
     let mut delay = FIRST_RETRY;
@@ -27,11 +44,11 @@ pub(crate) fn retrying<T>(
         match op() {
             Ok(value) => return Ok(Some(value)),
             Err(err) if err.is_transient() => {
-                let pause = match deadline {
+                let wait = match deadline {
                     Some(deadline) => delay.min(deadline.saturating_duration_since(Instant::now())),
                     None => delay,
                 };
-                if pause.is_zero() {
+                if wait.is_zero() {
                     return Ok(None);
                 }
                 // Nothing useful is left to do if stderr itself cannot be written.
@@ -39,9 +56,11 @@ pub(crate) fn retrying<T>(
                     std::io::stderr(),
                     "stigmer: {}; retrying in {}s",
                     err.message(),
-                    pause.as_secs_f64().ceil()
+                    wait.as_secs_f64().ceil()
                 );
-                std::thread::sleep(pause);
+                if !pause(wait) {
+                    return Ok(None);
+                }
                 delay = next_delay(delay);
             }
             Err(err) => return Err(err),
@@ -79,5 +98,19 @@ mod tests {
             Err(CliError::new(Exit::Failure, "network", "down", "retry"))
         });
         assert_eq!(gave_up, Ok(None));
+    }
+
+    #[test]
+    fn a_pause_that_says_stop_ends_the_retries() {
+        let mut calls = 0;
+        let stopped = retrying_with(
+            None,
+            |_| false,
+            || -> Result<(), CliError> {
+                calls += 1;
+                Err(CliError::new(Exit::Failure, "network", "down", "retry"))
+            },
+        );
+        assert_eq!((stopped, calls), (Ok(None), 1));
     }
 }
