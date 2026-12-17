@@ -17,8 +17,9 @@ pub(super) fn interval(lease: Duration) -> Duration {
     lease / 5
 }
 
-/// Heartbeat refusals that no retry can fix: the claim is lost at once. (`stale_claim` and
-/// `wrong_state` are then checked: the command may have settled the task itself.)
+/// Refusals that no retry can fix: a heartbeat refused so loses the claim at once
+/// (`stale_claim` and `wrong_state` are then checked: the command may have settled the task
+/// itself).
 const LOST_AT_ONCE: [&str; 7] = [
     "stale_claim",
     "wrong_state",
@@ -29,18 +30,24 @@ const LOST_AT_ONCE: [&str; 7] = [
     "invalid_input",
 ];
 
+/// Whether no retry can fix `err` (see `LOST_AT_ONCE`); anything else may pass.
+pub(super) fn retry_cannot_fix(err: &CliError) -> bool {
+    LOST_AT_ONCE.contains(&err.code)
+}
+
 /// Heartbeats with `beat` each time `tick` has waited an interval, until `tick` says stop
 /// (`false`) or the claim is lost. One request at a time. A refusal in `LOST_AT_ONCE` loses
 /// the claim; any other failure (the network, a 5xx, a bad answer, `rate_limited`) is tried
 /// again (pausing with `tick`, so a stop is seen; at least the `Retry-After`) until the lease
 /// would end, counted on the monotonic clock from `since` (when the claim request was sent)
-/// and then from each heartbeat request that succeeded. Returns why the claim was lost, or
-/// `None` when told to stop.
+/// and then from each heartbeat request that succeeded. `beat` gets the time left until then,
+/// to bound its request, so a request that hangs cannot outlive the lease. Returns why the
+/// claim was lost, or `None` when told to stop.
 pub(super) fn keep_alive(
     since: Instant,
     lease: Duration,
     mut tick: impl FnMut(Duration) -> bool,
-    mut beat: impl FnMut() -> Result<(), CliError>,
+    mut beat: impl FnMut(Duration) -> Result<(), CliError>,
 ) -> Option<CliError> {
     let mut held_until = since.checked_add(lease);
     let (mut wait, mut retry) = (interval(lease), FIRST_RETRY);
@@ -54,15 +61,20 @@ pub(super) fn keep_alive(
             return Some(lease_ran_out(last_failure.as_ref()));
         }
         let sent = Instant::now();
-        match beat() {
+        let left = held_until.map_or(lease, |end| end.saturating_duration_since(sent));
+        match beat(left) {
             Ok(()) => {
                 held_until = sent.checked_add(lease);
                 (wait, retry, last_failure) = (interval(lease), FIRST_RETRY, None);
             }
-            Err(err) if LOST_AT_ONCE.contains(&err.code) => return Some(err),
+            Err(err) if retry_cannot_fix(&err) => return Some(err),
             Err(err) => {
                 wait = retry.max(err.retry_after.unwrap_or_default());
                 retry = next_delay(retry);
+                // What the next pause will really be: never past the lease's end.
+                let left =
+                    held_until.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
+                wait = wait.min(left);
                 // Nothing useful is left to do if stderr itself cannot be written.
                 let _ = writeln!(
                     io::stderr(),
@@ -108,7 +120,7 @@ impl Beats {
 pub(super) fn start(
     since: Instant,
     lease: Duration,
-    beat: impl FnMut() -> Result<(), CliError> + Send + 'static,
+    beat: impl FnMut(Duration) -> Result<(), CliError> + Send + 'static,
     on_lost: impl FnOnce(CliError) + Send + 'static,
 ) -> Beats {
     let (stop, stopped) = mpsc::channel::<()>();
@@ -145,7 +157,7 @@ mod tests {
                 Instant::now(),
                 Duration::from_secs(lease),
                 ticker(3, &mut asked),
-                || {
+                |_| {
                     beats += 1;
                     Ok(())
                 },
@@ -164,7 +176,7 @@ mod tests {
             Instant::now(),
             Duration::from_secs(30),
             ticker(10, &mut asked),
-            || {
+            |_| {
                 beats += 1;
                 match beats {
                     1 => Ok(()),
@@ -187,7 +199,7 @@ mod tests {
             Instant::now(),
             Duration::from_secs(30),
             ticker(0, &mut asked),
-            || panic!("a heartbeat after stop"),
+            |_| panic!("a heartbeat after stop"),
         );
         assert!(lost.is_none());
     }
@@ -202,7 +214,7 @@ mod tests {
         let lease = Duration::from_secs(30);
         let since = Instant::now().checked_sub(lease).unwrap();
         let mut asked = Vec::new();
-        let lost = keep_alive(since, lease, ticker(10, &mut asked), || Err(network()));
+        let lost = keep_alive(since, lease, ticker(10, &mut asked), |_| Err(network()));
         assert_eq!(lost.map(|e| e.code), Some("network"));
         assert_eq!(asked.len(), 1, "no pause to retry: the lease had ended");
     }
@@ -215,7 +227,7 @@ mod tests {
             Instant::now(),
             Duration::from_secs(300),
             ticker(1, &mut asked),
-            || {
+            |_| {
                 beats += 1;
                 Err(network())
             },
@@ -236,7 +248,7 @@ mod tests {
             Instant::now(),
             Duration::from_secs(300),
             ticker(4, &mut asked),
-            || {
+            |_| {
                 beats += 1;
                 match beats {
                     1 => Err(refused("internal")),
@@ -262,7 +274,7 @@ mod tests {
                 Instant::now(),
                 Duration::from_secs(30),
                 ticker(10, &mut asked),
-                || Err(refused(code)),
+                |_| Err(refused(code)),
             );
             assert_eq!(lost.map(|e| e.code), Some(code));
             assert_eq!(asked.len(), 1, "{code}: retried");
@@ -280,7 +292,7 @@ mod tests {
             std::thread::sleep(wait);
             true
         };
-        let lost = keep_alive(Instant::now(), lease, tick, || {
+        let lost = keep_alive(Instant::now(), lease, tick, |_| {
             beats += 1;
             Err(refused("internal"))
         });
@@ -292,6 +304,27 @@ mod tests {
         assert!(
             asked[1] < Duration::from_secs(1),
             "not cut short: {asked:?}"
+        );
+    }
+
+    #[test]
+    fn each_heartbeat_is_bounded_by_the_time_left_on_the_lease() {
+        // The claim request went out a lease ago less 2 s: the heartbeat may take at most 2 s,
+        // so one that hangs is cut off when the lease ends, not after the client's 30 s limit.
+        let lease = Duration::from_secs(30);
+        let since = Instant::now()
+            .checked_sub(lease - Duration::from_secs(2))
+            .unwrap();
+        let (mut asked, mut bounds) = (Vec::new(), Vec::new());
+        let lost = keep_alive(since, lease, ticker(2, &mut asked), |within| {
+            bounds.push(within);
+            Ok(())
+        });
+        assert!(lost.is_none());
+        assert!(bounds[0] <= Duration::from_secs(2), "{bounds:?}");
+        assert!(
+            bounds[1] > Duration::from_secs(29),
+            "a good heartbeat renews: {bounds:?}"
         );
     }
 }

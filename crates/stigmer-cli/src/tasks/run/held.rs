@@ -11,8 +11,10 @@ use crate::client::Client;
 use crate::commands::print_out;
 use crate::ctx::Ctx;
 use crate::exit::{CliError, Exit};
-use crate::retry::retrying_with;
+use crate::retry::{retrying_when, retrying_with};
 use crate::tasks::act::Verb;
+
+use super::beat::retry_cannot_fix;
 
 /// A call that ends the runner's claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,12 +136,21 @@ impl Held {
     }
 
     /// Whether the command settled the task itself (read from the server): see `settled`. A
-    /// task that cannot be read counts as lost.
+    /// failed read is retried as a heartbeat is (anything but a refusal no retry can fix), for
+    /// at most one lease; a task that still cannot be read counts as lost.
     pub(super) fn settled_by_command(&self) -> bool {
         let url = self.client.board_route(&format!("tasks/{}", self.id));
-        self.client
-            .get::<Task>(&url)
-            .is_ok_and(|task| settled(&task, &self.claimed))
+        let pause = |wait| {
+            std::thread::sleep(wait);
+            true
+        };
+        let read = retrying_when(
+            Instant::now().checked_add(self.lease),
+            pause,
+            |err| !retry_cannot_fix(err),
+            || self.client.get::<Task>(&url),
+        );
+        matches!(read, Ok(Some(task)) if settled(&task, &self.claimed))
     }
 
     /// Releases the task without retrying, saying so if that fails (the lease ends anyway).
@@ -171,6 +182,12 @@ pub(super) fn claim_ended(err: &CliError) -> bool {
 /// `awaiting_approval`. An expired lease keeps the holder and epoch but counts one more expiry
 /// (the third blocks the task for `expired_too_often`), so it is a lost claim, as are another
 /// claim, a cancel or anything else.
+///
+/// Known limit: if the command blocks the task and someone unblocks it before the runner reads
+/// it, the task is ready (or waiting, for dependencies) under the same holder and epoch. A
+/// person's unblock also resets `expiries` to 0, so a claim that came with expiries above 0
+/// then reads as lost, and so does an unblock to waiting: the runner stops the command and
+/// records nothing. Wrong but safe: the task is ready (or waiting) for a new claim either way.
 pub(crate) fn settled(now: &Task, claimed: &Task) -> bool {
     let same_claim = claimed.claimed_by.is_some()
         && now.claimed_by == claimed.claimed_by

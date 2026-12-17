@@ -9,6 +9,7 @@ mod common;
 use common::finish;
 use common::runner::{assert_gone, last_json, pid_in, WITHIN};
 use common::scene::{claimed, read_task, refusal, route, task, task_with, Scene, ID};
+use std::time::{Duration, Instant};
 
 /// A command that writes its pid to `file` and then sleeps.
 fn sleeper(s: &Scene, file: &str) -> (String, std::path::PathBuf) {
@@ -99,8 +100,14 @@ fn a_failed_heartbeat_is_retried_and_the_claim_kept() {
     let runner = s.runner(&[], &script);
     s.expect("POST /v1/boards/main/tasks/claim");
     s.answer(200, &claimed());
+    s.expect(&route("heartbeat"));
+    // A proxy's own page: not JSON, but its Retry-After still counts.
+    s.server.reply_with(
+        503,
+        "Retry-After: 3\r\n",
+        "<html>Service Unavailable</html>",
+    );
     for (status, answer) in [
-        (503, "Service Unavailable".to_owned()),
         (429, refusal("rate_limited")),
         (200, task("claimed", 1, "bot")),
     ] {
@@ -115,6 +122,53 @@ fn a_failed_heartbeat_is_retried_and_the_claim_kept() {
     assert_eq!(
         last_json(&run),
         serde_json::json!({"task": ID, "outcome": "completed", "exit": 0})
+    );
+    assert!(run.stderr.contains("retrying in 3s"), "{run:?}");
+    s.assert_quiet(&run);
+}
+
+/// A heartbeat the server never answers is cut off when the lease ends (30 s after the claim
+/// was sent), not after the client's own 30 s limit (36 s): the claim is lost then.
+#[test]
+fn a_heartbeat_that_hangs_loses_the_claim_when_the_lease_ends() {
+    let s = Scene::new();
+    let (script, pid) = sleeper(&s, "child");
+    let runner = s.runner(&[], &script);
+    let started = Instant::now();
+    s.expect("POST /v1/boards/main/tasks/claim");
+    s.answer(200, &claimed());
+    let child = pid_in(&pid);
+    s.expect(&route("heartbeat"));
+    let run = finish(runner, Duration::from_secs(60));
+    let took = started.elapsed();
+    assert_eq!(run.code, 1, "{run:?}");
+    assert_eq!(
+        last_json(&run),
+        serde_json::json!({"task": ID, "outcome": "lost", "exit": null})
+    );
+    assert!(took < Duration::from_secs(34), "lost after {took:?}");
+    assert_gone(&child);
+}
+
+/// The command released its task and the settle read first meets a 503: it is read again, and
+/// the task the command settled is not taken for a lost claim. About 1 s.
+#[test]
+fn a_failed_settle_read_is_retried() {
+    let s = Scene::new();
+    let runner = s.runner(&[], "exit 0");
+    s.expect("POST /v1/boards/main/tasks/claim");
+    s.answer(200, &claimed());
+    s.expect(&route("complete"));
+    s.answer(409, &refusal("wrong_state"));
+    s.expect(&read_task());
+    s.answer(503, "Service Unavailable");
+    s.expect(&read_task());
+    s.answer(200, &task("ready", 1, "bot"));
+    let run = finish(runner, WITHIN);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(
+        last_json(&run),
+        serde_json::json!({"task": ID, "outcome": "settled", "exit": 0})
     );
     s.assert_quiet(&run);
 }

@@ -36,17 +36,30 @@ pub(crate) fn retrying<T>(
 /// returning false (then `None`, as at the deadline).
 pub(crate) fn retrying_with<T>(
     deadline: Option<Instant>,
+    pause: impl FnMut(Duration) -> bool,
+    op: impl FnMut() -> Result<T, CliError>,
+) -> Result<Option<T>, CliError> {
+    retrying_when(deadline, pause, CliError::is_transient, op)
+}
+
+/// `retrying_with`, retrying the failures `may_pass` accepts instead of the network ones.
+pub(crate) fn retrying_when<T>(
+    deadline: Option<Instant>,
     mut pause: impl FnMut(Duration) -> bool,
+    may_pass: impl Fn(&CliError) -> bool,
     mut op: impl FnMut() -> Result<T, CliError>,
 ) -> Result<Option<T>, CliError> {
     let mut delay = FIRST_RETRY;
     loop {
         match op() {
             Ok(value) => return Ok(Some(value)),
-            Err(err) if err.is_transient() => {
+            Err(err) if may_pass(&err) => {
+                let pause_for = delay.max(err.retry_after.unwrap_or_default());
                 let wait = match deadline {
-                    Some(deadline) => delay.min(deadline.saturating_duration_since(Instant::now())),
-                    None => delay,
+                    Some(deadline) => {
+                        pause_for.min(deadline.saturating_duration_since(Instant::now()))
+                    }
+                    None => pause_for,
                 };
                 if wait.is_zero() {
                     return Ok(None);

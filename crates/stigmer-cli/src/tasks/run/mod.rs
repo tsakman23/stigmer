@@ -202,9 +202,11 @@ fn keep_alive(held: &Held, since: Instant, events: Sender<Event>) -> Beats {
         lease: Some(held.lease.as_secs()),
     }
     .request();
-    let beat = move || {
+    let beat = move |within| {
         let (_, body) = request.clone()?;
-        client.post_json::<_, Task>(&url, &body).map(drop)
+        client
+            .post_json_within::<_, Task>(&url, &body, within)
+            .map(drop)
     };
     beat::start(since, held.lease, beat, move |lost| {
         let _ = events.send(Event::Lost(lost));
