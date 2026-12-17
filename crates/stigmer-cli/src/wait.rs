@@ -173,6 +173,14 @@ fn shell_word(value: &str) -> String {
     }
 }
 
+/// The position just before `event`, so resuming from it shows `event` first.
+fn just_before(event: &Event) -> Start {
+    match event.seq.checked_sub(1).filter(|seq| *seq >= 1) {
+        Some(seq) => Start::After(Cursor::from_seq(seq)),
+        None => Start::Beginning,
+    }
+}
+
 /// A position in the event feed plus the threads already fetched for message text.
 struct Feed {
     client: Client,
@@ -337,6 +345,8 @@ pub(crate) fn tail(ctx: &Ctx, args: FeedArgs, timeout: Option<Duration>) -> Resu
     'feed: while let Some(events) = retrying(deadline, || feed.next_batch(deadline))? {
         for event in &events {
             let Some(message) = retrying(deadline, || feed.message(event))? else {
+                // The cursor printed below must not pass an event that was never shown.
+                feed.start = just_before(event);
                 break 'feed;
             };
             let item = TailItem {
@@ -359,6 +369,30 @@ pub(crate) fn tail(ctx: &Ctx, args: FeedArgs, timeout: Option<Duration>) -> Resu
 mod tests {
     use super::*;
     use stigmer_core::{ChannelPath, Label};
+
+    fn event_and_thread(n: u64) -> (Event, Thread) {
+        let id = format!("msg_{n:024x}");
+        let event = serde_json::json!({
+            "seq": n, "cursor": Cursor::from_seq(n), "kind": "thread.created", "actor": "a",
+            "message_id": id, "thread_id": id, "channel": "eng", "at_ms": 0, "hash": "0",
+        });
+        let thread = serde_json::json!({"root": {
+            "id": id, "board": "main", "channel": "eng", "thread_id": id, "author": "a",
+            "text": "t", "labels": [], "at_ms": 0, "seq": n,
+        }, "replies": []});
+        (
+            serde_json::from_value(event).unwrap(),
+            serde_json::from_value(thread).unwrap(),
+        )
+    }
+
+    #[test]
+    fn just_before_resumes_at_the_event() {
+        let (first, _) = event_and_thread(1);
+        assert_eq!(just_before(&first), Start::Beginning);
+        let (third, _) = event_and_thread(3);
+        assert_eq!(just_before(&third), Start::After(Cursor::from_seq(2)));
+    }
 
     #[test]
     fn wait_timeout_loop_chunks_are_planned_correctly() {
