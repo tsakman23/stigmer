@@ -178,6 +178,25 @@ fn the_help_names_the_environment_the_rule_and_every_ending() {
 }
 
 #[test]
+fn help_and_readme_give_a_refused_heartbeat_its_own_exit_code() {
+    let mut cli = Cli::command();
+    let help = cli
+        .find_subcommand_mut("tasks")
+        .and_then(|t| t.find_subcommand_mut("run"))
+        .unwrap()
+        .render_long_help()
+        .to_string();
+    let readme = include_str!("../../../../README.md");
+    for needle in ["the refusal's own exit code", "Retry-After"] {
+        assert!(help.contains(needle), "{needle:?} missing from: {help}");
+        assert!(
+            readme.contains(needle),
+            "{needle:?} missing from the README"
+        );
+    }
+}
+
+#[test]
 fn a_task_counts_as_settled_by_the_command_only_under_the_runners_own_claim() {
     let bot = Principal::new("bot").unwrap();
     let other = Principal::new("w2").unwrap();
@@ -225,6 +244,24 @@ fn a_task_counts_as_settled_by_the_command_only_under_the_runners_own_claim() {
     for state in [TaskState::Claimed, TaskState::Cancelled, TaskState::Waiting] {
         assert!(!settled(&with(state, None), &claimed), "{state:?}");
     }
+}
+
+/// Known limit (see `settled`): the command blocked its task and a person unblocked it before
+/// the runner read it. The unblock resets the expiry count, so a claim that came with one
+/// expiry reads as lost (the runner stops the command and records nothing), and an unblock
+/// to waiting does too. With no expiry at the claim, ready reads as settled.
+#[test]
+fn a_task_unblocked_before_the_runner_reads_it_is_a_known_limit() {
+    let mut claimed = task();
+    claimed.expiries = 1;
+    let mut unblocked = claimed.clone();
+    (unblocked.state, unblocked.expiries) = (TaskState::Ready, 0);
+    assert!(!settled(&unblocked, &claimed), "pins the known limit");
+    unblocked.state = TaskState::Waiting;
+    assert!(!settled(&unblocked, &claimed), "pins the known limit");
+    claimed.expiries = 0;
+    unblocked.state = TaskState::Ready;
+    assert!(settled(&unblocked, &claimed));
 }
 
 #[test]
