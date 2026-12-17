@@ -19,3 +19,21 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny --locked check advisories bans sources
+
+  # Both npm lockfiles against the public registry's advisories (scripts/ci/test-npm-watch.sh checks
+  # every tracked package-lock.json is audited here). npm audit reads the lockfile, so nothing is
+  # installed. The user and global npmrc point at files that do not exist, so no registry or token
+  # configured on the runner is used. The SDK ships no runtime dependencies, so its dev tools are
+  # left out; the viewer's packages are all build and test tools, so all are audited and the job
+  # fails on high or critical advisories.
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+      - run: npm audit --omit=dev --registry=https://registry.npmjs.org/ --userconfig="$RUNNER_TEMP/no-user-npmrc" --globalconfig="$RUNNER_TEMP/no-global-npmrc"
+        working-directory: sdk/typescript
+      - run: npm audit --audit-level=high --registry=https://registry.npmjs.org/ --userconfig="$RUNNER_TEMP/no-user-npmrc" --globalconfig="$RUNNER_TEMP/no-global-npmrc"
+        working-directory: web/viewer

@@ -26,3 +26,6 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: scripts/ci/check-commit-messages.sh "$BASE_SHA" "$HEAD_SHA"
+      # Every npm lockfile has Dependabot updates and a weekly audit (.github/workflows/audit.yml).
+      - name: npm projects are watched
+        run: scripts/ci/test-npm-watch.sh
