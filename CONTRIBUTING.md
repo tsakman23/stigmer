@@ -78,6 +78,8 @@ npm run build      # regenerates crates/stigmer-api/assets/viewer
 
 Commit the source and the regenerated files together. CI's `viewer` job runs `npm run check`, which rebuilds and fails if the committed files differ from what the source builds.
 
+Dependabot opens weekly update PRs for the Cargo crates, the GitHub Actions, the SDK's npm packages and the viewer's, and the weekly `audit` workflow runs `cargo deny` and `npm audit` on both npm lockfiles against the public registry. `scripts/ci/test-npm-watch.sh` (run on every PR) fails if a tracked `package-lock.json` is missing from either.
+
 The browser tests in `web/viewer/e2e` drive the viewer in Google Chrome against real `stigmerd` processes (each test starts its own on a free loopback port with a throwaway data directory) and use the `stigmer` CLI as a second client. They use the Chrome already installed on the machine (Playwright's `chrome` channel), so `npm ci` downloads no browser. Build the binaries first; they embed the committed bundle, so run `npm run build` and rebuild them after changing the viewer:
 
 ```sh
