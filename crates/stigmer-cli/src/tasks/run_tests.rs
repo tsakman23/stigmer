@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::CommandFactory;
-use stigmer_core::task::{Task, TaskState, DEFAULT_LEASE_MS};
+use stigmer_core::task::{BlockReason, Task, TaskState, DEFAULT_LEASE_MS};
 use stigmer_core::{BoardId, Principal};
 
 use super::read::claim_loop;
@@ -181,35 +181,49 @@ fn the_help_names_the_environment_the_rule_and_every_ending() {
 fn a_task_counts_as_settled_by_the_command_only_under_the_runners_own_claim() {
     let bot = Principal::new("bot").unwrap();
     let other = Principal::new("w2").unwrap();
-    let with = |state: TaskState, epoch: u64, holder: &Principal| {
-        let mut task = task();
-        task.state = state;
-        task.claim_epoch = epoch;
-        task.claimed_by = Some(holder.clone());
-        task
+    let claimed = task();
+    let with = |state: TaskState, reason: Option<BlockReason>| {
+        let mut now = task();
+        (now.state, now.block_reason) = (state, reason);
+        now
     };
-    for state in [
-        TaskState::Blocked,
-        TaskState::Done,
-        TaskState::Failed,
-        TaskState::Ready,
-    ] {
-        assert!(settled(&with(state, 7, &bot), Some(&bot), 7), "{state:?}");
+    let mut ended = vec![
+        with(TaskState::Done, None),
+        with(TaskState::Failed, None),
+        with(TaskState::Ready, None),
+    ];
+    for reason in [BlockReason::NeedsInput, BlockReason::AwaitingApproval] {
+        ended.push(with(TaskState::Blocked, Some(reason)));
+    }
+    for now in ended {
+        let state = (now.state, now.block_reason);
+        assert!(settled(&now, &claimed), "{state:?}");
+        let mut newer = now.clone();
+        newer.claim_epoch += 1;
+        assert!(!settled(&newer, &claimed), "{state:?}: a newer claim");
+        let mut expired = now.clone();
+        expired.expiries += 1;
+        assert!(!settled(&expired, &claimed), "{state:?}: an expired lease");
+        let mut taken = now.clone();
+        taken.claimed_by = Some(other.clone());
+        assert!(!settled(&taken, &claimed), "{state:?}: another holder");
+        let mut unknown = claimed.clone();
+        unknown.claimed_by = None;
+        let mut unheld = now.clone();
+        unheld.claimed_by = None;
+        assert!(!settled(&unheld, &unknown), "{state:?}: no holder known");
+    }
+    assert_eq!(claimed.claimed_by, Some(bot));
+    for reason in [BlockReason::ExpiredTooOften, BlockReason::DependencyFailed] {
+        let blocked = with(TaskState::Blocked, Some(reason));
         assert!(
-            !settled(&with(state, 8, &bot), Some(&bot), 7),
-            "{state:?}: a newer claim"
-        );
-        assert!(
-            !settled(&with(state, 7, &other), Some(&bot), 7),
-            "{state:?}: another holder"
-        );
-        assert!(
-            !settled(&with(state, 7, &bot), None, 7),
-            "{state:?}: no holder known"
+            !settled(&blocked, &claimed),
+            "{reason:?}: not the command's block"
         );
     }
+    assert!(!settled(&with(TaskState::Blocked, None), &claimed));
     for state in [TaskState::Claimed, TaskState::Cancelled, TaskState::Waiting] {
-        assert!(!settled(&with(state, 7, &bot), Some(&bot), 7), "{state:?}");
+        assert!(!settled(&with(state, None), &claimed), "{state:?}");
     }
 }
 

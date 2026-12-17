@@ -6,12 +6,12 @@ use std::time::{Duration, Instant};
 use crate::exit::CliError;
 
 /// The first pause before `tail` retries a failed request.
-const FIRST_RETRY: Duration = Duration::from_secs(1);
+pub(crate) const FIRST_RETRY: Duration = Duration::from_secs(1);
 /// The longest pause between retries.
 const MAX_RETRY: Duration = Duration::from_secs(30);
 
 /// The pause after `delay`: doubled, at most `MAX_RETRY`.
-fn next_delay(delay: Duration) -> Duration {
+pub(crate) fn next_delay(delay: Duration) -> Duration {
     delay.saturating_mul(2).min(MAX_RETRY)
 }
 

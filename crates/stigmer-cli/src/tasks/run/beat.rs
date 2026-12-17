@@ -1,10 +1,11 @@
 //! The heartbeat thread: keeps the claim's lease alive while the command runs.
 
+use std::io::{self, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use crate::exit::{CliError, Exit};
-use crate::retry::retrying_with;
+use crate::retry::{next_delay, FIRST_RETRY};
 
 /// How long the runner waits for a heartbeat in flight before its final call: one request's
 /// time limit and a margin.
@@ -16,12 +17,25 @@ pub(super) fn interval(lease: Duration) -> Duration {
     lease / 5
 }
 
+/// Heartbeat refusals that no retry can fix: the claim is lost at once. (`stale_claim` and
+/// `wrong_state` are then checked: the command may have settled the task itself.)
+const LOST_AT_ONCE: [&str; 7] = [
+    "stale_claim",
+    "wrong_state",
+    "forbidden",
+    "unauthorized",
+    "not_found",
+    "board_archived",
+    "invalid_input",
+];
+
 /// Heartbeats with `beat` each time `tick` has waited an interval, until `tick` says stop
-/// (`false`) or the claim is lost. One request at a time; a transient network failure is
-/// retried (pausing with `tick`, so a stop is seen) until the lease would end, counted from
-/// `since` (when the claim request was sent) and then from each heartbeat request that
-/// succeeded. Returns why the claim was lost (a refusal such as `stale_claim` or
-/// `wrong_state`, or the lease running out), or `None` when told to stop.
+/// (`false`) or the claim is lost. One request at a time. A refusal in `LOST_AT_ONCE` loses
+/// the claim; any other failure (the network, a 5xx, a bad answer, `rate_limited`) is tried
+/// again (pausing with `tick`, so a stop is seen; at least the `Retry-After`) until the lease
+/// would end, counted on the monotonic clock from `since` (when the claim request was sent)
+/// and then from each heartbeat request that succeeded. Returns why the claim was lost, or
+/// `None` when told to stop.
 pub(super) fn keep_alive(
     since: Instant,
     lease: Duration,
@@ -29,29 +43,47 @@ pub(super) fn keep_alive(
     mut beat: impl FnMut() -> Result<(), CliError>,
 ) -> Option<CliError> {
     let mut held_until = since.checked_add(lease);
-    let mut stopped = false;
-    while tick(interval(lease)) {
+    let (mut wait, mut retry) = (interval(lease), FIRST_RETRY);
+    let mut last_failure: Option<CliError> = None;
+    loop {
+        let left = held_until.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
+        if !tick(wait.min(left)) {
+            return None;
+        }
+        if held_until.is_some_and(|end| Instant::now() >= end) {
+            return Some(lease_ran_out(last_failure.as_ref()));
+        }
         let sent = Instant::now();
-        let pause = |wait| {
-            let go = tick(wait);
-            stopped = !go;
-            go
-        };
-        match retrying_with(held_until, pause, &mut beat) {
-            Ok(Some(())) => held_until = sent.checked_add(lease),
-            Ok(None) if stopped => return None,
-            Ok(None) => return Some(lease_ran_out()),
-            Err(err) => return Some(err),
+        match beat() {
+            Ok(()) => {
+                held_until = sent.checked_add(lease);
+                (wait, retry, last_failure) = (interval(lease), FIRST_RETRY, None);
+            }
+            Err(err) if LOST_AT_ONCE.contains(&err.code) => return Some(err),
+            Err(err) => {
+                wait = retry.max(err.retry_after.unwrap_or_default());
+                retry = next_delay(retry);
+                // Nothing useful is left to do if stderr itself cannot be written.
+                let _ = writeln!(
+                    io::stderr(),
+                    "stigmer: heartbeat failed: {}; retrying in {}s",
+                    err.message(),
+                    wait.as_secs_f64().ceil()
+                );
+                last_failure = Some(err);
+            }
         }
     }
-    None
 }
 
-fn lease_ran_out() -> CliError {
+fn lease_ran_out(last: Option<&CliError>) -> CliError {
+    let why = last.map_or(String::new(), |err| format!(" (last: {})", err.message()));
     CliError::new(
         Exit::Failure,
         "network",
-        "no heartbeat reached the server before the lease ended, so the claim may be gone",
+        format!(
+            "no heartbeat reached the server before the lease ended, so the claim may be gone{why}"
+        ),
         "check the network and the server, then: stigmer tasks list --state claimed",
     )
 }
@@ -190,5 +222,76 @@ mod tests {
         );
         assert!(lost.is_none(), "a stop is not a lost claim");
         assert_eq!((beats, asked.len()), (1, 2), "the retry pause saw the stop");
+    }
+
+    fn refused(code: &'static str) -> CliError {
+        CliError::new(Exit::Failure, code, "no", "stop")
+    }
+
+    #[test]
+    fn a_server_error_or_rate_limit_is_retried_and_a_success_keeps_the_claim() {
+        let mut asked = Vec::new();
+        let mut beats = 0;
+        let lost = keep_alive(
+            Instant::now(),
+            Duration::from_secs(300),
+            ticker(4, &mut asked),
+            || {
+                beats += 1;
+                match beats {
+                    1 => Err(refused("internal")),
+                    2 => {
+                        let mut limited = refused("rate_limited");
+                        limited.retry_after = Some(Duration::from_secs(20));
+                        Err(limited)
+                    }
+                    _ => Ok(()),
+                }
+            },
+        );
+        assert!(lost.is_none(), "{lost:?}");
+        let secs: Vec<u64> = asked.iter().map(Duration::as_secs).collect();
+        assert_eq!(secs, [60, 1, 20, 60, 60], "the Retry-After is honoured");
+    }
+
+    #[test]
+    fn a_refusal_no_retry_can_fix_is_lost_at_once() {
+        for code in LOST_AT_ONCE {
+            let mut asked = Vec::new();
+            let lost = keep_alive(
+                Instant::now(),
+                Duration::from_secs(30),
+                ticker(10, &mut asked),
+                || Err(refused(code)),
+            );
+            assert_eq!(lost.map(|e| e.code), Some(code));
+            assert_eq!(asked.len(), 1, "{code}: retried");
+        }
+    }
+
+    #[test]
+    fn failures_until_the_lease_ends_lose_the_claim_naming_the_last() {
+        // A short lease on the real clock: the ticker sleeps what it is asked, so the 1 s retry
+        // pause is cut short at the lease's end, and then the claim is lost.
+        let lease = Duration::from_millis(500);
+        let (mut asked, mut beats) = (Vec::new(), 0);
+        let tick = |wait| {
+            asked.push(wait);
+            std::thread::sleep(wait);
+            true
+        };
+        let lost = keep_alive(Instant::now(), lease, tick, || {
+            beats += 1;
+            Err(refused("internal"))
+        });
+        let lost = lost.expect("the lease ran out");
+        assert_eq!(lost.code, "network");
+        assert!(lost.message().contains("(last: no)"), "{}", lost.message());
+        assert_eq!(beats, 1);
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(
+            asked[1] < Duration::from_secs(1),
+            "not cut short: {asked:?}"
+        );
     }
 }

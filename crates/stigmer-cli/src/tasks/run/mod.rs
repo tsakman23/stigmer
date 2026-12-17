@@ -104,8 +104,7 @@ pub(crate) fn run(ctx: &Ctx, args: RunArgs) -> Result<Exit, CliError> {
     let held = Held {
         client,
         id: task.id.to_string(),
-        epoch: task.claim_epoch,
-        holder: task.claimed_by.clone(),
+        claimed: task,
         lease: Duration::from_secs(lease),
     };
     if stopping {
@@ -118,7 +117,7 @@ pub(crate) fn run(ctx: &Ctx, args: RunArgs) -> Result<Exit, CliError> {
         }
         return Ok(Exit::Failure);
     }
-    let env = child::child_env(&task, &ctx.board);
+    let env = child::child_env(&held.claimed, &ctx.board);
     let command = match child::spawn(program, program_args, &env) {
         Ok(command) => command,
         Err(e) => {
@@ -199,7 +198,7 @@ fn keep_alive(held: &Held, since: Instant, events: Sender<Event>) -> Beats {
     let client = Arc::clone(&held.client);
     let url = held.route("heartbeat");
     let request = Verb::Heartbeat {
-        epoch: held.epoch,
+        epoch: held.claimed.claim_epoch,
         lease: Some(held.lease.as_secs()),
     }
     .request();
