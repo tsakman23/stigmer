@@ -43,6 +43,8 @@ where
     message_author_kind::adopting_local_authors_sets_the_kind_of_their_messages(factory().await)
         .await;
     identity_credentials::credential_roundtrip_and_find_unknown_is_none(factory().await).await;
+    identity_credentials::touch_credential_moves_last_seen_forward_and_never_back(factory().await)
+        .await;
     identity_credentials::revoke_credential_is_idempotent(factory().await).await;
     identity_credentials::archive_style_revoke_keeps_admins_when_asked(factory().await).await;
     identity_credentials::revoke_instance_credentials_except_spares_the_kept_one_and_board_credentials(

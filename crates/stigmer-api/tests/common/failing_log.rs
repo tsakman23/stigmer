@@ -8,7 +8,7 @@
 #![allow(dead_code)]
 
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -38,6 +38,8 @@ pub struct LogFailingStore {
     /// While true, `create_session` reports its credential gone (`NotFound`), as if it were
     /// deleted between sign-in's check and the insert.
     pub session_credential_gone: AtomicBool,
+    /// How many times `touch_credential` was called.
+    pub credential_touches: AtomicUsize,
 }
 
 /// A `consume_invite` call to make at a chosen moment.
@@ -57,6 +59,7 @@ impl LogFailingStore {
             join_after_archive: Mutex::new(None),
             join_result: Mutex::new(None),
             session_credential_gone: AtomicBool::new(false),
+            credential_touches: AtomicUsize::new(0),
         }
     }
 
@@ -258,6 +261,7 @@ impl IdentityStore for LogFailingStore {
         id: &TokenId,
         now_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.credential_touches.fetch_add(1, Ordering::SeqCst);
         self.inner.touch_credential(id, now_ms)
     }
 

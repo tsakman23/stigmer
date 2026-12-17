@@ -486,6 +486,63 @@ async fn touch_updates_last_seen() {
 }
 
 #[tokio::test]
+async fn a_bearer_token_is_stamped_at_most_once_a_minute_and_never_when_refused() {
+    let inner = SqliteStore::open_memory().await.unwrap();
+    inner
+        .enable_network_mode(audit(SecurityEventKind::ModeEnabled, NOW))
+        .await
+        .unwrap();
+    let main = BoardId::main();
+    let token = member_token(&inner, &main, "alice", Role::Member).await;
+    let revoked = member_token(&inner, &main, "bob", Role::Member).await;
+    inner
+        .revoke_credential(
+            &token_id(&revoked),
+            audit(SecurityEventKind::TokenRevoked, NOW),
+        )
+        .await
+        .unwrap();
+    // Well formed, never stored.
+    let unknown = stigmer_core::generate_secret(stigmer_core::SecretKind::Token)
+        .unwrap()
+        .full;
+    let store = Arc::new(LogFailingStore::new(inner));
+    let now = Arc::new(std::sync::atomic::AtomicI64::new(NOW));
+    let clock = Arc::clone(&now);
+    let mut config = ApiConfig::network();
+    config.clock = Arc::new(move || clock.load(Ordering::SeqCst));
+    config.limits.auth_failures_per_minute = 10_000;
+    let (_tx, rx) = watch::channel(false);
+    let app = router(Arc::clone(&store), RoleAuthorize, rx, config);
+    let events = |token: &str| request(Method::GET, "/v1/boards/main/events", Some(token), None);
+    let touches = || store.credential_touches.load(Ordering::SeqCst);
+
+    assert_eq!(send(&app, events(&token)).await.status, StatusCode::OK);
+    assert_eq!(touches(), 1, "first use is stamped");
+    now.store(NOW + 59_999, Ordering::SeqCst);
+    assert_eq!(send(&app, events(&token)).await.status, StatusCode::OK);
+    assert_eq!(touches(), 1, "a second use within a minute is not");
+    now.store(NOW + 60_000, Ordering::SeqCst);
+    assert_eq!(send(&app, events(&token)).await.status, StatusCode::OK);
+    assert_eq!(touches(), 2, "a use a minute later is");
+    let seen = store
+        .find_credential(&token_id(&token))
+        .await
+        .unwrap()
+        .unwrap()
+        .last_seen_ms;
+    assert_eq!(seen, Some(NOW + 60_000));
+
+    for refused in [&revoked, &unknown] {
+        assert_eq!(
+            send(&app, events(refused)).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(touches(), 2, "a refused token is never stamped");
+}
+
+#[tokio::test]
 async fn post_to_archived_board_is_409_board_archived() {
     let net = network().await;
     let ops = BoardId::new("ops").unwrap();
