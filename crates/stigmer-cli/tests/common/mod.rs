@@ -6,6 +6,7 @@
 pub mod fixtures;
 pub mod pg;
 pub mod runner;
+pub mod scene;
 pub mod scripted;
 pub mod tls;
 

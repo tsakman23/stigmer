@@ -5,96 +5,9 @@
 
 mod common;
 
-use std::path::PathBuf;
-
 use common::runner::{assert_gone, kill, last_json, pid_in, WITHIN};
-use common::scripted::Scripted;
-use common::{finish, CliUser, Collected, Guard, Run};
-
-const ID: &str = "msg_0123456789abcdef01234567";
-
-/// The bare task JSON in `state`, claim `epoch`, held by `holder`.
-fn task(state: &str, epoch: u64, holder: &str) -> String {
-    serde_json::json!({
-        "id": ID, "channel": "eng", "state": state, "block_reason": null, "creator": "ann",
-        "creator_kind": "human", "assignee": null, "claimed_by": holder, "claim_epoch": epoch,
-        "lease_expires_at_ms": null, "expiries": 0, "depends_on": [], "labels": [],
-        "revision": 2, "created_at_ms": 0, "updated_at_ms": 0
-    })
-    .to_string()
-}
-
-fn claimed() -> String {
-    format!(r#"{{"task":{}}}"#, task("claimed", 1, "bot"))
-}
-
-fn refusal(code: &str) -> String {
-    format!(r#"{{"error":{{"code":"{code}","message":"no"}}}}"#)
-}
-
-struct Scene {
-    server: Scripted,
-    user: CliUser,
-    dir: tempfile::TempDir,
-}
-
-impl Scene {
-    fn new() -> Self {
-        Self {
-            server: Scripted::start(),
-            user: CliUser::new(),
-            dir: tempfile::tempdir().unwrap(),
-        }
-    }
-
-    fn file(&self, name: &str) -> PathBuf {
-        self.dir.path().join(name)
-    }
-
-    /// `tasks run --json --lease 30s` as bot running `sh -c script`, with `extra` flags.
-    fn runner(&self, extra: &[&str], script: &str) -> Guard {
-        let mut args = vec![
-            "--url",
-            &self.server.url,
-            "--as",
-            "bot",
-            "--json",
-            "tasks",
-            "run",
-        ];
-        args.extend_from_slice(&["--lease", "30s"]);
-        args.extend_from_slice(extra);
-        args.extend_from_slice(&["--", "sh", "-c", script]);
-        Guard::spawn(&mut self.user.cmd(&args))
-    }
-
-    /// The next request, which must start with `line` (method and path); returns its body.
-    fn expect(&self, line: &str) -> String {
-        let (head, body) = self.server.request();
-        assert!(head.starts_with(&format!("{line} ")), "{head}");
-        body
-    }
-
-    fn answer(&self, status: u16, body: &str) {
-        self.server.reply(Some((status, body)));
-    }
-
-    /// After the runner exited: nothing more was sent.
-    fn assert_quiet(&self, run: &Run) {
-        assert!(
-            self.server.requests.try_recv().is_err(),
-            "the runner sent more: {run:?}"
-        );
-    }
-}
-
-fn route(action: &str) -> String {
-    format!("POST /v1/boards/main/tasks/{ID}/{action}")
-}
-
-fn read_task() -> String {
-    format!("GET /v1/boards/main/tasks/{ID}")
-}
+use common::scene::{claimed, read_task, refusal, route, task, task_with, Scene, ID};
+use common::{finish, Collected};
 
 /// A signal while the claim request is held: the runner waits for its answer and releases the
 /// task it got at once, without running the command.
@@ -194,7 +107,8 @@ fn a_task_the_command_blocked_itself_is_settled_and_not_completed() {
     s.expect(&route("complete"));
     s.answer(409, &refusal("wrong_state"));
     s.expect(&read_task());
-    s.answer(200, &task("blocked", 1, "bot"));
+    let blocked = serde_json::json!({"block_reason": "needs_input"});
+    s.answer(200, &task_with("blocked", 1, "bot", blocked));
     let run = finish(runner, WITHIN);
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(
