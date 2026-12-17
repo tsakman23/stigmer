@@ -46,17 +46,22 @@ function held() {
   return { handler, finish, throwIt, box };
 }
 
+const untilAborted = (_t: Task, ctx: RunContext) => new Promise<void>((resolve) => ctx.signal.addEventListener("abort", () => resolve()));
+
 const client = (fetch: ReturnType<typeof scriptedFetch>["fetch"]) => new Stigmer({ url: "http://127.0.0.1:7878", as: "bot", fetch });
 
 const unhandled: unknown[] = [];
 const onUnhandled = (reason: unknown) => unhandled.push(reason);
 beforeEach(() => {
   mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  // runTask's lease deadline reads the monotonic clock; drive it from the mocked one.
+  mock.method(performance, "now", () => Date.now());
   unhandled.length = 0;
   process.on("unhandledRejection", onUnhandled);
 });
 afterEach(() => {
   mock.timers.reset();
+  mock.restoreAll();
   process.off("unhandledRejection", onUnhandled);
   assert.deepEqual(unhandled, [], "no unhandled rejection");
 });
@@ -229,12 +234,15 @@ test("heartbeats_that_cannot_reach_the_server_are_retried_until_the_lease_would_
     await flush();
   }
   assert.equal(abortedAt, undefined, "still within the lease after 4 failed beats");
-  mock.timers.tick(BEAT_MS);
+  mock.timers.tick(BEAT_MS - 1);
+  await flush();
+  assert.equal(abortedAt, undefined);
+  mock.timers.tick(1);
   const result = await done;
   assert.equal(result.outcome, "lost");
   assert.ok(result.outcome === "lost" && result.error.code === "network");
-  assert.equal(abortedAt, LEASE_S * 1000);
-  assert.deepEqual(actions(seen), ["claim", "heartbeat", "heartbeat", "heartbeat", "heartbeat", "heartbeat"]);
+  assert.equal(abortedAt, LEASE_S * 1000, "lost exactly when the lease from the claim ends");
+  assert.deepEqual(actions(seen), ["claim", "heartbeat", "heartbeat", "heartbeat", "heartbeat"]);
 });
 
 test("the_callers_signal_aborts_the_handler_and_releases_the_task", async () => {
@@ -269,6 +277,199 @@ test("run_options_are_checked_before_any_request", async () => {
   const { fetch, seen } = router({ claim: claimed });
   await assert.rejects(runTask(client(fetch), {}, async () => {}, { leaseSeconds: 10 }), (e: unknown) => e instanceof StigmerError && e.code === "invalid_options");
   assert.equal(seen.length, 0);
+});
+
+test("a_lease_that_expired_while_the_worker_was_suspended_is_lost_not_settled", async () => {
+  // On expiry the server keeps claimed_by and claim_epoch but counts one more expiry.
+  const { fetch, seen } = router({
+    claim: claimed,
+    heartbeat: () => errorBody("stale_claim", "ended", { status: 409 }),
+    get: answer({ state: "ready", lease_expires_at_ms: null, expiries: 1 }),
+  });
+  const done = runTask(client(fetch), {}, untilAborted, { leaseSeconds: LEASE_S });
+  await flush();
+  mock.timers.tick(BEAT_MS);
+  const result = await done;
+  assert.equal(result.outcome, "lost");
+  assert.deepEqual(actions(seen), ["claim", "heartbeat", ID], "no complete or fail");
+});
+
+test("a_third_expiry_that_blocked_the_task_is_lost", async () => {
+  const { fetch, seen } = router({
+    claim: () => json({ task: task({ expiries: 2 }) }),
+    heartbeat: () => errorBody("wrong_state", "the task is blocked", { status: 409 }),
+    get: answer({ state: "blocked", block_reason: "expired_too_often", lease_expires_at_ms: null, expiries: 3 }),
+  });
+  const done = runTask(client(fetch), {}, untilAborted, { leaseSeconds: LEASE_S });
+  await flush();
+  mock.timers.tick(BEAT_MS);
+  assert.equal((await done).outcome, "lost");
+  assert.deepEqual(actions(seen), ["claim", "heartbeat", ID]);
+});
+
+test("a_block_the_worker_did_not_ask_for_is_lost", async () => {
+  const { fetch } = router({
+    claim: claimed,
+    heartbeat: () => errorBody("wrong_state", "the task is blocked", { status: 409 }),
+    get: answer({ state: "blocked", block_reason: "dependency_failed", lease_expires_at_ms: null }),
+  });
+  const done = runTask(client(fetch), {}, untilAborted, { leaseSeconds: LEASE_S });
+  await flush();
+  mock.timers.tick(BEAT_MS);
+  assert.equal((await done).outcome, "lost");
+});
+
+test("a_task_the_handler_released_itself_is_settled_when_a_heartbeat_finds_it_ready", async () => {
+  const { fetch, seen } = router({
+    claim: claimed,
+    heartbeat: () => errorBody("wrong_state", "the task is ready", { status: 409 }),
+    get: answer({ state: "ready", lease_expires_at_ms: null }),
+  });
+  const { handler, finish, box } = held();
+  const done = runTask(client(fetch), {}, handler, { leaseSeconds: LEASE_S });
+  await flush();
+  mock.timers.tick(BEAT_MS);
+  await flush();
+  assert.equal(box.ctx?.signal.aborted, false);
+  finish();
+  assert.equal((await done).outcome, "settled");
+  assert.deepEqual(actions(seen), ["claim", "heartbeat", ID]);
+});
+
+test("a_5xx_heartbeat_is_retried_and_the_claim_kept", async () => {
+  let beats = 0;
+  const { fetch, seen } = router({
+    claim: claimed,
+    heartbeat: () => (++beats === 1 ? errorBody("internal", "try later", { status: 503 }) : json(task())),
+    complete: answer({ state: "done" }),
+  });
+  const { handler, finish, box } = held();
+  const done = runTask(client(fetch), {}, handler, { leaseSeconds: LEASE_S });
+  await flush();
+  for (let i = 0; i < 7; i++) {
+    mock.timers.tick(BEAT_MS);
+    await flush();
+  }
+  assert.equal(box.ctx?.signal.aborted, false, "past one lease, but the beats after the 503 got through");
+  finish();
+  assert.equal((await done).outcome, "completed");
+  assert.equal(actions(seen).filter((a) => a === "heartbeat").length, 7);
+});
+
+test("a_rate_limited_heartbeat_waits_for_retry_after", async () => {
+  let beats = 0;
+  const { fetch, seen } = router({
+    claim: claimed,
+    heartbeat: () => (++beats === 1 ? errorBody("rate_limited", "slow down", { status: 429, headers: { "retry-after": "20" } }) : json(task())),
+    complete: answer({ state: "done" }),
+  });
+  const { handler, finish } = held();
+  const done = runTask(client(fetch), {}, handler, { leaseSeconds: LEASE_S });
+  await flush();
+  mock.timers.tick(BEAT_MS);
+  await flush();
+  const count = () => actions(seen).filter((a) => a === "heartbeat").length;
+  assert.equal(count(), 1);
+  mock.timers.tick(20_000 - 1);
+  await flush();
+  assert.equal(count(), 1, "not before Retry-After");
+  mock.timers.tick(1);
+  await flush();
+  assert.equal(count(), 2);
+  finish();
+  assert.equal((await done).outcome, "completed");
+});
+
+test("a_hung_heartbeat_past_the_lease_loses_the_claim", async () => {
+  const { fetch, seen } = router({
+    claim: claimed,
+    heartbeat: (s) => new Promise<Response>((_, reject) => s.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))),
+  });
+  let abortedAt: number | undefined;
+  const handler = (_t: Task, ctx: RunContext) =>
+    new Promise<void>((resolve) => ctx.signal.addEventListener("abort", () => ((abortedAt = Date.now()), resolve())));
+  const done = runTask(client(fetch), {}, handler, { leaseSeconds: LEASE_S });
+  await flush();
+  mock.timers.tick(LEASE_S * 1000 - 1);
+  await flush();
+  assert.equal(abortedAt, undefined);
+  mock.timers.tick(1);
+  const result = await done;
+  assert.equal(result.outcome, "lost");
+  assert.equal(abortedAt, LEASE_S * 1000);
+  assert.deepEqual(actions(seen), ["claim", "heartbeat"]);
+});
+
+test("a_forbidden_heartbeat_is_lost_at_once", async () => {
+  const { fetch, seen } = router({ claim: claimed, heartbeat: () => errorBody("forbidden", "forbidden", { status: 403 }) });
+  const done = runTask(client(fetch), {}, untilAborted, { leaseSeconds: LEASE_S });
+  await flush();
+  mock.timers.tick(BEAT_MS);
+  const result = await done;
+  assert.ok(result.outcome === "lost" && result.error.code === "forbidden");
+  assert.deepEqual(actions(seen), ["claim", "heartbeat"], "no read, no retry");
+});
+
+test("a_stop_after_the_handler_returned_records_its_result", async () => {
+  const controller = new AbortController();
+  let answerBeat!: () => void;
+  const { fetch, seen } = router({
+    claim: claimed,
+    // Ignores the abort, so the run waits for it after the handler returns.
+    heartbeat: () => new Promise<Response>((resolve) => (answerBeat = () => resolve(json(task())))),
+    complete: answer({ state: "done" }),
+    fail: answer({ state: "failed" }),
+  });
+  const { handler, finish, box } = held();
+  const done = runTask(client(fetch), {}, handler, { leaseSeconds: LEASE_S, signal: controller.signal });
+  await flush();
+  mock.timers.tick(BEAT_MS);
+  await flush();
+  finish();
+  await flush();
+  controller.abort();
+  answerBeat();
+  assert.equal((await done).outcome, "completed");
+  assert.equal(box.ctx?.signal.aborted, false);
+  assert.deepEqual(actions(seen), ["claim", "heartbeat", "complete"]);
+});
+
+test("a_handler_that_throws_after_settling_keeps_its_error", async () => {
+  const { fetch, seen } = router({ claim: claimed, block: answer({ state: "blocked", block_reason: "needs_input" }) });
+  const thrown = new RangeError("after the block");
+  const result = await runTask(client(fetch), {}, async (_t, ctx) => {
+    await ctx.block("needs_input");
+    throw thrown;
+  });
+  assert.equal(result.outcome, "settled");
+  assert.equal(result.outcome === "settled" && result.error, thrown);
+  assert.deepEqual(actions(seen), ["claim", "block"]);
+});
+
+test("a_thrown_value_with_a_throwing_constructor_getter_is_named_by_its_type", async () => {
+  const { fetch, seen } = router({ claim: claimed, fail: answer({ state: "failed" }) });
+  const hostile = Object.defineProperty({}, "constructor", { get: () => { throw new Error("boom"); } });
+  const result = await runTask(client(fetch), {}, async () => { throw hostile; });
+  assert.equal(result.outcome, "failed");
+  assert.deepEqual(body(seen[1]), { epoch: 3, note: "the handler threw object" });
+});
+
+test("a_settle_check_in_flight_does_not_hold_up_the_end_of_the_run", async () => {
+  const { fetch, seen } = router({
+    claim: claimed,
+    heartbeat: () => errorBody("stale_claim", "ended", { status: 409 }),
+    // The read hangs until its signal aborts.
+    get: (s) => new Promise<Response>((_, reject) => s.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))),
+    complete: answer({ state: "done" }),
+  });
+  const { handler, finish } = held();
+  const done = runTask(client(fetch), {}, handler, { leaseSeconds: LEASE_S });
+  await flush();
+  mock.timers.tick(BEAT_MS);
+  await flush();
+  assert.deepEqual(actions(seen), ["claim", "heartbeat", ID]);
+  finish();
+  assert.equal((await done).outcome, "completed", "the final call decides");
 });
 
 test("no_timer_is_left_once_a_run_ends", async () => {
