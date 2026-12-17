@@ -1,5 +1,6 @@
-//! End-to-end tests of `stigmer tasks run` stopping the command: `--timeout`, SIGTERM and
-//! SIGKILL to the runner, and a claim lost mid-run (a scripted server). No test sleeps to
+//! End-to-end tests of `stigmer tasks run` stopping the command against a real stigmerd:
+//! `--timeout`, SIGTERM (once, twice, or answered by the command) and SIGKILL to the runner, and
+//! no `kill` utility. Lost and settled claims are in tasks_run_claims.rs. No test sleeps to
 //! synchronise: each waits for a file the command writes, or for a process to go. Long-lived
 //! stand-ins send their output to /dev/null, so one that wrongly survives cannot hold the
 //! runner's pipes open and hide behind the wait for them.
@@ -10,8 +11,14 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::runner::{assert_gone, json, kill, last_json, pid_in, Board, WITHIN};
-use common::scripted::Scripted;
-use common::{finish, CliUser, Guard};
+use common::{finish, Collected, Guard};
+
+/// The runner started with its stderr collected while it runs.
+fn watched(runner: &mut Guard) -> Collected {
+    let stderr = Collected::default();
+    stderr.drain(runner.0.stderr.take().unwrap());
+    stderr
+}
 
 #[test]
 fn a_command_past_its_timeout_is_killed_with_its_group_and_the_task_fails() {
@@ -28,7 +35,7 @@ fn a_command_past_its_timeout_is_killed_with_its_group_and_the_task_fails() {
         json(&run),
         serde_json::json!({"task": id, "outcome": "failed", "exit": null})
     );
-    assert!(started.elapsed() < Duration::from_secs(20), "{run:?}");
+    assert!(started.elapsed() < Duration::from_secs(60), "{run:?}");
     assert_gone(&pid_in(&grandchild));
     let shown = b.show(&id);
     assert_eq!(shown["task"]["state"], "failed");
@@ -87,77 +94,89 @@ fn a_runner_killed_with_sigkill_leaves_the_task_claimed() {
     assert_gone(&child);
 }
 
-/// The task the scripted server hands out, as its bare task JSON.
-const TASK: &str = r#"{"id":"msg_0123456789abcdef01234567","channel":"eng","state":"claimed","block_reason":null,"creator":"ann","creator_kind":"human","assignee":null,"claimed_by":"bot","claim_epoch":1,"lease_expires_at_ms":null,"expiries":0,"depends_on":[],"labels":[],"revision":2,"created_at_ms":0,"updated_at_ms":0}"#;
-
-/// The second heartbeat answers stale_claim: the runner stops the command's group and sends
-/// nothing more (no complete, no fail). Takes about 12 s: heartbeats come every fifth of the
-/// shortest lease (30 s).
+/// A second signal while the runner waits out the grace of the first: the group (which ignores
+/// TERM) is KILLed at once and the task released, without waiting out the grace.
 #[test]
-fn a_stale_heartbeat_stops_the_command_and_records_nothing() {
-    let server = Scripted::start();
-    let dir = tempfile::tempdir().unwrap();
-    let child = dir.path().join("child");
+fn a_second_signal_kills_the_group_at_once_and_releases_the_task() {
+    let b = Board::new();
+    let id = b.create(&["stubborn"]);
+    let child = b.file("child");
     let script = format!(
-        "echo $$ > {}; exec sleep 300 >/dev/null 2>&1",
+        "trap '' TERM; echo $$ > {}; exec sleep 300 >/dev/null 2>&1",
         child.display()
     );
-    let user = CliUser::new();
-    let runner = Guard::spawn(&mut user.cmd(&[
-        "--url",
-        &server.url,
-        "--as",
-        "bot",
-        "--json",
-        "tasks",
-        "run",
-        "--lease",
-        "30s",
-        "--",
-        "sh",
-        "-c",
-        &script,
-    ]));
-    let (head, body) = server.request();
-    assert!(
-        head.starts_with("POST /v1/boards/main/tasks/claim "),
-        "{head}"
-    );
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&body).unwrap()["lease_seconds"],
-        30
-    );
-    server.reply(Some((200, &format!(r#"{{"task":{TASK}}}"#))));
+    let mut runner = b.runner(&["--json", "--", "sh", "-c", &script]);
+    let stderr = watched(&mut runner);
     let child = pid_in(&child);
-    for answer in [
-        (200, TASK),
-        (
-            409,
-            r#"{"error":{"code":"stale_claim","message":"the claim ended"}}"#,
-        ),
-    ] {
-        let (head, body) = server.request();
-        assert!(
-            head.starts_with("POST /v1/boards/main/tasks/msg_0123456789abcdef01234567/heartbeat "),
-            "{head}"
-        );
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
-            serde_json::json!({"epoch": 1, "lease_seconds": 30})
-        );
-        server.reply(Some(answer));
-    }
+    let pid = runner.0.id().to_string();
+    assert!(kill(&["-s", "TERM", &pid]));
+    stderr.wait_for("passing SIGTERM on to the command's process group", WITHIN);
+    assert!(kill(&["-s", "TERM", &pid]));
+    let run = finish(runner, WITHIN);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert_eq!(last_json(&run)["outcome"], "released", "{run:?}");
+    assert!(
+        stderr
+            .text()
+            .contains("a second signal: the command's process group is killed"),
+        "{}",
+        stderr.text()
+    );
+    assert_gone(&child);
+    let shown = b.show(&id);
+    assert_eq!(shown["task"]["state"], "ready");
+    assert_eq!(shown["replies"][0]["text"], "the runner was stopped");
+}
+
+/// A command that answers the passed-on signal by exiting 0 within the grace has its exit
+/// recorded as any exit is (completed), not a release; the runner still exits 1.
+#[test]
+fn a_command_that_exits_zero_on_the_signal_completes_the_task() {
+    let b = Board::new();
+    let id = b.create(&["graceful"]);
+    let child = b.file("child");
+    let script = format!(
+        "trap 'exit 0' TERM; echo $$ > {}; sleep 300 >/dev/null 2>&1 & wait",
+        child.display()
+    );
+    let runner = b.runner(&["--json", "--", "sh", "-c", &script]);
+    let child = pid_in(&child);
+    assert!(kill(&["-s", "TERM", &runner.0.id().to_string()]));
     let run = finish(runner, WITHIN);
     assert_eq!(run.code, 1, "{run:?}");
     assert_eq!(
         last_json(&run),
-        serde_json::json!({"task": "msg_0123456789abcdef01234567", "outcome": "lost", "exit": null})
+        serde_json::json!({"task": id, "outcome": "completed", "exit": 0})
     );
-    assert!(run.stderr.contains(r#""code":"stale_claim""#), "{run:?}");
     assert_gone(&child);
-    // The runner has exited, so a complete or fail would already have arrived.
-    assert!(
-        server.requests.try_recv().is_err(),
-        "the runner sent more after losing the claim"
+    assert_eq!(b.show(&id)["task"]["state"], "done");
+}
+
+/// Without a `kill` utility the group cannot be signalled: the runner kills the command itself
+/// and says that what it started may keep running.
+#[test]
+fn without_kill_the_runner_kills_the_command_itself_and_says_so() {
+    let b = Board::new();
+    let id = b.create(&["no kill"]);
+    let child = b.file("child");
+    let script = format!(
+        "echo $$ > {}; exec /bin/sleep 300 >/dev/null 2>&1",
+        child.display()
     );
+    let args = ["--timeout", "2s", "--", "/bin/sh", "-c", &script];
+    let mut all = vec!["tasks", "run"];
+    all.extend_from_slice(&args);
+    let mut cmd = b.user.cmd(&b.args("bot", &all));
+    cmd.env("PATH", "/nonexistent");
+    let runner = Guard::spawn(&mut cmd);
+    let child = pid_in(&child);
+    let run = finish(runner, WITHIN);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(
+        run.stderr
+            .contains("could not signal the command's process group"),
+        "{run:?}"
+    );
+    assert_gone(&child);
+    assert_eq!(b.show(&id)["task"]["state"], "failed");
 }

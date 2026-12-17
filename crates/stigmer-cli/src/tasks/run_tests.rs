@@ -6,10 +6,12 @@ use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::CommandFactory;
-use stigmer_core::task::{Task, DEFAULT_LEASE_MS};
-use stigmer_core::BoardId;
+use stigmer_core::task::{Task, TaskState, DEFAULT_LEASE_MS};
+use stigmer_core::{BoardId, Principal};
 
+use super::read::claim_loop;
 use super::run::child::child_env;
+use super::run::held::settled;
 use super::run::{describe, DEFAULT_LEASE_SECS};
 use super::tests::ID;
 use super::{RunArgs, TasksCommand};
@@ -166,7 +168,58 @@ fn the_help_names_the_environment_the_rule_and_every_ending() {
         "only while the runner lives",
         "kill -KILL -- -PID",
         "while true; do stigmer",
+        "settled",
+        "AFTER whatever",
+        "setsid",
+        "second signal",
     ] {
         assert!(help.contains(needle), "{needle:?} missing from: {help}");
     }
+}
+
+#[test]
+fn a_task_counts_as_settled_by_the_command_only_under_the_runners_own_claim() {
+    let bot = Principal::new("bot").unwrap();
+    let other = Principal::new("w2").unwrap();
+    let with = |state: TaskState, epoch: u64, holder: &Principal| {
+        let mut task = task();
+        task.state = state;
+        task.claim_epoch = epoch;
+        task.claimed_by = Some(holder.clone());
+        task
+    };
+    for state in [
+        TaskState::Blocked,
+        TaskState::Done,
+        TaskState::Failed,
+        TaskState::Ready,
+    ] {
+        assert!(settled(&with(state, 7, &bot), Some(&bot), 7), "{state:?}");
+        assert!(
+            !settled(&with(state, 8, &bot), Some(&bot), 7),
+            "{state:?}: a newer claim"
+        );
+        assert!(
+            !settled(&with(state, 7, &other), Some(&bot), 7),
+            "{state:?}: another holder"
+        );
+        assert!(
+            !settled(&with(state, 7, &bot), None, 7),
+            "{state:?}: no holder known"
+        );
+    }
+    for state in [TaskState::Claimed, TaskState::Cancelled, TaskState::Waiting] {
+        assert!(!settled(&with(state, 7, &bot), Some(&bot), 7), "{state:?}");
+    }
+}
+
+#[test]
+fn a_claim_loop_told_to_stop_sends_nothing() {
+    let mut attempts = 0;
+    let got: Option<()> = claim_loop(None, &|| true, |_| {
+        attempts += 1;
+        Ok(None)
+    })
+    .unwrap();
+    assert_eq!((got, attempts), (None, 0));
 }

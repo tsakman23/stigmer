@@ -107,7 +107,15 @@ struct ClaimRequest {
 /// of at most `MAX_WAIT_SECS`. Nothing within the wait is exit 3, like a wait that times out.
 pub(crate) fn claim(ctx: &Ctx, args: ClaimArgs) -> Result<Exit, CliError> {
     let (client, _) = ctx.writer("claim")?;
-    let Some(task) = claim_next(ctx, &client, args.filter, args.lease, args.wait)? else {
+    let claimed = claim_next(
+        ctx.who.as_deref(),
+        &client,
+        args.filter,
+        args.lease,
+        args.wait,
+        &|| false,
+    )?;
+    let Some((task, _)) = claimed else {
         return Err(nothing_to_claim(args.wait));
     };
     let heading = format!("claimed {} with epoch {}\n", task.id, task.claim_epoch);
@@ -115,15 +123,17 @@ pub(crate) fn claim(ctx: &Ctx, args: ClaimArgs) -> Result<Exit, CliError> {
     Ok(Exit::Ok)
 }
 
-/// Claims the oldest ready task that matches `filter` with `client`, waiting up to `wait`;
-/// `None` when none came. A claim cut off after sending is never retried.
+/// Claims the oldest ready task that matches `filter` with `client` as `who`, waiting up to
+/// `wait`, with the moment its claim request was sent; `None` when none came, or once `stop`
+/// says so (it is asked before each request). A claim cut off after sending is never retried.
 pub(crate) fn claim_next(
-    ctx: &Ctx,
+    who: Option<&str>,
     client: &Client,
     filter: Filter,
     lease: Option<u64>,
     wait: Duration,
-) -> Result<Option<Task>, CliError> {
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<(Task, Instant)>, CliError> {
     let Filter {
         channel: c,
         labels: l,
@@ -143,23 +153,28 @@ pub(crate) fn claim_next(
         wait_seconds: 0,
     };
     let deadline = Instant::now().checked_add(wait);
-    claim_loop(deadline, |secs| {
+    claim_loop(deadline, stop, |secs| {
         request.wait_seconds = secs;
+        let sent = Instant::now();
         let answer: Result<ClaimResponse, _> = client.post_json_with(&url, &request, None, secs);
         answer
-            .map(|a| a.task)
-            .map_err(|e| maybe_claimed(e, ctx.who.as_deref()))
+            .map(|a| a.task.map(|task| (task, sent)))
+            .map_err(|e| maybe_claimed(e, who))
     })
 }
 
 /// Calls `attempt` with the seconds the server may wait (rounded up, at most
 /// `MAX_WAIT_SECS`) until it returns a task or `deadline` passes; without a deadline (a wait
-/// too long for the clock) it never gives up.
+/// too long for the clock) it never gives up. Gives up at once when `stop` says so.
 pub(crate) fn claim_loop<T>(
     deadline: Option<Instant>,
+    stop: &dyn Fn() -> bool,
     mut attempt: impl FnMut(u64) -> Result<Option<T>, CliError>,
 ) -> Result<Option<T>, CliError> {
     loop {
+        if stop() {
+            return Ok(None);
+        }
         let secs = match deadline {
             Some(deadline) => chunk_secs(deadline.saturating_duration_since(Instant::now())),
             None => MAX_WAIT_SECS,
