@@ -39,7 +39,7 @@ use crate::ipnet::IpNet;
 use crate::ratelimit::{Logged, Source};
 use crate::routes::{reader, AppState};
 use crate::session_auth::{
-    check_cookie_request, record_use, session_caller, session_cookie, CookieSession,
+    check_cookie_request, record_use, session_caller, session_cookie, CookieSession, TOUCH_AFTER_MS,
 };
 
 /// The address of the connection a request came in on, inserted by the server as a request
@@ -365,7 +365,9 @@ pub(crate) async fn token_credential<S: IdentityStore>(
 }
 
 /// The caller a parsed token stands for, or `None` for any reason to refuse it; stamps the
-/// credential as seen. Only storage failures are errors.
+/// credential as seen when its last stamp is a minute old or more, as sessions do, so a busy
+/// agent does not write a row per request. Only storage failures are errors, a failed stamp
+/// included (as on the session path).
 async fn verify<S: IdentityStore>(
     store: &S,
     parsed: Option<(TokenId, String)>,
@@ -377,7 +379,12 @@ async fn verify<S: IdentityStore>(
     let Some(who) = credential_caller(store, &credential, now_ms).await? else {
         return Ok(None);
     };
-    store.touch_credential(&credential.id, now_ms).await?;
+    if credential
+        .last_seen_ms
+        .is_none_or(|seen| now_ms.saturating_sub(seen) >= TOUCH_AFTER_MS)
+    {
+        store.touch_credential(&credential.id, now_ms).await?;
+    }
     Ok(Some(who))
 }
 

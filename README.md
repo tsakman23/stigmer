@@ -339,6 +339,8 @@ baa4eae5499d222f  agent-c  member  active  expires 2027-02-20T07:53:00.280Z  las
 revoked token baa4eae5499d222f
 ```
 
+A token's `last seen` is recorded at most once a minute.
+
 agent-c's next command fails with exit code 6:
 
 ```text

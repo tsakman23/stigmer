@@ -82,17 +82,25 @@ pub(crate) async fn find(pool: &Pool, id: &TokenId) -> Result<Option<Credential>
     row.as_ref().map(credential_from_row).transpose()
 }
 
-/// Records the last use of a credential.
+/// Moves a credential's last use forward to `now_ms`, never back.
 pub(crate) async fn touch(pool: &Pool, id: &TokenId, now_ms: i64) -> Result<(), StoreError> {
     let client = pool::client(pool).await?;
     let changed = client
         .execute(
-            "UPDATE credentials SET last_seen_ms = $2 WHERE id = $1",
+            "UPDATE credentials SET last_seen_ms = $2
+             WHERE id = $1 AND (last_seen_ms IS NULL OR last_seen_ms < $2)",
             &[&id.as_str(), &now_ms],
         )
         .await
         .map_err(db)?;
-    if changed == 0 {
+    // Nothing changed: either already seen as late, or unknown.
+    if changed == 0
+        && client
+            .query_opt("SELECT 1 FROM credentials WHERE id = $1", &[&id.as_str()])
+            .await
+            .map_err(db)?
+            .is_none()
+    {
         return Err(not_found(Entity::Credential, id));
     }
     Ok(())

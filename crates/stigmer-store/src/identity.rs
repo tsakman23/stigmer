@@ -438,8 +438,9 @@ pub trait IdentityStore: Send + Sync + 'static {
         id: &TokenId,
     ) -> impl Future<Output = Result<Option<Credential>, StoreError>> + Send;
 
-    /// Records that credential `id` was used at `now_ms`. An unknown id is `NotFound` with
-    /// `Entity::Credential`.
+    /// Records that credential `id` was used at `now_ms`. `last_seen_ms` never moves backwards:
+    /// an older `now_ms` (another server's clock, a slower request) leaves it as it is and is not
+    /// an error. An unknown id is `NotFound` with `Entity::Credential`.
     fn touch_credential(
         &self,
         id: &TokenId,

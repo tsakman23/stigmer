@@ -151,6 +151,7 @@ pub struct MemberInfo {
     pub name: Principal,
     pub kind: PrincipalKind,
     pub role: Role,
+    /// The latest use of any of the member's tokens; recorded at most once a minute per token.
     pub last_seen_ms: Option<i64>,
 }
 
@@ -168,6 +169,7 @@ pub struct TokenInfo {
     pub role: Role,
     pub expires_at_ms: i64,
     pub revoked: bool,
+    /// The token's latest use; recorded at most once a minute.
     pub last_seen_ms: Option<i64>,
 }
 

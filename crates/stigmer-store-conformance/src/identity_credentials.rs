@@ -75,6 +75,43 @@ pub(crate) async fn credential_roundtrip_and_find_unknown_is_none<S: IdentitySto
     );
 }
 
+pub(crate) async fn touch_credential_moves_last_seen_forward_and_never_back<S: IdentityStore>(
+    store: S,
+) {
+    const SCENARIO: &str = "touch_credential_moves_last_seen_forward_and_never_back";
+    let c = credential(1, CredentialScope::Board(BoardId::main()), "alice");
+    ok(
+        store.create_credential(c.clone(), token_issued(NOW)).await,
+        SCENARIO,
+    );
+    for (at_ms, expected) in [
+        (NOW + 10, NOW + 10),
+        (NOW + 5, NOW + 10),
+        (NOW + 10, NOW + 10),
+        (NOW + 11, NOW + 11),
+        (NOW - 1, NOW + 11),
+    ] {
+        assert_eq!(
+            store.touch_credential(&c.id, at_ms).await,
+            Ok(()),
+            "{SCENARIO}: touch at {at_ms}"
+        );
+        assert_eq!(
+            store.find_credential(&c.id).await,
+            Ok(Some(Credential {
+                last_seen_ms: Some(expected),
+                ..stored(&c)
+            })),
+            "{SCENARIO}: last seen after a touch at {at_ms}, nothing else changed"
+        );
+    }
+    assert_eq!(
+        store.touch_credential(&token_id(9), NOW).await,
+        Err(not_found(Entity::Credential, token_id(9))),
+        "{SCENARIO}: touching an unknown credential"
+    );
+}
+
 pub(crate) async fn revoke_credential_is_idempotent<S: IdentityStore>(store: S) {
     const SCENARIO: &str = "revoke_credential_is_idempotent";
     let c = credential(1, CredentialScope::Board(BoardId::main()), "alice");
