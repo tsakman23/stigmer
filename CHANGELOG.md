@@ -13,7 +13,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
-- A request made with a bearer token no longer writes to the database every time to record the token's last use: the stamp is written at most once a minute per token, as browser sessions already did, so an agent polling many times a second no longer queues writes behind posts (SQLite) or churns one row (Postgres). A token's "last used" and a member's "last seen" are now accurate to a minute, and never move backwards when servers sharing a database disagree on the time.
+- A request made with a bearer token no longer writes to the database every time to record the token's last use: the stamp is written at most once a minute per token, as browser sessions already did, so an agent polling many times a second no longer queues writes behind posts (SQLite) or churns one row (Postgres). A token's "last used" and a member's "last seen" are now accurate to a minute, and never move backwards when servers sharing a database disagree on the time. This corrects ADR 0009, which counts a last-seen write in every token check; ADR 0018's once-a-minute rule for sessions now holds for bearer tokens too. A failed stamp still fails the request, for a token as for a session.
 
 ## [0.4.0] - 2026-12-05
 
