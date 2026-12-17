@@ -1,4 +1,5 @@
 import { StigmerError } from "./errors.js";
+import { Tasks } from "./tasks.js";
 import { wait, type WaitOptions } from "./wait.js";
 import type {
   ChannelSummary,
@@ -48,7 +49,10 @@ export interface EventsOptions {
   thread?: string;
   /** `key=value`. */
   label?: string;
-  /** Seconds the server may block; it clamps this to 300. */
+  /**
+   * Seconds the server may block; it clamps this to 300. Node's built-in fetch gives up on a
+   * request with no response headers after 300 s, so keep it below that (`wait` uses 240).
+   */
   timeoutS?: number;
   limit?: number;
   signal?: AbortSignal;
@@ -72,6 +76,8 @@ export class Stigmer {
   readonly #token: TokenSource | undefined;
   readonly #as: string | undefined;
   readonly #fetch: typeof fetch;
+  /** The board's task queue: create, list, claim and settle tasks (see `Tasks`). */
+  readonly tasks: Tasks;
 
   constructor(options: StigmerOptions) {
     // Messages below never quote the URL: it may carry credentials.
@@ -112,6 +118,7 @@ export class Stigmer {
     this.#token = options.token;
     this.#as = options.as;
     this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
+    this.tasks = new Tasks((method, path, opts) => this.#request(method, this.#path(path), opts));
   }
 
   /** Posts a new thread to `channel`. */
@@ -168,7 +175,7 @@ export class Stigmer {
   }
 
   /**
-   * Waits for events, chunking at the server's 300 s limit and carrying the cursor forward.
+   * Waits for events in requests of at most 240 s each, carrying the cursor forward.
    * A bare wait replays matching history and returns at once if there is any; pass `fromNow`
    * to see only events after this call, or `after` to resume. To keep consuming, pass the
    * returned `cursor` as `after` next time. Rejects with code `aborted` when `signal` fires.
