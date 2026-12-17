@@ -49,7 +49,10 @@ export interface EventsOptions {
   thread?: string;
   /** `key=value`. */
   label?: string;
-  /** Seconds the server may block; it clamps this to 300. */
+  /**
+   * Seconds the server may block; it clamps this to 300. Node's built-in fetch gives up on a
+   * request with no response headers after 300 s, so keep it below that (`wait` uses 240).
+   */
   timeoutS?: number;
   limit?: number;
   signal?: AbortSignal;
@@ -172,7 +175,7 @@ export class Stigmer {
   }
 
   /**
-   * Waits for events, chunking at the server's 300 s limit and carrying the cursor forward.
+   * Waits for events in requests of at most 240 s each, carrying the cursor forward.
    * A bare wait replays matching history and returns at once if there is any; pass `fromNow`
    * to see only events after this call, or `after` to resume. To keep consuming, pass the
    * returned `cursor` as `after` next time. Rejects with code `aborted` when `signal` fires.

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import { Stigmer, StigmerError } from "../src/index.js";
 import { json, scriptedFetch } from "./fakes.js";
@@ -35,20 +35,20 @@ test("wait_chunk_loop_carries_cursor_and_never_resends_from_now", async () => {
   const q = seen.map((s) => s.url.searchParams);
   assert.equal(q[0]!.get("from_now"), "true");
   assert.equal(q[0]!.get("after"), null);
-  assert.equal(q[0]!.get("timeout_s"), "300");
+  assert.equal(q[0]!.get("timeout_s"), "240");
   assert.equal(q[1]!.get("from_now"), null);
   assert.equal(q[1]!.get("after"), "ev_1");
-  assert.equal(q[1]!.get("timeout_s"), "300");
+  assert.equal(q[1]!.get("timeout_s"), "240");
   assert.equal(q[2]!.get("from_now"), null);
   assert.equal(q[2]!.get("after"), "ev_2");
-  assert.equal(q[2]!.get("timeout_s"), "300");
+  assert.equal(q[2]!.get("timeout_s"), "240");
   for (const params of q) {
     assert.equal(params.get("channel"), "eng");
     assert.equal(params.get("label"), "k=v");
   }
 });
 
-test("wait_chunk_seconds_are_rounded_up_and_capped_at_300", async () => {
+test("wait_chunk_seconds_are_rounded_up", async () => {
   const short = scriptedFetch(idle("ev_1"));
   // 500 ms (not 1 ms): the deadline starts before the request is built, so a slow runner can burn
   // a 1 ms deadline first and the SDK would then correctly send timeout_s=0.
@@ -57,6 +57,41 @@ test("wait_chunk_seconds_are_rounded_up_and_capped_at_300", async () => {
   const long = scriptedFetch(json({ events: [event(2)], cursor: "ev_2", timed_out: false }));
   await client(long.fetch).wait({ timeoutMs: 90_500 });
   assert.equal(long.seen[0]!.url.searchParams.get("timeout_s"), "91");
+});
+
+/**
+ * A fake clock: every idle chunk "holds" for the timeout_s it asked for, so a 300 s wait runs at once.
+ * Records each chunk's timeout_s and after.
+ */
+function idleBoard(t: TestContext) {
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  let n = 0;
+  return scriptedFetch((seen) => {
+    now += Number(seen.url.searchParams.get("timeout_s")) * 1000;
+    n += 1;
+    return idle(`ev_${n}`);
+  });
+}
+
+test("wait_of_300_s_chunks_below_nodes_300_s_headers_timeout_and_times_out_with_the_cursor", async (t) => {
+  const { fetch, seen } = idleBoard(t);
+  const result = await client(fetch).wait({ fromNow: true, timeoutMs: 300_000 });
+  assert.deepEqual(result, { events: [], cursor: "ev_2", timedOut: true });
+  const q = seen.map((s) => s.url.searchParams);
+  // Node's fetch fails a request with no response headers after 300 s, so no chunk may ask for that long.
+  assert.deepEqual(q.map((p) => p.get("timeout_s")), ["240", "60"]);
+  assert.equal(q[0]!.get("from_now"), "true");
+  assert.equal(q[1]!.get("from_now"), null);
+  assert.equal(q[1]!.get("after"), "ev_1");
+});
+
+test("wait_of_100_s_is_one_chunk_of_100", async (t) => {
+  const { fetch, seen } = idleBoard(t);
+  const result = await client(fetch).wait({ after: "ev_0", timeoutMs: 100_000 });
+  assert.deepEqual(result, { events: [], cursor: "ev_1", timedOut: true });
+  assert.deepEqual(seen.map((s) => s.url.searchParams.get("timeout_s")), ["100"]);
+  assert.equal(seen[0]!.url.searchParams.get("after"), "ev_0");
 });
 
 test("wait_with_a_null_first_cursor_sends_neither_after_nor_from_now_later", async () => {

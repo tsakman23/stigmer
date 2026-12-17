@@ -1,8 +1,11 @@
 import { StigmerError } from "./errors.js";
 import type { Event, EventsResponse, WaitResult } from "./types.js";
 
-/** The longest the server blocks one events request; it clamps larger `timeout_s` to this. */
-export const MAX_CHUNK_SECONDS = 300;
+/**
+ * The longest one events request of a wait asks the server to hold. Below both the server's 300 s
+ * cap and Node's built-in fetch, which fails a request with no response headers after 300 s.
+ */
+export const MAX_CHUNK_SECONDS = 240;
 const DEFAULT_TIMEOUT_MS = 300_000;
 
 export interface WaitOptions {
@@ -32,7 +35,7 @@ export type EventsFn = (opts: {
 type Start = { kind: "beginning" } | { kind: "now" } | { kind: "after"; cursor: string };
 
 /**
- * Long-polls the event feed, chunked at the server's 300 s clamp, until events arrive or
+ * Long-polls the event feed, in requests of at most 240 s, until events arrive or
  * `timeoutMs` passes. Same rules as the CLI (docs/adr/0005): the first chunk alone may ask for
  * "from now"; every later chunk resumes from the cursor the previous one returned, so nothing
  * landing between chunks is skipped. A null cursor after a "from now" chunk means the board was

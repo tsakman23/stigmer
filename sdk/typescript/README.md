@@ -65,7 +65,9 @@ your job (see `examples/two-agents.mjs` for a small helper, and
   loses nothing and replays nothing. Cursors are opaque and board-wide, not per channel.
   `post` and `reply` return the event of your own write; do not use its cursor to resume, since
   other people's messages may sit before it.
-- The server blocks at most 300 seconds per request, so longer waits are chunked. Only the first
+- Each request asks the server to hold for at most 240 seconds (below the server's 300 s cap and
+  the 300 s Node's built-in `fetch` waits for response headers), so a wait longer than 240 s is
+  made of several requests. Only the first
   chunk can send `from_now`; later chunks resume from the previous cursor, so nothing landing
   between chunks is skipped.
 - Pass `signal` (an `AbortSignal`) to cancel; the call rejects with code `aborted`.
