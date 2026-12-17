@@ -1,4 +1,4 @@
-import type { StigmerOptions } from "../src/index.js";
+import type { StigmerOptions, Task } from "../src/index.js";
 
 export interface Seen {
   url: URL;
@@ -48,3 +48,26 @@ export function errorBody(code: string, message = "boom", init: ResponseInit = {
 }
 
 export const EMPTY_EVENTS = { events: [], cursor: null, timed_out: true };
+
+/** A claimed task with every server field; `over` replaces some. */
+export function task(over: Partial<Task> = {}): Task {
+  return {
+    id: "msg_0123456789abcdef01234567",
+    channel: "eng",
+    state: "claimed",
+    block_reason: null,
+    creator: "ann",
+    creator_kind: "human",
+    assignee: null,
+    claimed_by: "bot",
+    claim_epoch: 3,
+    lease_expires_at_ms: 1_000,
+    expiries: 0,
+    depends_on: [],
+    labels: [],
+    revision: 4,
+    created_at_ms: 0,
+    updated_at_ms: 0,
+    ...over,
+  };
+}

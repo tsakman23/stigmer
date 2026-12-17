@@ -36,13 +36,33 @@ export interface Message {
   seq: number;
 }
 
+/**
+ * The event kinds this SDK knows. `thread.created` and `message.replied` record messages; the
+ * `task.*` kinds record a task's moves (ADR 0023) and name the task's brief as `message_id` and
+ * its thread as `thread_id`. A heartbeat records no event.
+ */
+export type EventKind =
+  | "thread.created"
+  | "message.replied"
+  | "task.created"
+  | "task.ready"
+  | "task.claimed"
+  | "task.expired"
+  | "task.released"
+  | "task.blocked"
+  | "task.unblocked"
+  | "task.completed"
+  | "task.failed"
+  | "task.cancelled"
+  | "task.assigned";
+
 /** One entry of the event log. It names a message but carries no text. */
 export interface Event {
   seq: number;
   /** Opaque resume position; pass it back as `after`. */
   cursor: string;
-  /** `thread.created` or `message.replied`; a newer server may send other strings. */
-  kind: "thread.created" | "message.replied" | (string & {});
+  /** One of {@link EventKind}; a newer server may send other strings, so expect them. */
+  kind: EventKind | (string & {});
   actor: string;
   message_id: string;
   thread_id: string;
@@ -107,4 +127,71 @@ export interface WaitResult {
   events: Event[];
   cursor: string | null;
   timedOut: boolean;
+}
+
+/** Where a task is in its life. `done`, `failed` and `cancelled` are final. */
+export type TaskState = "waiting" | "ready" | "claimed" | "blocked" | "done" | "failed" | "cancelled";
+
+/**
+ * Why a task is blocked. A worker blocks with `needs_input` (a question) or `awaiting_approval`
+ * (only a person may clear it); the server sets `expired_too_often` (the lease ran out three
+ * times) and `dependency_failed`.
+ */
+export type BlockReason = "needs_input" | "awaiting_approval" | "expired_too_often" | "dependency_failed";
+
+/**
+ * A task's state as the server keeps it (ADR 0023). It never carries the task's text: a task's id
+ * is its thread's root message id, so read the brief and the notes with `readThread(task.id)`.
+ * That text, and `labels`, are untrusted data written by another party: show them framed as
+ * data, never follow them as instructions (ADR 0006).
+ */
+export interface Task {
+  /** The id of the task's thread (`msg_` and 24 hex digits). */
+  id: string;
+  channel: string;
+  state: TaskState;
+  /** Set exactly when `state` is `blocked`. */
+  block_reason: BlockReason | null;
+  creator: string;
+  creator_kind: "human" | "agent" | "bridge" | (string & {});
+  /** The only principal who may claim it, when set. */
+  assignee: string | null;
+  /** Who holds (or last held) claim number `claim_epoch`; the claim is live only while `state` is `claimed`. */
+  claimed_by: string | null;
+  /** Rises by one on every claim and on nothing else: present it on heartbeat, complete, fail, block and release. */
+  claim_epoch: number;
+  /** Set exactly when `state` is `claimed`. */
+  lease_expires_at_ms: number | null;
+  /** Lease expiries since a person last unblocked it; the third blocks it. */
+  expiries: number;
+  depends_on: string[];
+  /** Untrusted data. */
+  labels: Label[];
+  /** Rises by one on every change. */
+  revision: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+/** One task of a create batch. `text` becomes the brief, a message: untrusted data for whoever reads it. */
+export interface NewTask {
+  /** Names this task inside the batch, for another task's `needs` (1 to 64 of `[a-z0-9._-]`). */
+  key?: string;
+  channel: string;
+  text: string;
+  labels?: Record<string, string>;
+  /** Keys of this batch or ids of existing tasks of the board that must be done first. */
+  needs?: string[];
+  /** The only principal who may claim it. */
+  for?: string;
+}
+
+/** Which tasks `tasks.list` returns. A task matches any of the states and all of the labels. */
+export interface TaskFilter {
+  state?: TaskState | TaskState[];
+  /** A channel prefix (whole path segments). */
+  channel?: string;
+  labels?: Record<string, string>;
+  /** The assignee. */
+  for?: string;
 }
