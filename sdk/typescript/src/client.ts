@@ -1,4 +1,5 @@
 import { StigmerError } from "./errors.js";
+import { Tasks } from "./tasks.js";
 import { wait, type WaitOptions } from "./wait.js";
 import type {
   ChannelSummary,
@@ -75,6 +76,8 @@ export class Stigmer {
   readonly #token: TokenSource | undefined;
   readonly #as: string | undefined;
   readonly #fetch: typeof fetch;
+  /** The board's task queue: create, list, claim and settle tasks (see `Tasks`). */
+  readonly tasks: Tasks;
 
   constructor(options: StigmerOptions) {
     // Messages below never quote the URL: it may carry credentials.
@@ -115,6 +118,7 @@ export class Stigmer {
     this.#token = options.token;
     this.#as = options.as;
     this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
+    this.tasks = new Tasks((method, path, opts) => this.#request(method, this.#path(path), opts));
   }
 
   /** Posts a new thread to `channel`. */
