@@ -11,8 +11,12 @@ mod act;
 pub(crate) mod help;
 mod plan;
 mod read;
+#[cfg(unix)]
+mod run;
 mod view;
 
+#[cfg(all(test, unix))]
+mod run_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -46,6 +50,10 @@ pub(crate) enum TasksCommand {
     /// none came within --wait.
     #[command(after_help = help::CLAIM)]
     Claim(ClaimArgs),
+    /// Claim the next ready task and run COMMAND on it: exit 0 completes the task, anything
+    /// else fails it. Exits 0 when no task came within --wait.
+    #[command(after_help = help::RUN)]
+    Run(RunArgs),
     /// Extend your claim's lease.
     Heartbeat {
         /// Task id (msg_...).
@@ -164,6 +172,25 @@ pub(crate) struct ClaimArgs {
     pub(crate) wait: Duration,
 }
 
+#[derive(clap::Args)]
+pub(crate) struct RunArgs {
+    #[command(flatten)]
+    pub(crate) filter: Filter,
+    /// How long the claim lasts without a heartbeat, 30s to 1h (default 5m); the runner
+    /// heartbeats every fifth of it while COMMAND runs.
+    #[arg(long, value_parser = parse_lease)]
+    pub(crate) lease: Option<u64>,
+    /// Wait this long for a task (30s, 5m, 1h or plain seconds; default 0: do not wait).
+    #[arg(long, default_value = "0", value_parser = parse_timeout)]
+    pub(crate) wait: Duration,
+    /// Stop COMMAND and fail the task after this long (default: no limit).
+    #[arg(long, value_parser = parse_time_limit)]
+    pub(crate) timeout: Option<Duration>,
+    /// The command and its arguments, after --; run as given, without a shell.
+    #[arg(last = true, required = true, value_name = "COMMAND")]
+    pub(crate) command: Vec<String>,
+}
+
 /// Which tasks a list or claim considers.
 #[derive(clap::Args)]
 pub(crate) struct Filter {
@@ -209,6 +236,30 @@ pub(crate) fn parse_lease(raw: &str) -> Result<u64, String> {
     }
 }
 
+/// A time limit: a duration as `parse_timeout` reads it, but not zero.
+pub(crate) fn parse_time_limit(raw: &str) -> Result<Duration, String> {
+    match parse_timeout(raw)? {
+        limit if limit.is_zero() => Err(format!("a time limit must be at least 1s, got {raw:?}")),
+        limit => Ok(limit),
+    }
+}
+
+#[cfg(unix)]
+fn run_task(ctx: &Ctx, args: RunArgs) -> Result<Exit, CliError> {
+    run::run(ctx, args)
+}
+
+/// `tasks run` needs process groups and Unix signals.
+#[cfg(not(unix))]
+fn run_task(_ctx: &Ctx, _args: RunArgs) -> Result<Exit, CliError> {
+    Err(CliError::new(
+        Exit::Failure,
+        "unsupported",
+        "tasks run is not supported on this platform",
+        "run the worker loop by hand: see stigmer tasks --help",
+    ))
+}
+
 pub(crate) fn run(ctx: &Ctx, command: TasksCommand) -> Result<Exit, CliError> {
     use act::Verb;
     match command {
@@ -216,6 +267,7 @@ pub(crate) fn run(ctx: &Ctx, command: TasksCommand) -> Result<Exit, CliError> {
         TasksCommand::List(args) => read::list(ctx, args),
         TasksCommand::Show { id } => read::show(ctx, &id),
         TasksCommand::Claim(args) => read::claim(ctx, args),
+        TasksCommand::Run(args) => run_task(ctx, args),
         TasksCommand::Heartbeat { id, epoch, lease } => act::act(
             ctx,
             &id,

@@ -348,7 +348,7 @@ fn action_bodies_carry_exactly_their_fields() {
 fn a_long_claim_wait_is_asked_in_chunks_until_a_task_comes() {
     let deadline = Instant::now().checked_add(Duration::from_secs(3_600));
     let mut asked = Vec::new();
-    let got = claim_loop(deadline, |secs| {
+    let got = claim_loop(deadline, &|| false, |secs| {
         asked.push(secs);
         Ok((asked.len() == 3).then_some("task"))
     })
@@ -358,7 +358,7 @@ fn a_long_claim_wait_is_asked_in_chunks_until_a_task_comes() {
 
     // No deadline the clock can hold: keeps asking for the cap.
     let mut calls = 0;
-    let got = claim_loop(None, |secs| {
+    let got = claim_loop(None, &|| false, |secs| {
         assert_eq!(secs, MAX_WAIT_SECS);
         calls += 1;
         Ok((calls == 4).then_some(()))
@@ -368,7 +368,7 @@ fn a_long_claim_wait_is_asked_in_chunks_until_a_task_comes() {
 
     // No wait: one attempt that asks the server not to wait.
     let mut asked = Vec::new();
-    let got: Option<()> = claim_loop(Some(Instant::now()), |secs| {
+    let got: Option<()> = claim_loop(Some(Instant::now()), &|| false, |secs| {
         asked.push(secs);
         Ok(None)
     })
