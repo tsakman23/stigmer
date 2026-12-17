@@ -40,6 +40,8 @@ pub struct LogFailingStore {
     pub session_credential_gone: AtomicBool,
     /// How many times `touch_credential` was called.
     pub credential_touches: AtomicUsize,
+    /// While true, `touch_credential` fails with a backend error and changes nothing.
+    pub fail_touch: AtomicBool,
 }
 
 /// A `consume_invite` call to make at a chosen moment.
@@ -60,6 +62,7 @@ impl LogFailingStore {
             join_result: Mutex::new(None),
             session_credential_gone: AtomicBool::new(false),
             credential_touches: AtomicUsize::new(0),
+            fail_touch: AtomicBool::new(false),
         }
     }
 
@@ -262,7 +265,14 @@ impl IdentityStore for LogFailingStore {
         now_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.credential_touches.fetch_add(1, Ordering::SeqCst);
-        self.inner.touch_credential(id, now_ms)
+        let fail = self.fail_touch.load(Ordering::SeqCst);
+        let touch = self.inner.touch_credential(id, now_ms);
+        async move {
+            if fail {
+                return Err(StoreError::Backend("touch failed".into()));
+            }
+            touch.await
+        }
     }
 
     fn list_credentials(

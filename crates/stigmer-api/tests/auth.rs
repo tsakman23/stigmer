@@ -485,6 +485,58 @@ async fn touch_updates_last_seen() {
     );
 }
 
+/// A network-mode app over `inner` wrapped to count and fail credential stamps, with a clock the
+/// test moves.
+fn counting_app(
+    inner: SqliteStore,
+) -> (
+    axum::Router,
+    Arc<LogFailingStore>,
+    Arc<std::sync::atomic::AtomicI64>,
+    watch::Sender<bool>,
+) {
+    let store = Arc::new(LogFailingStore::new(inner));
+    let now = Arc::new(std::sync::atomic::AtomicI64::new(NOW));
+    let clock = Arc::clone(&now);
+    let mut config = ApiConfig::network();
+    config.clock = Arc::new(move || clock.load(Ordering::SeqCst));
+    config.limits.auth_failures_per_minute = 10_000;
+    let (tx, rx) = watch::channel(false);
+    let app = router(Arc::clone(&store), RoleAuthorize, rx, config);
+    (app, store, now, tx)
+}
+
+/// Pins today's ruling: a failed last-use stamp fails the request, alike for a bearer token and a
+/// browser session. Making both best-effort is a queued follow-up that needs an amendment to
+/// ADR 0018 (a new ADR, since 0018 has shipped); change this test with it, not before.
+#[tokio::test]
+async fn a_failed_stamp_fails_the_request_alike_for_a_token_and_a_session() {
+    let inner = SqliteStore::open_memory().await.unwrap();
+    inner
+        .enable_network_mode(audit(SecurityEventKind::ModeEnabled, NOW))
+        .await
+        .unwrap();
+    let token = member_token(&inner, &BoardId::main(), "alice", Role::Member).await;
+    let (app, store, now, _tx) = counting_app(inner);
+    let browser = signed_in(send(&app, sign_in_request(&token)).await);
+    now.store(NOW + 60_000, Ordering::SeqCst);
+    store.fail_touch.store(true, Ordering::SeqCst);
+    let bearer = send(
+        &app,
+        request(Method::GET, "/v1/boards/main/events", Some(&token), None),
+    )
+    .await;
+    let cookie = send(&app, cookie_get("/v1/boards/main/events", &browser.cookie)).await;
+    assert_eq!(bearer.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(cookie.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(bearer.body, cookie.body, "the same error on both paths");
+    assert!(
+        !bearer.body.contains("touch failed"),
+        "the backend's words stay out of the reply: {}",
+        bearer.body
+    );
+}
+
 #[tokio::test]
 async fn a_bearer_token_is_stamped_at_most_once_a_minute_and_never_when_refused() {
     let inner = SqliteStore::open_memory().await.unwrap();
@@ -502,18 +554,26 @@ async fn a_bearer_token_is_stamped_at_most_once_a_minute_and_never_when_refused(
         )
         .await
         .unwrap();
+    let expired = Principal::new("carol").unwrap();
+    inner
+        .add_member(&main, &expired, PrincipalKind::Agent, Role::Member, NOW)
+        .await
+        .unwrap();
+    let expired = credential_in(&inner, CredentialScope::Board(main.clone()), "carol", NOW).await;
+    let removed = member_token(&inner, &main, "dave", Role::Member).await;
+    inner
+        .remove_member(
+            &main,
+            &Principal::new("dave").unwrap(),
+            audit(SecurityEventKind::MemberRemoved, NOW),
+        )
+        .await
+        .unwrap();
     // Well formed, never stored.
     let unknown = stigmer_core::generate_secret(stigmer_core::SecretKind::Token)
         .unwrap()
         .full;
-    let store = Arc::new(LogFailingStore::new(inner));
-    let now = Arc::new(std::sync::atomic::AtomicI64::new(NOW));
-    let clock = Arc::clone(&now);
-    let mut config = ApiConfig::network();
-    config.clock = Arc::new(move || clock.load(Ordering::SeqCst));
-    config.limits.auth_failures_per_minute = 10_000;
-    let (_tx, rx) = watch::channel(false);
-    let app = router(Arc::clone(&store), RoleAuthorize, rx, config);
+    let (app, store, now, _tx) = counting_app(inner);
     let events = |token: &str| request(Method::GET, "/v1/boards/main/events", Some(token), None);
     let touches = || store.credential_touches.load(Ordering::SeqCst);
 
@@ -533,7 +593,7 @@ async fn a_bearer_token_is_stamped_at_most_once_a_minute_and_never_when_refused(
         .last_seen_ms;
     assert_eq!(seen, Some(NOW + 60_000));
 
-    for refused in [&revoked, &unknown] {
+    for refused in [&revoked, &expired, &removed, &unknown] {
         assert_eq!(
             send(&app, events(refused)).await.status,
             StatusCode::UNAUTHORIZED
