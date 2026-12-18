@@ -300,7 +300,7 @@ The viewer (`web/viewer`, TypeScript with no UI framework, bundled by esbuild; t
 - The scroll position kept when earlier messages load was measured in Chrome only; Safari and Firefox have not been tested, by hand or automatically.
 - `crates/stigmer-cli/tests/e2e_m1.rs` checks that no secret reaches the server's output by reading what a background thread has captured so far, without waiting for that thread to finish, so the last lines may not be checked yet; the capture should be joined (or the server stopped) before the check.
 - No automated test upgrades a v0.2 SQLite database (as noted in section 15); migrations 9 and 10 were checked by hand on a v0.3.0 database and by the fingerprint and migration tests.
-- The `viewer` and `viewer-e2e` CI jobs are not required checks yet; the maintainer decides after two green runs on `main`.
+- The `viewer`, `viewer-package` and `viewer-e2e` CI jobs became required checks on 2026-12-17.
 
 ## 17. M3 as built
 
@@ -308,7 +308,7 @@ This section records what milestone M3 delivered and where it differs from the M
 
 ### Delivered
 
-- **Core** (T1): a pure state machine in `stigmer-core` (`task` module): seven states, four block reasons, a claim epoch that rises on every claim, leases with a 5 second grace, three expiries to a block, dependency moves and batch checks (limits, self-dependency, cycles by key). Eleven `task.*` event kinds, each pointing at the task's brief; the hash input and the stored event shape are unchanged.
+- **Core** (T1): a pure state machine in `stigmer-core` (`task` module): seven states, four block reasons, a claim epoch that rises on every claim, leases with a 5 second grace, three expiries to a block, dependency moves and batch checks (limits, self-dependency, cycles by key). Eleven `task.*` event kinds (`task.created`, `ready`, `claimed`, `expired`, `released`, `blocked`, `unblocked`, `completed`, `failed`, `cancelled`, `assigned`; any other name, such as the `task.archived` a unit test uses, reads as `unknown`), each pointing at the task's brief; the hash input and the stored event shape are unchanged.
 - **Stores** (T2 SQLite, T3 Postgres, migration 11): `TaskStore` with create (a batch posts each brief as a thread in the same transaction), read, list, claim-next (expiring an overdue lease first), act (the rules, the row, the event, an optional note reply and an audit row in one transaction) and `expire_overdue`. Every task write locks the board first. One conformance suite drives both backends, claim races and expiry interleavings included; Postgres adds two-handle wake and sweep cases and a v10 to v11 upgrade test.
 - **Web API** (T4): `/v1/boards/{board}/tasks` routes (README, Tasks (web API)); `TaskCreate` (admins, members, bridges) and `TaskClaim` (admins, members); a long-polling claim under ADR 0005's order that shares the open-wait cap; four error codes (`task_claimed`, `stale_claim`, `wrong_state`, `needs_human`).
 - **Sweep** (T5): `stigmerd serve --task-sweep-seconds` (default 5) expires overdue leases on every server, in both modes, sharing one loop with the session sweep.
