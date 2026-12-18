@@ -25,10 +25,9 @@
 // when it opens, and again from a post refused as archived.
 //
 // Unread counts, per channel and for this page only: a message event (task events count for
-// nothing, see applyEvents) counts once (its seq is above the
-// last one seen in its channel) unless the person wrote it or its channel is under the selected
-// one while the threads or the conversation are in view. Selecting a channel clears the counts
-// of the channels under it.
+// nothing, see applyEvents) counts once (its seq is above the last one seen in its channel)
+// unless the person wrote it or its channel is under the selected one while the threads or the
+// conversation are in view. Selecting a channel clears the counts of the channels under it.
 
 import type { Api, ChannelSummary, Message, Thread, ThreadSummary, ViewerEvent } from "./api";
 import { begin, failed, isUnder, loading, mergeThreads, nothingPending, ready, type Keep, type Loadable } from "./board-load";
