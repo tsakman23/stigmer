@@ -88,10 +88,15 @@ async fn a_claim_with_nothing_to_claim_does_not_wait_for_the_board_lock() {
         .await
         .unwrap();
 
+    let dead = NOW + MIN_LEASE_MS + LEASE_GRACE_MS + 1;
     // Nothing to claim: answered at once, without queueing.
     let idle = [
         ("only bob's task", in_channel("eng"), NOW),
-        ("bob's lease is live", in_channel("qa"), NOW),
+        (
+            "bob's lease at the end of its grace",
+            in_channel("qa"),
+            dead - 1,
+        ),
         ("nothing in the channel", in_channel("docs"), NOW),
     ];
     for (why, filter, now) in idle {
@@ -109,7 +114,6 @@ async fn a_claim_with_nothing_to_claim_does_not_wait_for_the_board_lock() {
     assert_eq!(queued_behind(&watcher, pid).await.unwrap(), 0);
 
     // Something to do: a ready task, or a lease past its grace to expire. Each waits.
-    let dead = NOW + MIN_LEASE_MS + LEASE_GRACE_MS + 1;
     let busy = [("a ready task", "ops", NOW), ("a dead lease", "qa", dead)];
     let mut waiting = Vec::new();
     for (n, (why, channel, now)) in (1..).zip(busy) {

@@ -109,6 +109,7 @@ where
     tasks_board::each_action_records_its_event_and_the_chain_holds(fresh().await).await;
     tasks_board::waits_wake_on_task_events(fresh().await).await;
     tasks_claim_wait::a_waiting_claim_never_misses_a_task(fresh().await).await;
+    tasks_claim_wait::a_lease_is_dead_only_past_its_grace(fresh().await).await;
 }
 
 /// Runs every `Store` scenario, each against a fresh store from `factory`.

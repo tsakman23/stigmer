@@ -8,12 +8,12 @@
 use std::sync::Arc;
 
 use stigmer_core::task::{Actor, BlockReason, Task, TaskAction};
-use stigmer_core::BoardId;
+use stigmer_core::{BoardId, EventKind};
 use stigmer_store::{TaskFilter, TaskStore};
 
 use crate::support::{fail, ok, principal, yield_times, LONG, YIELDS};
 use crate::tasks_support::{
-    act_ok, after, agent, claim_ok, create_one, head_of, spec, DEAD, LEASE, NOW,
+    act_ok, after, agent, claim_ok, create_one, head_of, kinds_since, spec, DEAD, LEASE, NOW,
 };
 
 /// What makes a task claimable for the waiter.
@@ -222,4 +222,36 @@ async fn prepare<S: TaskStore>(
             (Some(task.clone()), Apply::Act(Box::new(task), lead, assign))
         }
     }
+}
+
+/// A lease is dead only once it is more than the grace past its end: a claim at exactly the end
+/// of the grace finds nothing and records nothing; one millisecond later it expires the lease and
+/// takes the task.
+pub(crate) async fn a_lease_is_dead_only_past_its_grace<S: TaskStore>(store: S) {
+    const SCENARIO: &str = "a_lease_is_dead_only_past_its_grace";
+    let main = BoardId::main();
+    create_one(&store, &main, &agent("lead"), spec("eng", "x"), SCENARIO).await;
+    let held = claim_ok(&store, &main, &agent("w"), NOW, SCENARIO).await;
+    let head = head_of(&store, &main, SCENARIO).await;
+    let anything = TaskFilter::default();
+    let at_end = store
+        .claim_next(&main, &agent("x"), &anything, LEASE, NOW + DEAD - 1)
+        .await;
+    assert_eq!(at_end, Ok(None), "{SCENARIO}: at the end of the grace");
+    assert_eq!(
+        kinds_since(&store, &main, head.as_ref(), SCENARIO).await,
+        [],
+        "{SCENARIO}: nothing recorded"
+    );
+    let past = claim_ok(&store, &main, &agent("x"), NOW + DEAD, SCENARIO).await;
+    assert_eq!(
+        (past.id, past.expiries),
+        (held.id, 1),
+        "{SCENARIO}: past it"
+    );
+    assert_eq!(
+        kinds_since(&store, &main, head.as_ref(), SCENARIO).await,
+        [EventKind::TaskExpired, EventKind::TaskClaimed],
+        "{SCENARIO}"
+    );
 }
