@@ -95,11 +95,15 @@ impl<'a> Writer<'a> {
 
     /// Applies `dependent_move` to every waiting dependent of `finished`, oldest first.
     fn move_dependents(&mut self, finished: &Task, actor: &Principal) -> Result<(), StoreError> {
-        // Each move changes only its own row, so reading them all first sees what each would.
-        for dependent in task_rows::waiting_dependents(self.tx, &self.board, &finished.id)? {
-            let states = dep_states(self.tx, &self.board, &dependent)?;
-            if let Some(t) = dependent_move(&dependent, &states, self.now_ms) {
-                self.record(&dependent, t, actor)?;
+        // Each move changes only its own row, and turns a waiting task into a ready or blocked
+        // one, which another dependent's move reads just like waiting (not done, not failed or
+        // cancelled): so reading every row and dependency state first decides as reading each
+        // just before its move would.
+        let dependents = task_rows::waiting_dependents(self.tx, &self.board, &finished.id)?;
+        let states = task_rows::dep_states_of(self.tx, &self.board, &dependents)?;
+        for (dependent, states) in dependents.iter().zip(states) {
+            if let Some(t) = dependent_move(dependent, &states, self.now_ms) {
+                self.record(dependent, t, actor)?;
             }
         }
         Ok(())
@@ -350,7 +354,8 @@ mod tests {
     }
 
     /// A connection to `path` and the number of statements it has run that read the
-    /// dependencies or labels of given tasks (one task's, or a batch's).
+    /// dependencies or labels of given tasks, or the states of given dependencies (one task's,
+    /// or a batch's).
     fn traced(path: &Path) -> (Connection, Arc<AtomicUsize>) {
         let mut conn = Connection::open(path).unwrap();
         let reads = Arc::new(AtomicUsize::new(0));
@@ -361,6 +366,7 @@ mod tests {
                 if let TraceEvent::Stmt(_, sql) = event {
                     if sql.contains("FROM task_deps WHERE task_id")
                         || sql.contains("FROM labels WHERE message_id")
+                        || sql.contains("state FROM tasks WHERE board_id")
                     {
                         counter.fetch_add(1, Ordering::Relaxed);
                     }

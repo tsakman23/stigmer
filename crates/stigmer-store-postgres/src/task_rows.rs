@@ -61,6 +61,7 @@ pub(crate) async fn any_dead_lease(
     board: &BoardId,
     now_ms: i64,
 ) -> Result<bool, StoreError> {
+    counted();
     tx.query_one(
         "SELECT EXISTS (SELECT 1 FROM tasks WHERE board_id = $1 AND state = 'claimed'
                            AND (lease_expires_at_ms IS NULL OR lease_expires_at_ms < $2))",
@@ -92,6 +93,7 @@ pub(crate) async fn state_on(
     board: &BoardId,
     id: &TaskId,
 ) -> Result<Option<TaskState>, StoreError> {
+    counted();
     let row = tx
         .query_opt(
             "SELECT state FROM tasks WHERE board_id = $1 AND id = $2",
@@ -109,13 +111,47 @@ pub(crate) async fn dep_states(
     board: &BoardId,
     task: &Task,
 ) -> Result<Vec<(TaskId, TaskState)>, StoreError> {
-    let mut states = Vec::with_capacity(task.depends_on.len());
-    for dep in &task.depends_on {
-        if let Some(state) = state_on(tx, board, dep).await? {
-            states.push((dep.clone(), state));
+    Ok(dep_states_of(tx, board, std::slice::from_ref(task))
+        .await?
+        .pop()
+        .unwrap_or_default())
+}
+
+/// The current state of each dependency of each of `tasks`, in their order, in one statement;
+/// one that is not a task of `board` is left out.
+pub(crate) async fn dep_states_of(
+    tx: &Transaction<'_>,
+    board: &BoardId,
+    tasks: &[Task],
+) -> Result<Vec<Vec<(TaskId, TaskState)>>, StoreError> {
+    let ids: Vec<&str> = tasks
+        .iter()
+        .flat_map(|t| t.depends_on.iter().map(TaskId::as_str))
+        .collect();
+    let mut states: HashMap<String, TaskState> = HashMap::new();
+    if !ids.is_empty() {
+        counted();
+        let rows = tx
+            .query(
+                "SELECT id, state FROM tasks WHERE board_id = $1 AND id = ANY($2)",
+                &[&board.as_str(), &ids],
+            )
+            .await
+            .map_err(db)?;
+        for row in &rows {
+            let state = parse_state(row.try_get(1).map_err(db)?)?;
+            states.insert(row.try_get(0).map_err(db)?, state);
         }
     }
-    Ok(states)
+    Ok(tasks
+        .iter()
+        .map(|t| {
+            t.depends_on
+                .iter()
+                .filter_map(|d| states.get(d.as_str()).map(|s| (d.clone(), *s)))
+                .collect()
+        })
+        .collect())
 }
 
 /// Tasks of `board` matching `filter` and `page`, in creation order. One statement: an unset
@@ -168,6 +204,7 @@ pub(crate) async fn created_seq(
     board: &BoardId,
     id: &TaskId,
 ) -> Result<i64, StoreError> {
+    counted();
     tx.query_opt(
         "SELECT created_seq FROM tasks WHERE board_id = $1 AND id = $2",
         &[&board.as_str(), &id.as_str()],
@@ -279,6 +316,7 @@ async fn select(
     sql: &str,
     params: &[&(dyn ToSql + Sync)],
 ) -> Result<Vec<Task>, StoreError> {
+    counted();
     let rows = tx.query(sql, params).await.map_err(db)?;
     let mut tasks = rows
         .iter()
@@ -289,6 +327,7 @@ async fn select(
     }
     let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
     let mut deps: HashMap<String, Vec<TaskId>> = HashMap::new();
+    counted();
     let rows = tx
         .query(
             "SELECT task_id, depends_on FROM task_deps WHERE task_id = ANY($1)
@@ -304,6 +343,7 @@ async fn select(
             .push(dep);
     }
     let mut labels: HashMap<String, Vec<Label>> = HashMap::new();
+    counted();
     let rows = tx
         .query(
             "SELECT message_id, key, value FROM labels WHERE message_id = ANY($1)
@@ -325,6 +365,26 @@ async fn select(
         task.labels = labels.remove(task.id.as_str()).unwrap_or_default();
     }
     Ok(tasks)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Reads this module has sent on this thread: a deterministic count for the tests that
+    /// check a page or a loop costs a constant number of statements (Postgres's own table
+    /// statistics count primitive index scans, which vary with the plan and the array size).
+    pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one read statement in [`READS`] (tests only; nothing otherwise).
+fn counted() {
+    #[cfg(test)]
+    READS.with(|n| n.set(n.get() + 1));
+}
+
+/// Test support: the reads counted on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn take_reads() -> usize {
+    READS.with(|n| n.replace(0))
 }
 
 /// Rebuilds a task from a `TASK_COLUMNS` row, re-validating what was stored; dependencies and
@@ -402,33 +462,26 @@ mod tests {
             .collect()
     }
 
-    /// The page and how many times it read `task_deps` and `labels` (scans this transaction
-    /// made, from Postgres's own per-transaction table statistics).
-    async fn page(client: &mut tokio_postgres::Client, limit: u32) -> (Vec<Task>, i64) {
+    /// The page and how many read statements it sent.
+    async fn page(client: &mut tokio_postgres::Client, limit: u32) -> (Vec<Task>, usize) {
         let tx = client.transaction().await.unwrap();
         let page = Page {
             after_seq: 0,
             claimer: None,
             limit,
         };
+        take_reads();
         let tasks = matching(&tx, &BoardId::main(), &TaskFilter::default(), &page)
             .await
             .unwrap();
-        let scans: i64 = tx
-            .query_one(
-                "SELECT coalesce(sum(seq_scan + coalesce(idx_scan, 0)), 0)::bigint
-                   FROM pg_stat_xact_user_tables WHERE relname IN ('task_deps', 'labels')",
-                &[],
-            )
-            .await
-            .unwrap()
-            .get(0);
+        let reads = take_reads();
         tx.rollback().await.unwrap();
-        (tasks, scans)
+        (tasks, reads)
     }
 
-    /// A page of 200 tasks reads the dependency and label tables as often as a page of 10
-    /// (audit finding 11), and every task still has its own dependencies and labels, in order.
+    /// A page of 200 tasks costs as many statements as a page of 10 (audit finding 11): the
+    /// tasks, their dependencies, their labels. Every task still has its own dependencies and
+    /// labels, in order.
     #[tokio::test]
     async fn a_page_of_tasks_reads_dependencies_and_labels_once() {
         const TEST: &str = "a_page_of_tasks_reads_dependencies_and_labels_once";
@@ -455,8 +508,8 @@ mod tests {
         let (few, few_scans) = page(&mut client, 10).await;
         let (all, all_scans) = page(&mut client, 200).await;
         assert_eq!((few.len(), all.len()), (10, 200));
-        assert_eq!(all_scans, few_scans, "200 tasks read what 10 do");
-        assert!(all_scans <= 2, "one read of each table: {all_scans}");
+        assert_eq!(all_scans, few_scans, "200 tasks cost what 10 do");
+        assert_eq!(all_scans, 3, "the tasks, their dependencies, their labels");
         for (i, task) in all.iter().enumerate() {
             let (batch, n) = (i / 100, i % 100);
             let labels = vec![

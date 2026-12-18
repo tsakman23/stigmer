@@ -105,11 +105,15 @@ impl<'a> Writer<'a> {
         finished: &Task,
         actor: &Principal,
     ) -> Result<(), StoreError> {
-        // Each move changes only its own row, so reading them all first sees what each would.
-        for dependent in task_rows::waiting_dependents(self.tx, &self.board, &finished.id).await? {
-            let states = dep_states(self.tx, &self.board, &dependent).await?;
-            if let Some(t) = dependent_move(&dependent, &states, self.now_ms) {
-                self.record(&dependent, t, actor).await?;
+        // Each move changes only its own row, and turns a waiting task into a ready or blocked
+        // one, which another dependent's move reads just like waiting (not done, not failed or
+        // cancelled): so reading every row and dependency state first decides as reading each
+        // just before its move would.
+        let dependents = task_rows::waiting_dependents(self.tx, &self.board, &finished.id).await?;
+        let states = task_rows::dep_states_of(self.tx, &self.board, &dependents).await?;
+        for (dependent, states) in dependents.iter().zip(states) {
+            if let Some(t) = dependent_move(dependent, &states, self.now_ms) {
+                self.record(dependent, t, actor).await?;
             }
         }
         Ok(())
@@ -346,24 +350,11 @@ mod tests {
         }
     }
 
-    /// How many times this transaction has read `task_deps` and `labels` so far, from
-    /// Postgres's own per-transaction table statistics.
-    async fn scans(tx: &Transaction<'_>) -> i64 {
-        tx.query_one(
-            "SELECT coalesce(sum(seq_scan + coalesce(idx_scan, 0)), 0)::bigint
-               FROM pg_stat_xact_user_tables WHERE relname IN ('task_deps', 'labels')",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0)
-    }
-
-    /// Reads of dependencies and labels, in a transaction of the test's own (the store's calls
-    /// run on pooled connections whose statistics a test cannot see): the locked part of a claim
+    /// Read statements `task_rows` sent (its deterministic counter, not Postgres's table
+    /// statistics), in a transaction of the test's own: the locked part of a claim
     /// that expires `n` dead claims first (the expiry, then the oldest ready task), and the
     /// dependent moves after a task with `n` waiting dependents is done.
-    async fn reads_for(url: &str, n: usize) -> [i64; 2] {
+    async fn reads_for(url: &str, n: usize) -> [usize; 2] {
         let schema = TestSchema::create(url).await.unwrap();
         let store = PgStore::connect(schema.url(), schema.options())
             .await
@@ -386,7 +377,7 @@ mod tests {
         let mut client = schema.client().await.unwrap();
 
         let tx = client.transaction().await.unwrap();
-        let before = scans(&tx).await;
+        task_rows::take_reads();
         let mut writer = Writer::open(&tx, &main, NOW + DEAD).await.unwrap();
         assert_eq!(writer.expire_overdue().await.unwrap().len(), n);
         let ready = TaskFilter {
@@ -402,7 +393,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(found.len(), 1);
-        let claim = scans(&tx).await - before;
+        let claim = task_rows::take_reads();
         tx.rollback().await.unwrap();
 
         let board = BoardId::new("deps").unwrap();
@@ -430,13 +421,13 @@ mod tests {
         .await
         .unwrap();
         let finished = task_rows::require(&tx, &board, &dep.id).await.unwrap();
-        let before = scans(&tx).await;
+        task_rows::take_reads();
         let mut writer = Writer::open(&tx, &board, NOW).await.unwrap();
         writer
             .move_dependents(&finished, &w.principal)
             .await
             .unwrap();
-        let moved = scans(&tx).await - before;
+        let moved = task_rows::take_reads();
         let now_ready = task_rows::matching(
             &tx,
             &board,
@@ -454,8 +445,11 @@ mod tests {
         [claim, moved]
     }
 
-    /// Expiry inside a claim (as in the sweep) and dependent moves read dependencies and labels
-    /// the same number of times for 5 tasks as for 50 (audit finding 11): never once per task.
+    /// Expiry inside a claim (as in the sweep) and dependent moves send the same read
+    /// statements for 5 tasks as for 50 (audit finding 11): never one per task. The claim:
+    /// overdue tasks, their dependencies, their labels, then the same three for the one it
+    /// takes. The moves: the dependents, their dependencies, their labels, and the states of
+    /// those dependencies.
     #[tokio::test]
     async fn claims_and_dependent_moves_read_rows_in_batches() {
         const TEST: &str = "claims_and_dependent_moves_read_rows_in_batches";
@@ -464,5 +458,6 @@ mod tests {
         };
         let (few, many) = (reads_for(&url, 5).await, reads_for(&url, 50).await);
         assert_eq!(few, many, "[claim, dependents] for 5 and for 50 tasks");
+        assert_eq!(few, [6, 4], "[claim, dependents]");
     }
 }

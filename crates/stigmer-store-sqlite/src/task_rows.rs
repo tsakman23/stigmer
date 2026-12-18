@@ -53,13 +53,46 @@ pub(crate) fn dep_states(
     board: &BoardId,
     task: &Task,
 ) -> Result<Vec<(TaskId, TaskState)>, StoreError> {
-    let mut states = Vec::with_capacity(task.depends_on.len());
-    for dep in &task.depends_on {
-        if let Some(state) = state_on(conn, board, dep)? {
-            states.push((dep.clone(), state));
+    Ok(dep_states_of(conn, board, std::slice::from_ref(task))?
+        .pop()
+        .unwrap_or_default())
+}
+
+/// The current state of each dependency of each of `tasks`, in their order, with
+/// [`IDS_PER_QUERY`] dependencies per statement; one that is not a task of `board` is left out.
+pub(crate) fn dep_states_of(
+    conn: &Connection,
+    board: &BoardId,
+    tasks: &[Task],
+) -> Result<Vec<Vec<(TaskId, TaskState)>>, StoreError> {
+    let ids: Vec<&str> = tasks
+        .iter()
+        .flat_map(|t| t.depends_on.iter().map(TaskId::as_str))
+        .collect();
+    let mut states: HashMap<String, TaskState> = HashMap::new();
+    for chunk in ids.chunks(IDS_PER_QUERY) {
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT id, state FROM tasks WHERE board_id = ? AND id IN ({marks})"
+            ))
+            .map_err(backend)?;
+        let params = std::iter::once(board.as_str()).chain(chunk.iter().copied());
+        let mut rows = stmt.query(params_from_iter(params)).map_err(backend)?;
+        while let Some(row) = rows.next().map_err(backend)? {
+            let state = parse_state(&row.get::<_, String>(1).map_err(backend)?)?;
+            states.insert(row.get(0).map_err(backend)?, state);
         }
     }
-    Ok(states)
+    Ok(tasks
+        .iter()
+        .map(|t| {
+            t.depends_on
+                .iter()
+                .filter_map(|d| states.get(d.as_str()).map(|s| (d.clone(), *s)))
+                .collect()
+        })
+        .collect())
 }
 
 /// Tasks of `board` matching `filter` (`after` resolved by the caller to `after_seq`), in
