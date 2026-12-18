@@ -200,11 +200,27 @@ pub(crate) async fn lock_writable_head(
     tx: &Transaction<'_>,
     id: &BoardId,
 ) -> Result<(u64, String), StoreError> {
+    writable_head_by(
+        tx,
+        id,
+        "SELECT head_seq, head_hash, archived_at_ms FROM boards WHERE id = $1 FOR UPDATE",
+    )
+    .await
+}
+
+/// [`lock_writable_head`]'s refusals without its lock, for a look before a write.
+pub(crate) async fn check_writable(tx: &Transaction<'_>, id: &BoardId) -> Result<(), StoreError> {
+    let sql = "SELECT head_seq, head_hash, archived_at_ms FROM boards WHERE id = $1";
+    writable_head_by(tx, id, sql).await.map(drop)
+}
+
+async fn writable_head_by(
+    tx: &Transaction<'_>,
+    id: &BoardId,
+    sql: &str,
+) -> Result<(u64, String), StoreError> {
     let row = tx
-        .query_opt(
-            "SELECT head_seq, head_hash, archived_at_ms FROM boards WHERE id = $1 FOR UPDATE",
-            &[&id.as_str()],
-        )
+        .query_opt(sql, &[&id.as_str()])
         .await
         .map_err(db)?
         .ok_or_else(|| not_found(Entity::Board, id))?;
