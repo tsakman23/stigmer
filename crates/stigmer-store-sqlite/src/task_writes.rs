@@ -308,3 +308,165 @@ fn holder(task: &Task) -> Principal {
         .clone()
         .unwrap_or_else(|| task.creator.clone())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    use stigmer_core::task::{NewTaskSpec, TaskRef, LEASE_GRACE_MS, MIN_LEASE_MS};
+    use stigmer_core::{ChannelPath, Label, PrincipalKind, Role};
+    use stigmer_store::{Store, TaskStore};
+
+    use super::*;
+    use crate::SqliteStore;
+
+    const NOW: i64 = 1_700_000_000_000;
+    const DEAD: i64 = MIN_LEASE_MS + LEASE_GRACE_MS + 1;
+
+    fn agent(name: &str) -> Actor {
+        Actor {
+            principal: Principal::new(name).unwrap(),
+            kind: PrincipalKind::Agent,
+            role: Role::Member,
+        }
+    }
+
+    /// Task `key`, labelled, depending on the batch tasks `needs`.
+    fn spec(key: &str, needs: &[&str]) -> NewTaskSpec {
+        NewTaskSpec {
+            key: Some(key.to_owned()),
+            channel: ChannelPath::new("eng").unwrap(),
+            text: format!("task {key}"),
+            labels: vec![Label::new("k", key).unwrap()],
+            depends_on: needs
+                .iter()
+                .map(|k| TaskRef::Key((*k).to_owned()))
+                .collect(),
+            assignee: None,
+        }
+    }
+
+    /// A connection to `path` and the number of statements it has run that read the
+    /// dependencies or labels of given tasks (one task's, or a batch's).
+    fn traced(path: &Path) -> (Connection, Arc<AtomicUsize>) {
+        let mut conn = Connection::open(path).unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&reads);
+        conn.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(move |event: TraceEvent<'_>| {
+                if let TraceEvent::Stmt(_, sql) = event {
+                    if sql.contains("FROM task_deps WHERE task_id")
+                        || sql.contains("FROM labels WHERE message_id")
+                    {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }),
+        )
+        .unwrap();
+        (conn, reads)
+    }
+
+    /// Reads of dependencies and labels by a claim that first expires `n` dead claims, by
+    /// the sweep expiring `n`, and by completing a task with `n` waiting dependents.
+    async fn reads_for(n: usize) -> [usize; 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("board.db");
+        let store = SqliteStore::open(&path).await.unwrap();
+        let main = BoardId::main();
+        let keys: Vec<String> = (0..n).map(|i| format!("t{i}")).collect();
+        let specs = keys.iter().map(|k| spec(k, &[])).collect();
+        store
+            .create_tasks(&main, &agent("lead"), specs, None, NOW)
+            .await
+            .unwrap();
+        let anything = TaskFilter::default();
+        let claim_all = |now: i64, count: usize| {
+            let (store, main, anything) = (&store, &main, &anything);
+            async move {
+                for _ in 0..count {
+                    let w = agent("w");
+                    let claim = store.claim_next(main, &w, anything, MIN_LEASE_MS, now);
+                    claim.await.unwrap().unwrap();
+                }
+            }
+        };
+        let (mut conn, reads) = traced(&path);
+
+        claim_all(NOW, n).await;
+        reads.store(0, Ordering::Relaxed);
+        let claimed = claim_next(
+            &mut conn,
+            &main,
+            &agent("x"),
+            &anything,
+            MIN_LEASE_MS,
+            NOW + DEAD,
+        );
+        assert!(claimed.unwrap().0.is_some());
+        let claim = reads.load(Ordering::Relaxed);
+
+        claim_all(NOW + DEAD, n - 1).await;
+        reads.store(0, Ordering::Relaxed);
+        let swept = expire_all(&mut conn, NOW + 2 * DEAD, &Notifier::default()).unwrap();
+        assert_eq!(swept.len(), n, "x's claim and the others");
+        let sweep = reads.load(Ordering::Relaxed);
+
+        let board = BoardId::new("deps").unwrap();
+        let audit = stigmer_store::SecurityEvent {
+            at_ms: NOW,
+            kind: stigmer_store::SecurityEventKind::BoardCreated,
+            board: Some(board.clone()),
+            principal: None,
+            detail: String::new(),
+        };
+        store.create_board(&board, None, audit).await.unwrap();
+        let mut batch = vec![spec("d", &[])];
+        batch.extend(keys.iter().map(|k| spec(k, &["d"])));
+        store
+            .create_tasks(&board, &agent("lead"), batch, None, NOW)
+            .await
+            .unwrap();
+        let w = agent("w");
+        let dep = store.claim_next(&board, &w, &anything, MIN_LEASE_MS, NOW);
+        let dep = dep.await.unwrap().unwrap();
+        reads.store(0, Ordering::Relaxed);
+        let done = TaskChange::plain(TaskAction::Complete {
+            epoch: dep.claim_epoch,
+        });
+        act(&mut conn, &board, &dep.id, &w, done, NOW).unwrap();
+        let moved = reads.load(Ordering::Relaxed);
+        assert_eq!(
+            store
+                .list_tasks(
+                    &board,
+                    &TaskFilter {
+                        states: vec![stigmer_core::task::TaskState::Ready],
+                        limit: 200,
+                        ..TaskFilter::default()
+                    }
+                )
+                .await
+                .unwrap()
+                .len(),
+            n,
+            "every dependent moved"
+        );
+        [claim, sweep, moved]
+    }
+
+    /// A claim, the sweep and a finished task read dependencies and labels the same number of
+    /// times whether they handle 5 tasks or 50 (audit finding 11): never once per task.
+    #[tokio::test]
+    async fn claims_sweeps_and_dependent_moves_read_rows_in_batches() {
+        let (few, many) = (reads_for(5).await, reads_for(50).await);
+        assert_eq!(
+            few, many,
+            "[claim, sweep, dependents] for 5 and for 50 tasks"
+        );
+    }
+}

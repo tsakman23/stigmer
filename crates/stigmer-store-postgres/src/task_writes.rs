@@ -309,3 +309,160 @@ fn holder(task: &Task) -> Principal {
         .clone()
         .unwrap_or_else(|| task.creator.clone())
 }
+
+#[cfg(test)]
+mod tests {
+    use stigmer_core::task::{NewTaskSpec, TaskRef, LEASE_GRACE_MS, MIN_LEASE_MS};
+    use stigmer_core::{ChannelPath, Label, PrincipalKind, Role};
+    use stigmer_store::{SecurityEvent, SecurityEventKind, Store, TaskStore};
+
+    use super::*;
+    use crate::testing::{database_url, TestSchema};
+    use crate::PgStore;
+
+    const NOW: i64 = 1_700_000_000_000;
+    const DEAD: i64 = MIN_LEASE_MS + LEASE_GRACE_MS + 1;
+
+    fn agent(name: &str) -> Actor {
+        Actor {
+            principal: Principal::new(name).unwrap(),
+            kind: PrincipalKind::Agent,
+            role: Role::Member,
+        }
+    }
+
+    /// Task `key`, labelled, depending on the batch tasks `needs`.
+    fn spec(key: &str, needs: &[&str]) -> NewTaskSpec {
+        NewTaskSpec {
+            key: Some(key.to_owned()),
+            channel: ChannelPath::new("eng").unwrap(),
+            text: format!("task {key}"),
+            labels: vec![Label::new("k", key).unwrap()],
+            depends_on: needs
+                .iter()
+                .map(|k| TaskRef::Key((*k).to_owned()))
+                .collect(),
+            assignee: None,
+        }
+    }
+
+    /// How many times this transaction has read `task_deps` and `labels` so far, from
+    /// Postgres's own per-transaction table statistics.
+    async fn scans(tx: &Transaction<'_>) -> i64 {
+        tx.query_one(
+            "SELECT coalesce(sum(seq_scan + coalesce(idx_scan, 0)), 0)::bigint
+               FROM pg_stat_xact_user_tables WHERE relname IN ('task_deps', 'labels')",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+    }
+
+    /// Reads of dependencies and labels, in a transaction of the test's own (the store's calls
+    /// run on pooled connections whose statistics a test cannot see): the locked part of a claim
+    /// that expires `n` dead claims first (the expiry, then the oldest ready task), and the
+    /// dependent moves after a task with `n` waiting dependents is done.
+    async fn reads_for(url: &str, n: usize) -> [i64; 2] {
+        let schema = TestSchema::create(url).await.unwrap();
+        let store = PgStore::connect(schema.url(), schema.options())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let main = BoardId::main();
+        let keys: Vec<String> = (0..n).map(|i| format!("t{i}")).collect();
+        let specs = keys.iter().map(|k| spec(k, &[])).collect();
+        let lead = agent("lead");
+        store
+            .create_tasks(&main, &lead, specs, None, NOW)
+            .await
+            .unwrap();
+        let (w, x) = (agent("w"), agent("x"));
+        let anything = TaskFilter::default();
+        for _ in 0..n {
+            let claim = store.claim_next(&main, &w, &anything, MIN_LEASE_MS, NOW);
+            claim.await.unwrap().unwrap();
+        }
+        let mut client = schema.client().await.unwrap();
+
+        let tx = client.transaction().await.unwrap();
+        let before = scans(&tx).await;
+        let mut writer = Writer::open(&tx, &main, NOW + DEAD).await.unwrap();
+        assert_eq!(writer.expire_overdue().await.unwrap().len(), n);
+        let ready = TaskFilter {
+            states: vec![TaskState::Ready],
+            ..TaskFilter::default()
+        };
+        let first = Page {
+            after_seq: 0,
+            claimer: Some(&x.principal),
+            limit: 1,
+        };
+        let found = task_rows::matching(&tx, &main, &ready, &first)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        let claim = scans(&tx).await - before;
+        tx.rollback().await.unwrap();
+
+        let board = BoardId::new("deps").unwrap();
+        let audit = SecurityEvent {
+            at_ms: NOW,
+            kind: SecurityEventKind::BoardCreated,
+            board: Some(board.clone()),
+            principal: None,
+            detail: String::new(),
+        };
+        store.create_board(&board, None, audit).await.unwrap();
+        let mut batch = vec![spec("d", &[])];
+        batch.extend(keys.iter().map(|k| spec(k, &["d"])));
+        store
+            .create_tasks(&board, &lead, batch, None, NOW)
+            .await
+            .unwrap();
+        let dep = store.claim_next(&board, &w, &anything, MIN_LEASE_MS, NOW);
+        let dep = dep.await.unwrap().unwrap();
+        let tx = client.transaction().await.unwrap();
+        tx.execute(
+            "UPDATE tasks SET state = 'done', lease_expires_at_ms = NULL WHERE id = $1",
+            &[&dep.id.as_str()],
+        )
+        .await
+        .unwrap();
+        let finished = task_rows::require(&tx, &board, &dep.id).await.unwrap();
+        let before = scans(&tx).await;
+        let mut writer = Writer::open(&tx, &board, NOW).await.unwrap();
+        writer
+            .move_dependents(&finished, &w.principal)
+            .await
+            .unwrap();
+        let moved = scans(&tx).await - before;
+        let now_ready = task_rows::matching(
+            &tx,
+            &board,
+            &ready,
+            &Page {
+                after_seq: 0,
+                claimer: None,
+                limit: 200,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(now_ready.len(), n, "every dependent moved");
+        tx.rollback().await.unwrap();
+        [claim, moved]
+    }
+
+    /// Expiry inside a claim (as in the sweep) and dependent moves read dependencies and labels
+    /// the same number of times for 5 tasks as for 50 (audit finding 11): never once per task.
+    #[tokio::test]
+    async fn claims_and_dependent_moves_read_rows_in_batches() {
+        const TEST: &str = "claims_and_dependent_moves_read_rows_in_batches";
+        let Some(url) = database_url(TEST).unwrap() else {
+            return;
+        };
+        let (few, many) = (reads_for(&url, 5).await, reads_for(&url, 50).await);
+        assert_eq!(few, many, "[claim, dependents] for 5 and for 50 tasks");
+    }
+}
