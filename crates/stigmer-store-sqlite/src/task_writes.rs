@@ -16,7 +16,7 @@ use crate::members::{immediate, mode};
 use crate::notify::Notifier;
 use crate::posts::append_message;
 use crate::task_create::check_assignee;
-use crate::task_rows::{self, bind, bind_value, dep_states};
+use crate::task_rows::{self, bind, dep_states};
 
 /// The new board head after a write, when it recorded any event: what waiters must hear.
 pub(crate) type Moved = Option<(BoardId, u64)>;
@@ -82,21 +82,12 @@ impl<'a> Writer<'a> {
 
     /// Expires every overdue claim on the board, oldest task first; an expiry names the holder.
     fn expire_overdue(&mut self) -> Result<Vec<TaskId>, StoreError> {
-        let mut params = Vec::new();
-        let board = bind(&mut params, self.board.as_str());
-        let now = bind_value(&mut params, rusqlite::types::Value::Integer(self.now_ms));
-        // The core applies the grace; this only narrows the candidates.
-        let sql = format!(
-            "SELECT id FROM tasks WHERE board_id = {board} AND state = 'claimed'
-                AND lease_expires_at_ms < {now} ORDER BY created_seq"
-        );
-        let ids = ids_of(self.tx, &sql, &params)?;
         let mut expired = Vec::new();
-        for id in ids {
-            let task = task_rows::require(self.tx, &self.board, &id)?;
+        // The core applies the grace; the query only narrows the candidates.
+        for task in task_rows::overdue(self.tx, &self.board, self.now_ms)? {
             if let Some(t) = expire(&task, self.now_ms) {
                 self.record(&task, t, &holder(&task))?;
-                expired.push(id);
+                expired.push(task.id);
             }
         }
         Ok(expired)
@@ -104,20 +95,8 @@ impl<'a> Writer<'a> {
 
     /// Applies `dependent_move` to every waiting dependent of `finished`, oldest first.
     fn move_dependents(&mut self, finished: &Task, actor: &Principal) -> Result<(), StoreError> {
-        let mut stmt = self
-            .tx
-            .prepare(
-                "SELECT t.id FROM task_deps d JOIN tasks t ON t.id = d.task_id
-                  WHERE d.depends_on = ?1 AND t.state = 'waiting' ORDER BY t.created_seq",
-            )
-            .map_err(backend)?;
-        let ids = stmt
-            .query_map([finished.id.as_str()], |row| row.get::<_, String>(0))
-            .map_err(backend)?
-            .map(|raw| MessageId::new(&raw.map_err(backend)?).map_err(backend))
-            .collect::<Result<Vec<_>, _>>()?;
-        for id in ids {
-            let dependent = task_rows::require(self.tx, &self.board, &id)?;
+        // Each move changes only its own row, so reading them all first sees what each would.
+        for dependent in task_rows::waiting_dependents(self.tx, &self.board, &finished.id)? {
             let states = dep_states(self.tx, &self.board, &dependent)?;
             if let Some(t) = dependent_move(&dependent, &states, self.now_ms) {
                 self.record(&dependent, t, actor)?;
@@ -325,20 +304,4 @@ fn holder(task: &Task) -> Principal {
     task.claimed_by
         .clone()
         .unwrap_or_else(|| task.creator.clone())
-}
-
-fn ids_of(
-    conn: &Connection,
-    sql: &str,
-    params: &[rusqlite::types::Value],
-) -> Result<Vec<TaskId>, StoreError> {
-    let mut stmt = conn.prepare(sql).map_err(backend)?;
-    let ids = stmt
-        .query_map(rusqlite::params_from_iter(params), |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(backend)?
-        .map(|raw| MessageId::new(&raw.map_err(backend)?).map_err(backend))
-        .collect();
-    ids
 }

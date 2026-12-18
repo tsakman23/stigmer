@@ -1,13 +1,15 @@
 //! Task rows: reading, inserting and updating the `tasks` and `task_deps` tables.
 
+use std::collections::HashMap;
+
 use stigmer_core::task::{BlockReason, Task, TaskId, TaskState, LEASE_GRACE_MS};
-use stigmer_core::{BoardId, ChannelPath, MessageId, Principal};
+use stigmer_core::{BoardId, ChannelPath, Label, MessageId, Principal};
 use stigmer_store::{Entity, StoreError, TaskFilter};
+use tokio_postgres::types::ToSql;
 use tokio_postgres::{Row, Transaction};
 
 use crate::error::{backend, db, not_found};
 use crate::identity_members::parse_kind;
-use crate::posts::labels_of;
 use crate::reads::channel_matches;
 
 const TASK_COLUMNS: &str = "SELECT t.id, t.channel, t.state, t.block_reason, t.creator,
@@ -30,15 +32,25 @@ pub(crate) async fn require(
     board: &BoardId,
     id: &TaskId,
 ) -> Result<Task, StoreError> {
-    let row = tx
-        .query_opt(
-            &format!("{TASK_COLUMNS} WHERE t.board_id = $1 AND t.id = $2"),
-            &[&board.as_str(), &id.as_str()],
-        )
-        .await
-        .map_err(db)?
-        .ok_or_else(|| not_found(Entity::Task, id))?;
-    complete(tx, task_from_row(&row)?).await
+    let sql = format!("{TASK_COLUMNS} WHERE t.board_id = $1 AND t.id = $2");
+    select(tx, &sql, &[&board.as_str(), &id.as_str()])
+        .await?
+        .pop()
+        .ok_or_else(|| not_found(Entity::Task, id))
+}
+
+/// The claimed tasks of `board` whose lease ended before `now_ms`, in creation order: the
+/// candidates for `expire`, which applies the grace.
+pub(crate) async fn overdue(
+    tx: &Transaction<'_>,
+    board: &BoardId,
+    now_ms: i64,
+) -> Result<Vec<Task>, StoreError> {
+    let sql = format!(
+        "{TASK_COLUMNS} WHERE t.board_id = $1 AND t.state = 'claimed'
+            AND t.lease_expires_at_ms < $2 ORDER BY t.created_seq"
+    );
+    select(tx, &sql, &[&board.as_str(), &now_ms]).await
 }
 
 /// Whether a claim on `board` is past its grace at `now_ms`, so that `expire` would end it.
@@ -56,6 +68,20 @@ pub(crate) async fn any_dead_lease(
     .map_err(db)?
     .try_get(0)
     .map_err(db)
+}
+
+/// The waiting tasks of `board` that depend on `id`, in creation order.
+pub(crate) async fn waiting_dependents(
+    tx: &Transaction<'_>,
+    board: &BoardId,
+    id: &TaskId,
+) -> Result<Vec<Task>, StoreError> {
+    let sql = format!(
+        "{TASK_COLUMNS} WHERE t.board_id = $1 AND t.state = 'waiting'
+            AND t.id IN (SELECT task_id FROM task_deps WHERE depends_on = $2)
+          ORDER BY t.created_seq"
+    );
+    select(tx, &sql, &[&board.as_str(), &id.as_str()]).await
 }
 
 /// The state of task `id` on `board`, or `None` if it is not a task there.
@@ -116,28 +142,22 @@ pub(crate) async fn matching(
     let states: Vec<&str> = filter.states.iter().map(|s| s.as_str()).collect();
     let keys: Vec<&str> = filter.labels.iter().map(|l| l.key.as_str()).collect();
     let values: Vec<&str> = filter.labels.iter().map(|l| l.value.as_str()).collect();
-    let rows = tx
-        .query(
-            &sql,
-            &[
-                &board.as_str(),
-                &states,
-                &filter.channel_prefix.as_ref().map(ChannelPath::as_str),
-                &keys,
-                &values,
-                &filter.assignee.as_ref().map(Principal::as_str),
-                &page.claimer.map(Principal::as_str),
-                &page.after_seq,
-                &i64::from(page.limit),
-            ],
-        )
-        .await
-        .map_err(db)?;
-    let mut tasks = Vec::with_capacity(rows.len());
-    for row in &rows {
-        tasks.push(complete(tx, task_from_row(row)?).await?);
-    }
-    Ok(tasks)
+    select(
+        tx,
+        &sql,
+        &[
+            &board.as_str(),
+            &states,
+            &filter.channel_prefix.as_ref().map(ChannelPath::as_str),
+            &keys,
+            &values,
+            &filter.assignee.as_ref().map(Principal::as_str),
+            &page.claimer.map(Principal::as_str),
+            &page.after_seq,
+            &i64::from(page.limit),
+        ],
+    )
+    .await
 }
 
 /// The creation sequence of task `id` on `board`, or `NotFound` with `Entity::Task`.
@@ -250,25 +270,63 @@ pub(crate) async fn update(tx: &Transaction<'_>, old: &Task, new: &Task) -> Resu
     Ok(())
 }
 
-/// Fills in a task's dependencies and labels (the brief's).
-async fn complete(tx: &Transaction<'_>, mut task: Task) -> Result<Task, StoreError> {
+/// Runs a `TASK_COLUMNS` query and rebuilds each task with its dependencies and labels (the
+/// brief's): three statements however many tasks, not two more per task (audit finding 11).
+async fn select(
+    tx: &Transaction<'_>,
+    sql: &str,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<Vec<Task>, StoreError> {
+    let rows = tx.query(sql, params).await.map_err(db)?;
+    let mut tasks = rows
+        .iter()
+        .map(task_from_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    if tasks.is_empty() {
+        return Ok(tasks);
+    }
+    let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+    let mut deps: HashMap<String, Vec<TaskId>> = HashMap::new();
     let rows = tx
         .query(
-            "SELECT depends_on FROM task_deps WHERE task_id = $1 ORDER BY position",
-            &[&task.id.as_str()],
+            "SELECT task_id, depends_on FROM task_deps WHERE task_id = ANY($1)
+              ORDER BY task_id, position",
+            &[&ids],
         )
         .await
         .map_err(db)?;
-    task.depends_on = rows
-        .iter()
-        .map(|row| MessageId::new(row.try_get(0).map_err(db)?).map_err(backend))
-        .collect::<Result<_, _>>()?;
-    task.labels = labels_of(tx, task.id.as_str()).await?;
-    Ok(task)
+    for row in &rows {
+        let dep = MessageId::new(row.try_get(1).map_err(db)?).map_err(backend)?;
+        deps.entry(row.try_get(0).map_err(db)?)
+            .or_default()
+            .push(dep);
+    }
+    let mut labels: HashMap<String, Vec<Label>> = HashMap::new();
+    let rows = tx
+        .query(
+            "SELECT message_id, key, value FROM labels WHERE message_id = ANY($1)
+              ORDER BY message_id, position",
+            &[&ids],
+        )
+        .await
+        .map_err(db)?;
+    for row in &rows {
+        let label = Label::new(row.try_get(1).map_err(db)?, row.try_get(2).map_err(db)?)
+            .map_err(backend)?;
+        labels
+            .entry(row.try_get(0).map_err(db)?)
+            .or_default()
+            .push(label);
+    }
+    for task in &mut tasks {
+        task.depends_on = deps.remove(task.id.as_str()).unwrap_or_default();
+        task.labels = labels.remove(task.id.as_str()).unwrap_or_default();
+    }
+    Ok(tasks)
 }
 
 /// Rebuilds a task from a `TASK_COLUMNS` row, re-validating what was stored; dependencies and
-/// labels are filled in by [`complete`].
+/// labels are filled in by [`select`].
 fn task_from_row(row: &Row) -> Result<Task, StoreError> {
     let text = |i: usize| row.try_get::<_, &str>(i).map_err(db);
     let opt = |i: usize| row.try_get::<_, Option<&str>>(i).map_err(db);
@@ -310,4 +368,102 @@ fn parse_reason(raw: &str) -> Result<BlockReason, StoreError> {
         .copied()
         .find(|r| r.as_str() == raw)
         .ok_or_else(|| StoreError::Backend(format!("unknown block reason {raw:?}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use stigmer_core::task::{Actor, NewTaskSpec, TaskRef};
+    use stigmer_core::{PrincipalKind, Role};
+    use stigmer_store::TaskStore;
+
+    use super::*;
+    use crate::testing::{database_url, TestSchema};
+    use crate::PgStore;
+
+    /// Two batches of 100: task `i` of a batch depends on task `i - 1` and has two labels.
+    fn specs(batch: usize) -> Vec<NewTaskSpec> {
+        (0..100)
+            .map(|i| NewTaskSpec {
+                key: Some(format!("k{i}")),
+                channel: ChannelPath::new("eng").unwrap(),
+                text: format!("task {batch}-{i}"),
+                labels: vec![
+                    Label::new("n", &i.to_string()).unwrap(),
+                    Label::new("batch", &batch.to_string()).unwrap(),
+                ],
+                depends_on: (i > 0)
+                    .then(|| TaskRef::Key(format!("k{}", i - 1)))
+                    .into_iter()
+                    .collect(),
+                assignee: None,
+            })
+            .collect()
+    }
+
+    /// The page and how many times it read `task_deps` and `labels` (scans this transaction
+    /// made, from Postgres's own per-transaction table statistics).
+    async fn page(client: &mut tokio_postgres::Client, limit: u32) -> (Vec<Task>, i64) {
+        let tx = client.transaction().await.unwrap();
+        let page = Page {
+            after_seq: 0,
+            claimer: None,
+            limit,
+        };
+        let tasks = matching(&tx, &BoardId::main(), &TaskFilter::default(), &page)
+            .await
+            .unwrap();
+        let scans: i64 = tx
+            .query_one(
+                "SELECT coalesce(sum(seq_scan + coalesce(idx_scan, 0)), 0)::bigint
+                   FROM pg_stat_xact_user_tables WHERE relname IN ('task_deps', 'labels')",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        tx.rollback().await.unwrap();
+        (tasks, scans)
+    }
+
+    /// A page of 200 tasks reads the dependency and label tables as often as a page of 10
+    /// (audit finding 11), and every task still has its own dependencies and labels, in order.
+    #[tokio::test]
+    async fn a_page_of_tasks_reads_dependencies_and_labels_once() {
+        const TEST: &str = "a_page_of_tasks_reads_dependencies_and_labels_once";
+        let Some(url) = database_url(TEST).unwrap() else {
+            return;
+        };
+        let schema = TestSchema::create(&url).await.unwrap();
+        let store = PgStore::connect(schema.url(), schema.options())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let lead = Actor {
+            principal: Principal::new("lead").unwrap(),
+            kind: PrincipalKind::Agent,
+            role: Role::Member,
+        };
+        for batch in 0..2 {
+            store
+                .create_tasks(&BoardId::main(), &lead, specs(batch), None, 1)
+                .await
+                .unwrap();
+        }
+        let mut client = schema.client().await.unwrap();
+        let (few, few_scans) = page(&mut client, 10).await;
+        let (all, all_scans) = page(&mut client, 200).await;
+        assert_eq!((few.len(), all.len()), (10, 200));
+        assert_eq!(all_scans, few_scans, "200 tasks read what 10 do");
+        assert!(all_scans <= 2, "one read of each table: {all_scans}");
+        for (i, task) in all.iter().enumerate() {
+            let (batch, n) = (i / 100, i % 100);
+            let labels = vec![
+                Label::new("n", &n.to_string()).unwrap(),
+                Label::new("batch", &batch.to_string()).unwrap(),
+            ];
+            assert_eq!(task.labels, labels, "task {i}");
+            let deps: Vec<TaskId> = (n > 0).then(|| all[i - 1].id.clone()).into_iter().collect();
+            assert_eq!(task.depends_on, deps, "task {i}");
+        }
+    }
 }

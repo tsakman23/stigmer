@@ -88,22 +88,12 @@ impl<'a> Writer<'a> {
 
     /// Expires every overdue claim on the board, oldest task first; an expiry names the holder.
     async fn expire_overdue(&mut self) -> Result<Vec<TaskId>, StoreError> {
-        // The core applies the grace; this only narrows the candidates.
-        let rows = self
-            .tx
-            .query(
-                "SELECT id FROM tasks WHERE board_id = $1 AND state = 'claimed'
-                    AND lease_expires_at_ms < $2 ORDER BY created_seq",
-                &[&self.board.as_str(), &self.now_ms],
-            )
-            .await
-            .map_err(db)?;
         let mut expired = Vec::new();
-        for id in ids_of(&rows)? {
-            let task = task_rows::require(self.tx, &self.board, &id).await?;
+        // The core applies the grace; the query only narrows the candidates.
+        for task in task_rows::overdue(self.tx, &self.board, self.now_ms).await? {
             if let Some(t) = expire(&task, self.now_ms) {
                 self.record(&task, t, &holder(&task)).await?;
-                expired.push(id);
+                expired.push(task.id);
             }
         }
         Ok(expired)
@@ -115,17 +105,8 @@ impl<'a> Writer<'a> {
         finished: &Task,
         actor: &Principal,
     ) -> Result<(), StoreError> {
-        let rows = self
-            .tx
-            .query(
-                "SELECT t.id FROM task_deps d JOIN tasks t ON t.id = d.task_id
-                  WHERE d.depends_on = $1 AND t.state = 'waiting' ORDER BY t.created_seq",
-                &[&finished.id.as_str()],
-            )
-            .await
-            .map_err(db)?;
-        for id in ids_of(&rows)? {
-            let dependent = task_rows::require(self.tx, &self.board, &id).await?;
+        // Each move changes only its own row, so reading them all first sees what each would.
+        for dependent in task_rows::waiting_dependents(self.tx, &self.board, &finished.id).await? {
             let states = dep_states(self.tx, &self.board, &dependent).await?;
             if let Some(t) = dependent_move(&dependent, &states, self.now_ms) {
                 self.record(&dependent, t, actor).await?;
@@ -326,10 +307,4 @@ fn holder(task: &Task) -> Principal {
     task.claimed_by
         .clone()
         .unwrap_or_else(|| task.creator.clone())
-}
-
-fn ids_of(rows: &[tokio_postgres::Row]) -> Result<Vec<TaskId>, StoreError> {
-    rows.iter()
-        .map(|row| MessageId::new(row.try_get(0).map_err(db)?).map_err(backend))
-        .collect()
 }
