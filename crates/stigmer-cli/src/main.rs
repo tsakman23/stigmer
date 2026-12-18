@@ -135,6 +135,9 @@ enum Command {
         timeout: Duration,
     },
     /// Redeem an invite: creates your name on its board and saves the token (never printed).
+    ///
+    /// Never retried: if the connection drops after the request was sent, the invite may be
+    /// spent, and the error says what to ask a board admin.
     Join {
         /// The invite (stgi1_...), as given by a board admin.
         invite: String,

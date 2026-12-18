@@ -1,11 +1,14 @@
-//! join, login and whoami against the real stigmerd in network mode, and the auth exit codes.
+//! join, login and whoami against the real stigmerd in network mode, and the auth exit codes; a
+//! scripted server for a join whose answer is lost.
 
 mod common;
 
 use std::path::Path;
 
-use common::fixtures::{fake_token, invite, join, main_invite};
-use common::{CliUser, Stigmerd};
+use common::fixtures::{dead_url, fake_token, invite, join, main_invite};
+use common::scripted::Scripted;
+use common::{CliUser, Run, Stigmerd};
+use stigmer_core::{generate_secret, SecretKind};
 
 #[test]
 fn join_stores_a_0600_login_and_never_prints_the_token() {
@@ -219,4 +222,75 @@ fn join_taken_name_prints_the_409_hint_and_keeps_the_invite_usable() {
     );
     assert!(!bob.logins_path().exists());
     join(&bob, &server, &code, "bob");
+}
+
+const SPENT: &str = "the invite may have been used, and no login was saved";
+
+/// Runs `join` with a fresh invite against `url`; fails (without printing the invite) if the
+/// output shows it.
+fn join_once(url: &str) -> (CliUser, Run) {
+    let invite = generate_secret(SecretKind::Invite).unwrap().full;
+    let user = CliUser::new();
+    let run = user.run(&["--url", url, "join", &invite, "--as", "ann"]);
+    assert!(!run.all().contains(&invite), "the invite was printed");
+    (user, run)
+}
+
+/// The request went out and the answer never came (or a proxy's 5xx came instead): the server may
+/// have redeemed the invite, so the error says so, and the join is sent once.
+#[test]
+fn a_join_cut_off_after_sending_says_the_invite_may_be_spent_and_is_not_retried() {
+    for reply in [None, Some((502, "<html>bad gateway</html>"))] {
+        let server = Scripted::start();
+        server.reply(reply);
+        // What a retry would get.
+        server.reply(Some((
+            401,
+            r#"{"error":{"code":"unauthorized","message":"m"}}"#,
+        )));
+        let (user, run) = join_once(&server.url);
+        assert_eq!(run.code, 1, "{reply:?}: {run:?}");
+        assert!(run.stderr.contains(SPENT), "{reply:?}: {run:?}");
+        assert!(
+            run.stderr.contains(
+                "next: do not just retry with the same invite: ask a board admin to look for ann in \
+                 stigmer members list"
+            ),
+            "{reply:?}: {run:?}"
+        );
+        assert!(!user.logins_path().exists());
+        assert!(server.request().0.starts_with("POST /v1/join "));
+        // The CLI has exited, so any retry would already have arrived.
+        assert!(server.requests.try_recv().is_err(), "the join was retried");
+    }
+}
+
+/// Nothing was sent, so the invite is untouched and the old message stands.
+#[test]
+fn a_refused_join_keeps_the_invite() {
+    let (user, run) = join_once(&dead_url());
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.stderr.contains("connection refused"), "{run:?}");
+    assert!(!run.stderr.contains(SPENT), "{run:?}");
+    assert!(!user.logins_path().exists());
+}
+
+/// A refusal is an answer: the server did not redeem the invite, and its usual message stands.
+#[test]
+fn a_refused_join_answer_keeps_its_message() {
+    let json = |code: &str| format!(r#"{{"error":{{"code":"{code}","message":"m"}}}}"#);
+    for (status, code, exit, next) in [
+        (400, "invalid_input", 5, "next: fix the input"),
+        (401, "unauthorized", 6, "next: run stigmer join"),
+        (404, "not_found", 4, "next: check the id"),
+    ] {
+        let server = Scripted::start();
+        server.reply(Some((status, &json(code))));
+        let (_, run) = join_once(&server.url);
+        assert_eq!(run.code, exit, "{status}: {run:?}");
+        assert!(run.stderr.contains(next), "{status}: {run:?}");
+        assert!(!run.stderr.contains(SPENT), "{status}: {run:?}");
+        server.request();
+        assert!(server.requests.try_recv().is_err(), "{status} was retried");
+    }
 }

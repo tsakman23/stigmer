@@ -133,6 +133,13 @@ impl CliError {
         self.retry() != Retry::Never
     }
 
+    /// A transient failure after the request may have reached the server and done its work: a
+    /// lost connection or timeout (not a refused connection, where nothing was sent) or a 5xx
+    /// (not a 429, a refusal before any work).
+    pub(crate) fn may_have_taken_effect(&self) -> bool {
+        self.is_transient() && self.code != "unavailable" && self.status != Some(429)
+    }
+
     pub(crate) fn usage(message: impl Into<String>, next: impl Into<String>) -> Self {
         Self::new(Exit::Usage, "usage", message, next)
     }
