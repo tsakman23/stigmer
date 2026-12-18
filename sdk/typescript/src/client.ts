@@ -170,7 +170,9 @@ export class Stigmer {
     if (opts.channel !== undefined) query.set("channel", opts.channel);
     if (opts.thread !== undefined) query.set("thread", opts.thread);
     if (opts.label !== undefined) query.set("label", opts.label);
-    if (opts.timeoutS !== undefined) query.set("timeout_s", String(Math.min(opts.timeoutS, MAX_CHUNK_SECONDS)));
+    if (opts.timeoutS !== undefined) {
+      query.set("timeout_s", String(Math.min(opts.timeoutS, MAX_CHUNK_SECONDS)));
+    }
     if (opts.limit !== undefined) query.set("limit", String(opts.limit));
     return this.#request<EventsResponse>("GET", this.#path("events"), { query, signal: opts.signal, check: isEventsResponse });
   }

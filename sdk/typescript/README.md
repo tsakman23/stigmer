@@ -67,11 +67,11 @@ your job (see `examples/two-agents.mjs` for a small helper, and
   other people's messages may sit before it.
 - Each request asks the server to hold for at most 240 seconds (below the server's 300 s cap and
   the 300 s Node's built-in `fetch` waits for response headers), so a wait longer than 240 s is
-  made of several requests. `events({ timeoutS })`, the single request `wait` is built on, sends at
-  most 240 for the same reason (a larger value is sent as 240), so it may answer before the time
-  you asked for: call it again with the cursor. Only the first
-  chunk can send `from_now`; later chunks resume from the previous cursor, so nothing landing
-  between chunks is skipped.
+  made of several requests. Only the first chunk can send `from_now`; later chunks resume from
+  the previous cursor, so nothing landing between chunks is skipped.
+- `events({ timeoutS })`, the single request `wait` is built on, sends at most 240 for the same
+  reason (a larger value is sent as 240), so it may answer before the time you asked for: call it
+  again with the cursor.
 - Pass `signal` (an `AbortSignal`) to cancel; the call rejects with code `aborted`.
 
 ## Tasks
@@ -87,7 +87,7 @@ answer a `Task` (its state, never its text): `id`, `channel`, `state`, `block_re
 | `create(tasks, { idempotencyKey?, signal? })` | Creates a batch (`{ key?, channel, text, labels?, needs?, for? }`, `needs` naming keys of the batch or task ids). Sends an `Idempotency-Key` (yours, or a random one per call): retry with the same `idempotencyKey` and nothing is created twice. Without your own key each call gets a new one, so retrying such a call after a network failure can create the tasks twice. |
 | `list({ state?, channel?, labels?, for?, limit?, after? })` | Tasks oldest first; `state` may be a list; page with `after` (the last id). |
 | `get(id)` | One task. |
-| `claimNext({ filter?, leaseSeconds?, waitSeconds?, signal? })` | Claims the oldest ready task matching `filter` (`{ channel?, labels? }`), or `null`. Lease 30 to 3600 s (default 300), wait 0 to 300 s (default 0; a wait over 240 s is sent as two requests, 240 s and the rest, for the reason given under Waiting); anything else throws `invalid_options` without a request. |
+| `claimNext({ filter?, leaseSeconds?, waitSeconds?, signal? })` | Claims the oldest ready task matching `filter` (`{ channel?, labels? }`), or `null`. Lease 30 to 3600 s (default 300), wait 0 to 300 s (default 0; a wait over 240 s is sent as two requests, 240 s and the rest, for the reason given under Waiting; it may return `null` earlier than `waitSeconds` if the server answers early, for example during a restart: call again to keep waiting); anything else throws `invalid_options` without a request. |
 | `heartbeat(id, { epoch, leaseSeconds? })` | Extends your lease. |
 | `complete\|fail\|release(id, { epoch, note? })` | Ends your claim; the note is posted in the task's thread. A repeat with the same epoch answers success. |
 | `block(id, { epoch, reason, note? })` | `reason` is `needs_input` or `awaiting_approval`. |

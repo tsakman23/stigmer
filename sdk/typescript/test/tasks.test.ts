@@ -283,10 +283,11 @@ test("claim_next_of_300_s_waits_in_chunks_below_nodes_300_s_headers_timeout_and_
 });
 
 test("claim_next_returns_a_task_that_arrives_on_a_later_chunk", async (t) => {
-  const { fetch, seen } = quietBoard(t, [json({ task: null }), json({ task: task() }), json({ task: null })]);
+  const { fetch, seen } = quietBoard(t, [json({ task: null }), json({ task: task() })]);
   const got = await client(fetch).tasks.claimNext({ waitSeconds: 300 });
   assert.equal(got?.claim_epoch, 3);
-  assert.deepEqual(waits(seen), [240, 60], "stops at the task");
+  assert.equal(seen.length, 2);
+  assert.deepEqual(waits(seen), [240, 60]);
 });
 
 test("claim_next_of_100_s_is_one_request_of_100", async (t) => {
@@ -324,10 +325,9 @@ test("claim_next_never_retries_an_error_on_a_later_chunk", async (t) => {
 test("claim_next_aborted_between_chunks_sends_no_further_request", async (t) => {
   const controller = new AbortController();
   const { fetch, seen } = quietBoard(t, [
-    (s) => {
-      // The answer is read before the abort is noticed: it lands between the two requests.
-      queueMicrotask(() => controller.abort());
-      void s;
+    () => {
+      // Aborted while the first request is answered null: the abort is seen before a second request.
+      controller.abort();
       return json({ task: null });
     },
     json({ task: task() }),
@@ -335,6 +335,7 @@ test("claim_next_aborted_between_chunks_sends_no_further_request", async (t) => 
   await assert.rejects(client(fetch).tasks.claimNext({ waitSeconds: 300, signal: controller.signal }), (e: unknown) => {
     assert.ok(e instanceof StigmerError);
     assert.equal(e.code, "aborted");
+    assert.doesNotMatch(e.message, /may have succeeded/, "the only request answered null: nothing was claimed");
     return true;
   });
   assert.equal(seen.length, 1);

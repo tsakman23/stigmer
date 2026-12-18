@@ -114,7 +114,9 @@ export class Tasks {
    *
    * A wait over 240 s is sent as several claim requests (240 s, then the rest), because Node's
    * built-in fetch fails a request that gets no response headers for 300 s. Only a clean `null`
-   * answer leads to the next request; an error is never retried.
+   * answer leads to the next request; an error is never retried. It may return null earlier than
+   * `waitSeconds` if the server answers early (for example during a restart); call again to keep
+   * waiting.
    */
   async claimNext(opts: ClaimOptions = {}): Promise<Task | null> {
     const body: Record<string, unknown> = {};
