@@ -166,3 +166,83 @@ fn a_waiting_claim_holds_its_request_open_and_prints_the_late_answer() {
         "{run:?}"
     );
 }
+
+#[test]
+fn create_retries_a_503_with_the_same_key_and_creates_once() {
+    let server = Scripted::start();
+    server.reply_with(503, "Retry-After: 1\r\n", "<html>PROXY-PAGE-TEXT</html>");
+    server.reply(Some((201, r#"{"tasks":[]}"#)));
+    let run = CliUser::new().run(&[
+        "--url",
+        &server.url,
+        "--as",
+        "lead",
+        "tasks",
+        "create",
+        "brief",
+    ]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(
+        run.stderr
+            .contains("stigmer: the server answered HTTP 503; retrying in 1s"),
+        "{run:?}"
+    );
+    assert!(!run.stderr.contains("PROXY-PAGE-TEXT"), "{run:?}");
+    let key = |head: &str| header(head, "idempotency-key").map(str::to_owned);
+    let first = key(&server.request().0).expect("a key");
+    assert_eq!(key(&server.request().0), Some(first));
+    assert!(
+        server.requests.try_recv().is_err(),
+        "created more than once"
+    );
+}
+
+#[test]
+fn refusals_are_never_retried() {
+    let json = |code: &str| format!(r#"{{"error":{{"code":"{code}","message":"m"}}}}"#);
+    for (status, body, exit) in [
+        (400, json("invalid_input"), 5),
+        (400, "<html>bad request</html>".to_owned(), 1),
+        (403, json("forbidden"), 7),
+        (404, json("not_found"), 4),
+        (409, json("conflict"), 1),
+    ] {
+        let server = Scripted::start();
+        server.reply(Some((status, &body)));
+        // What a retry would get.
+        server.reply(Some((201, r#"{"tasks":[]}"#)));
+        let run = CliUser::new().run(&[
+            "--url",
+            &server.url,
+            "--as",
+            "lead",
+            "tasks",
+            "create",
+            "brief",
+        ]);
+        assert_eq!(run.code, exit, "{status} {body}: {run:?}");
+        assert!(!run.stderr.contains("retrying"), "{status} {body}: {run:?}");
+        server.request();
+        assert!(
+            server.requests.try_recv().is_err(),
+            "{status} {body} was retried"
+        );
+    }
+}
+
+#[test]
+fn a_claim_answered_503_is_not_retried_and_says_it_may_have_succeeded() {
+    let server = Scripted::start();
+    server.reply(Some((503, "<html>busy</html>")));
+    // What a retry would get.
+    server.reply(Some((200, CLAIMED)));
+    let run = CliUser::new().run(&["--url", &server.url, "--as", "bot", "tasks", "claim"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(
+        run.stderr.contains("the claim may have succeeded"),
+        "{run:?}"
+    );
+    assert!(!run.stderr.contains("retrying"), "{run:?}");
+    server.request();
+    assert!(server.requests.try_recv().is_err(), "the claim was retried");
+}
