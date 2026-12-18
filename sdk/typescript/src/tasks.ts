@@ -1,4 +1,5 @@
 import { StigmerError } from "./errors.js";
+import { MAX_CHUNK_SECONDS } from "./wait.js";
 import type { BlockReason, Label, NewTask, Task, TaskFilter } from "./types.js";
 
 /** How the client sends one request; `path` is relative to the board. Not part of the public API. */
@@ -17,7 +18,7 @@ export type BoardCall = <T>(
 /** Shortest and longest lease a claim or heartbeat may ask for, in seconds (the server's limits). */
 export const MIN_LEASE_SECONDS = 30;
 export const MAX_LEASE_SECONDS = 3600;
-/** The longest a claim may wait on the server, in seconds (like one events request). */
+/** The longest a claim may wait, in seconds; it is sent as requests of at most 240 s each, like `wait`. */
 export const MAX_CLAIM_WAIT_SECONDS = 300;
 
 /** Which tasks a claim considers: a channel prefix and labels a task must all have. A plain filter, not a permission. */
@@ -30,7 +31,7 @@ export interface ClaimOptions {
   filter?: ClaimFilter;
   /** 30 to 3600; the server's default is 300. */
   leaseSeconds?: number;
-  /** 0 to 300 (default 0: do not wait). For a longer wait, call again after a `null`. */
+  /** 0 to 300 (default 0: do not wait), sent as requests of at most 240 s. For a longer wait, call again after a `null`. */
   waitSeconds?: number;
   signal?: AbortSignal;
 }
@@ -110,6 +111,10 @@ export class Tasks {
    * server may have claimed a task for you: the error (`network` or `aborted`) says so. Check
    * with `list({ state: "claimed" })`, or let the lease end. Waits longer than 300 s are up to the
    * caller: call again after a null.
+   *
+   * A wait over 240 s is sent as several claim requests (240 s, then the rest), because Node's
+   * built-in fetch fails a request that gets no response headers for 300 s. Only a clean `null`
+   * answer leads to the next request; an error is never retried.
    */
   async claimNext(opts: ClaimOptions = {}): Promise<Task | null> {
     const body: Record<string, unknown> = {};
@@ -120,13 +125,29 @@ export class Tasks {
       body["filter"] = filter;
     }
     if (opts.leaseSeconds !== undefined) body["lease_seconds"] = leaseSeconds(opts.leaseSeconds);
-    if (opts.waitSeconds !== undefined) {
-      if (!isIntIn(opts.waitSeconds, 0, MAX_CLAIM_WAIT_SECONDS)) throw invalid("waitSeconds must be a whole number from 0 to 300");
-      body["wait_seconds"] = opts.waitSeconds;
+    if (opts.waitSeconds !== undefined && !isIntIn(opts.waitSeconds, 0, MAX_CLAIM_WAIT_SECONDS)) {
+      throw invalid("waitSeconds must be a whole number from 0 to 300");
     }
-    if (opts.signal?.aborted) throw new StigmerError("aborted", 0, "the request was aborted");
+    const waitSeconds = opts.waitSeconds ?? 0;
+    const deadline = performance.now() + waitSeconds * 1000;
+    // Seconds asked for so far: never more than waitSeconds in all, so a server answering null
+    // early is asked at most twice, never in a tight loop.
+    let sent = 0;
+    for (;;) {
+      // Before the first request and between requests (every earlier one answered null): nothing was claimed.
+      if (opts.signal?.aborted) throw new StigmerError("aborted", 0, "the request was aborted");
+      const remaining = Math.ceil(Math.max(0, deadline - performance.now()) / 1000);
+      const asked = Math.min(remaining, MAX_CHUNK_SECONDS, waitSeconds - sent);
+      if (opts.waitSeconds !== undefined) body["wait_seconds"] = asked;
+      const task = await this.#claimOnce(body, opts.signal);
+      sent += asked;
+      if (task !== null || asked < MAX_CHUNK_SECONDS || sent >= waitSeconds || performance.now() >= deadline) return task;
+    }
+  }
+
+  async #claimOnce(body: Record<string, unknown>, signal: AbortSignal | undefined): Promise<Task | null> {
     try {
-      const res = await this.#call("POST", "tasks/claim", { body, signal: opts.signal, check: isClaim });
+      const res = await this.#call("POST", "tasks/claim", { body, signal, check: isClaim });
       return res.task;
     } catch (error) {
       if (error instanceof StigmerError && (error.code === "network" || error.code === "aborted")) {
