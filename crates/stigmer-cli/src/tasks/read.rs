@@ -190,9 +190,9 @@ pub(crate) fn claim_loop<T>(
 
 /// A claim whose connection failed once the request may have reached the server (anything but a
 /// refused connection), or that a server or proxy answered with an error that may pass (a 5xx;
-/// a 429 is a refusal before any work), may have claimed a task. Saying so plainly matters because the CLI does not
-/// retry on purpose: a retry could claim a second task while the first sits held until its lease
-/// ends.
+/// a 429 is a refusal before any work), may have claimed a task. Saying so plainly matters
+/// because the CLI does not retry on purpose: a retry could claim a second task while the first
+/// sits held until its lease ends.
 pub(crate) fn maybe_claimed(err: CliError, who: Option<&str>) -> CliError {
     if !err.is_transient() || err.code == "unavailable" || err.status == Some(429) {
         return err;

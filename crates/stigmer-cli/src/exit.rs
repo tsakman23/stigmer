@@ -113,6 +113,7 @@ impl CliError {
         &self.message
     }
 
+    /// Keep in step with the heartbeat's `retry_cannot_fix` (tasks/run/beat.rs).
     /// The one retry rule. Without an answer: a refused, reset or timed-out connection may pass.
     /// With one: 408, 429 and a proxy's 502, 503 or 504 (whatever the body) may pass; another 5xx
     /// may when it says `internal` (in JSON, or a body that is not the API's JSON), a few times;
@@ -326,6 +327,7 @@ mod tests {
             (unanswered("tls"), Retry::Never),
             (unanswered("bad_url"), Retry::Never),
             (unanswered("protocol"), Retry::Never),
+            // A 200 whose body is not the expected JSON: no status is kept, so never retried.
             (unanswered("internal"), Retry::Never),
             (unanswered("invalid_input"), Retry::Never),
             (unanswered("usage"), Retry::Never),
@@ -340,6 +342,7 @@ mod tests {
             (answered(501, "internal"), Retry::Limited),
             (answered(599, "internal"), Retry::Limited),
             (answered(500, "unknown"), Retry::Never),
+            (answered(500, "conflict"), Retry::Never),
             (answered(400, "invalid_input"), Retry::Never),
             (answered(400, "internal"), Retry::Never),
             (answered(401, "unauthorized"), Retry::Never),
