@@ -126,6 +126,13 @@ test("board_is_in_the_path_and_thread_ids_are_url_encoded", async () => {
   assert.equal(seen[1]!.url.pathname, "/v1/boards/a.b_c-1/threads/msg_1%2F..%2Fx");
 });
 
+test("events_asks_the_server_to_hold_at_most_240_s_below_nodes_headers_timeout", async () => {
+  const { fetch, seen } = scriptedFetch(json(EMPTY_EVENTS));
+  await client(fetch).events({ timeoutS: 300 });
+  await client(fetch).events({ timeoutS: 240 });
+  assert.deepEqual(seen.map((s) => s.url.searchParams.get("timeout_s")), ["240", "240"]);
+});
+
 test("events_sends_only_known_query_names_and_encodes_values", async () => {
   const { fetch, seen } = scriptedFetch(json(EMPTY_EVENTS));
   await client(fetch).events({
