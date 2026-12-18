@@ -2,8 +2,12 @@
 //! rolls the task change back with it, and one damaged board does not stop the expiry sweep.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 use rusqlite::Connection;
+use stigmer_core::task::TaskError;
 use stigmer_core::task::{Actor, NewTaskSpec, TaskAction, TaskState, LEASE_GRACE_MS, MIN_LEASE_MS};
 use stigmer_core::{BoardId, ChannelPath, Principal, PrincipalKind, Role};
 use stigmer_store::{
@@ -123,4 +127,159 @@ async fn one_damaged_board_does_not_stop_the_sweep() {
     let (zzz, task) = &held[1];
     let swept = store.get_task(zzz, &task.id).await.unwrap();
     assert_eq!(swept.state, TaskState::Ready, "the healthy board was swept");
+}
+
+/// An idle claim takes no write lock (audit finding 5): while another connection holds the
+/// database's write lock, a claim that may claim nothing answers `None` at once (the only ready
+/// task in its channel is for someone else; the only claim there is at the very end of its
+/// grace, so not yet dead), and a bridge is still refused. A claim with work to do (a ready task,
+/// a lease one millisecond past its grace) does take the lock: it is seen waiting in the busy
+/// handler, and succeeds once the other connection lets go.
+#[tokio::test]
+async fn a_claim_with_nothing_to_claim_takes_no_write_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let store = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let main = BoardId::main();
+    let lead = actor("lead", PrincipalKind::Agent, Role::Member);
+    let me = actor("me", PrincipalKind::Agent, Role::Member);
+    let mut for_bob = spec("for bob");
+    for_bob.assignee = Some(Principal::new("bob").unwrap());
+    let in_channel = |name: &str| {
+        let mut s = spec(name);
+        s.channel = ChannelPath::new(name).unwrap();
+        s
+    };
+    let specs = vec![for_bob, in_channel("ops"), in_channel("qa")];
+    let tasks = store
+        .create_tasks(&main, &lead, specs, None, NOW)
+        .await
+        .unwrap();
+    let only = |name: &str| TaskFilter {
+        channel_prefix: Some(ChannelPath::new(name).unwrap()),
+        ..TaskFilter::default()
+    };
+    let bob = actor("bob", PrincipalKind::Agent, Role::Member);
+    let qa = only("qa");
+    let held = store.claim_next(&main, &bob, &qa, MIN_LEASE_MS, NOW);
+    let held = held.await.unwrap().unwrap();
+    let end_of_grace = NOW + MIN_LEASE_MS + LEASE_GRACE_MS;
+
+    let holder = Connection::open(&path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for (why, filter, now) in [
+        ("nothing for me in eng", only("eng"), NOW),
+        (
+            "bob's lease at the end of its grace",
+            only("qa"),
+            end_of_grace,
+        ),
+    ] {
+        let claim = store
+            .claim_next(&main, &me, &filter, MIN_LEASE_MS, now)
+            .await;
+        assert_eq!(claim, Ok(None), "{why}: answered without the lock");
+    }
+    let relay = actor("relay", PrincipalKind::Bridge, Role::Bridge);
+    let anything = TaskFilter::default();
+    assert_eq!(
+        store
+            .claim_next(&main, &relay, &anything, MIN_LEASE_MS, NOW)
+            .await,
+        Err(StoreError::Task(TaskError::BridgeCannotClaim))
+    );
+    holder.execute_batch("ROLLBACK").unwrap();
+
+    // From here the store's connection reports each time it finds the database locked.
+    let waiting = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&waiting);
+    store
+        .busy_handler_for_tests(move |tries| {
+            seen.store(true, Ordering::SeqCst);
+            // The retry pause SQLite's own busy timeout makes; the test waits on `waiting`.
+            std::thread::sleep(Duration::from_millis(1));
+            tries < 20_000
+        })
+        .await
+        .unwrap();
+    for (why, filter, now, expected) in [
+        ("a ready task", only("ops"), NOW, &tasks[1]),
+        (
+            "a lease past its grace",
+            only("qa"),
+            end_of_grace + 1,
+            &held,
+        ),
+    ] {
+        waiting.store(false, Ordering::SeqCst);
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let claim = {
+            let (store, main, me) = (Arc::clone(&store), main.clone(), me.clone());
+            tokio::spawn(async move {
+                store
+                    .claim_next(&main, &me, &filter, MIN_LEASE_MS, now)
+                    .await
+            })
+        };
+        let blocked = tokio::time::timeout(Duration::from_secs(10), async {
+            while !waiting.load(Ordering::SeqCst) {
+                assert!(
+                    !claim.is_finished(),
+                    "{why}: finished while the lock was held"
+                );
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(blocked.is_ok(), "{why}: the claim waits for the lock");
+        holder.execute_batch("ROLLBACK").unwrap();
+        let claimed = claim.await.unwrap().unwrap().map(|t| t.id);
+        assert_eq!(
+            claimed,
+            Some(expected.id.clone()),
+            "{why}: claimed once free"
+        );
+    }
+}
+
+/// The schema lets a claimed task have no lease end; the core counts that claim as dead, and so
+/// does `claim_next`, both in its look before the lock and in its expiry, as does the sweep.
+#[tokio::test]
+async fn a_claim_with_no_lease_end_is_expired_like_a_dead_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let store = SqliteStore::open(&path).await.unwrap();
+    let main = BoardId::main();
+    let lead = actor("lead", PrincipalKind::Agent, Role::Member);
+    let (w, x) = (
+        actor("w", PrincipalKind::Agent, Role::Member),
+        actor("x", PrincipalKind::Agent, Role::Member),
+    );
+    let tasks = store
+        .create_tasks(&main, &lead, vec![spec("a"), spec("b")], None, NOW)
+        .await
+        .unwrap();
+    let anything = TaskFilter::default();
+    for _ in &tasks {
+        let claim = store.claim_next(&main, &w, &anything, MIN_LEASE_MS, NOW);
+        claim.await.unwrap().unwrap();
+    }
+    sql(&path, "UPDATE tasks SET lease_expires_at_ms = NULL");
+    let again = store
+        .claim_next(&main, &x, &TaskFilter::default(), MIN_LEASE_MS, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((again.id.clone(), again.expiries), (tasks[0].id.clone(), 1));
+    assert_eq!(
+        store.get_task(&main, &tasks[1].id).await.unwrap().state,
+        TaskState::Ready,
+        "the claim expired every dead claim first"
+    );
+    sql(&path, "UPDATE tasks SET lease_expires_at_ms = NULL");
+    assert_eq!(
+        store.expire_overdue(NOW).await,
+        Ok(vec![(main.clone(), tasks[0].id.clone())]),
+        "the sweep too"
+    );
 }

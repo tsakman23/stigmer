@@ -1,8 +1,10 @@
 //! Task rows: reading, inserting and updating the `tasks` and `task_deps` tables.
 
+use std::collections::HashMap;
+
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, OptionalExtension};
-use stigmer_core::task::{BlockReason, Task, TaskId, TaskState};
+use stigmer_core::task::{BlockReason, Task, TaskId, TaskState, LEASE_GRACE_MS};
 use stigmer_core::{BoardId, ChannelPath, Label, MessageId, Principal};
 use stigmer_store::{Entity, StoreError, TaskFilter};
 
@@ -51,13 +53,46 @@ pub(crate) fn dep_states(
     board: &BoardId,
     task: &Task,
 ) -> Result<Vec<(TaskId, TaskState)>, StoreError> {
-    let mut states = Vec::with_capacity(task.depends_on.len());
-    for dep in &task.depends_on {
-        if let Some(state) = state_on(conn, board, dep)? {
-            states.push((dep.clone(), state));
+    Ok(dep_states_of(conn, board, std::slice::from_ref(task))?
+        .pop()
+        .unwrap_or_default())
+}
+
+/// The current state of each dependency of each of `tasks`, in their order, with
+/// [`IDS_PER_QUERY`] dependencies per statement; one that is not a task of `board` is left out.
+pub(crate) fn dep_states_of(
+    conn: &Connection,
+    board: &BoardId,
+    tasks: &[Task],
+) -> Result<Vec<Vec<(TaskId, TaskState)>>, StoreError> {
+    let ids: Vec<&str> = tasks
+        .iter()
+        .flat_map(|t| t.depends_on.iter().map(TaskId::as_str))
+        .collect();
+    let mut states: HashMap<String, TaskState> = HashMap::new();
+    for chunk in ids.chunks(IDS_PER_QUERY) {
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT id, state FROM tasks WHERE board_id = ? AND id IN ({marks})"
+            ))
+            .map_err(backend)?;
+        let params = std::iter::once(board.as_str()).chain(chunk.iter().copied());
+        let mut rows = stmt.query(params_from_iter(params)).map_err(backend)?;
+        while let Some(row) = rows.next().map_err(backend)? {
+            let state = parse_state(&row.get::<_, String>(1).map_err(backend)?)?;
+            states.insert(row.get(0).map_err(backend)?, state);
         }
     }
-    Ok(states)
+    Ok(tasks
+        .iter()
+        .map(|t| {
+            t.depends_on
+                .iter()
+                .filter_map(|d| states.get(d.as_str()).map(|s| (d.clone(), *s)))
+                .collect()
+        })
+        .collect())
 }
 
 /// Tasks of `board` matching `filter` (`after` resolved by the caller to `after_seq`), in
@@ -106,6 +141,63 @@ pub(crate) fn matching(
     let limit = bind_value(&mut params, Value::Integer(i64::from(limit)));
     sql.push_str(&format!(" ORDER BY t.created_seq LIMIT {limit}"));
     select(conn, &sql, &params)
+}
+
+/// The claimed tasks of `board` whose lease ended before `now_ms` (or has no end), in creation order: the
+/// candidates for `expire`, which applies the grace.
+pub(crate) fn overdue(
+    conn: &Connection,
+    board: &BoardId,
+    now_ms: i64,
+) -> Result<Vec<Task>, StoreError> {
+    let mut params = Vec::new();
+    let extra = format!(
+        " AND (t.lease_expires_at_ms IS NULL OR t.lease_expires_at_ms < {})",
+        bind_value(&mut params, Value::Integer(now_ms))
+    );
+    let claimed = TaskFilter {
+        states: vec![TaskState::Claimed],
+        ..TaskFilter::default()
+    };
+    matching(conn, board, &claimed, &extra, params, u32::MAX)
+}
+
+/// Whether a claim on `board` is past its grace at `now_ms`, so that `expire` would end it. A
+/// claim with no lease end counts as dead, as in `expire`: the schema does not forbid one.
+pub(crate) fn any_dead_lease(
+    conn: &Connection,
+    board: &BoardId,
+    now_ms: i64,
+) -> Result<bool, StoreError> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE board_id = ?1 AND state = 'claimed'
+                           AND (lease_expires_at_ms IS NULL OR lease_expires_at_ms < ?2))",
+        (board.as_str(), now_ms.saturating_sub(LEASE_GRACE_MS)),
+        |row| row.get(0),
+    )
+    .map_err(backend)
+}
+
+/// The waiting tasks of `board` that depend on `id`, in creation order.
+pub(crate) fn waiting_dependents(
+    conn: &Connection,
+    board: &BoardId,
+    id: &TaskId,
+) -> Result<Vec<Task>, StoreError> {
+    let mut params = Vec::new();
+    let extra = format!(
+        " AND t.state = 'waiting'
+          AND t.id IN (SELECT task_id FROM task_deps WHERE depends_on = {})",
+        bind(&mut params, id.as_str())
+    );
+    matching(
+        conn,
+        board,
+        &TaskFilter::default(),
+        &extra,
+        params,
+        u32::MAX,
+    )
 }
 
 /// The creation sequence of task `id` on `board`, or `NotFound` with `Entity::Task`.
@@ -236,11 +328,57 @@ fn select(conn: &Connection, sql: &str, params: &[Value]) -> Result<Vec<Task>, S
         tasks.push(task_from_row(row)?);
     }
     drop(rows);
-    for task in &mut tasks {
-        task.depends_on = deps_of(conn, &task.id)?;
-        task.labels = labels_of(conn, &task.id)?;
-    }
+    fill(conn, &mut tasks)?;
     Ok(tasks)
+}
+
+/// Ids per statement in [`fill`]: well under SQLite's limit on bound parameters.
+const IDS_PER_QUERY: usize = 500;
+
+/// Fills in the dependencies and labels of `tasks` with two statements per
+/// [`IDS_PER_QUERY`] tasks, not two per task (audit finding 11).
+fn fill(conn: &Connection, tasks: &mut [Task]) -> Result<(), StoreError> {
+    let mut deps: HashMap<String, Vec<TaskId>> = HashMap::new();
+    let mut labels: HashMap<String, Vec<Label>> = HashMap::new();
+    for chunk in tasks.chunks(IDS_PER_QUERY) {
+        let ids: Vec<&str> = chunk.iter().map(|t| t.id.as_str()).collect();
+        let marks = vec!["?"; ids.len()].join(", ");
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT task_id, depends_on FROM task_deps WHERE task_id IN ({marks})
+                  ORDER BY task_id, position"
+            ))
+            .map_err(backend)?;
+        let mut rows = stmt.query(params_from_iter(&ids)).map_err(backend)?;
+        while let Some(row) = rows.next().map_err(backend)? {
+            let dep =
+                MessageId::new(&row.get::<_, String>(1).map_err(backend)?).map_err(backend)?;
+            deps.entry(row.get(0).map_err(backend)?)
+                .or_default()
+                .push(dep);
+        }
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT message_id, key, value FROM labels WHERE message_id IN ({marks})
+                  ORDER BY rowid"
+            ))
+            .map_err(backend)?;
+        let mut rows = stmt.query(params_from_iter(&ids)).map_err(backend)?;
+        while let Some(row) = rows.next().map_err(backend)? {
+            let (key, value): (String, String) =
+                (row.get(1).map_err(backend)?, row.get(2).map_err(backend)?);
+            let label = Label::new(&key, &value).map_err(backend)?;
+            labels
+                .entry(row.get(0).map_err(backend)?)
+                .or_default()
+                .push(label);
+        }
+    }
+    for task in tasks {
+        task.depends_on = deps.remove(task.id.as_str()).unwrap_or_default();
+        task.labels = labels.remove(task.id.as_str()).unwrap_or_default();
+    }
+    Ok(())
 }
 
 /// Rebuilds a task from a `TASK_COLUMNS` row, re-validating what was stored; dependencies and
@@ -273,35 +411,6 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> Result<Task, StoreError> {
     })
 }
 
-fn deps_of(conn: &Connection, id: &TaskId) -> Result<Vec<TaskId>, StoreError> {
-    let mut stmt = conn
-        .prepare("SELECT depends_on FROM task_deps WHERE task_id = ?1 ORDER BY position")
-        .map_err(backend)?;
-    let deps = stmt
-        .query_map([id.as_str()], |row| row.get::<_, String>(0))
-        .map_err(backend)?
-        .map(|raw| MessageId::new(&raw.map_err(backend)?).map_err(backend))
-        .collect();
-    deps
-}
-
-fn labels_of(conn: &Connection, id: &TaskId) -> Result<Vec<Label>, StoreError> {
-    let mut stmt = conn
-        .prepare("SELECT key, value FROM labels WHERE message_id = ?1 ORDER BY rowid")
-        .map_err(backend)?;
-    let labels = stmt
-        .query_map([id.as_str()], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(backend)?
-        .map(|pair| {
-            let (key, value) = pair.map_err(backend)?;
-            Label::new(&key, &value).map_err(backend)
-        })
-        .collect();
-    labels
-}
-
 fn parse_state(raw: &str) -> Result<TaskState, StoreError> {
     TaskState::ALL
         .iter()
@@ -316,4 +425,90 @@ fn parse_reason(raw: &str) -> Result<BlockReason, StoreError> {
         .copied()
         .find(|r| r.as_str() == raw)
         .ok_or_else(|| StoreError::Backend(format!("unknown block reason {raw:?}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    use stigmer_core::task::{Actor, NewTaskSpec, TaskRef};
+    use stigmer_core::PrincipalKind;
+    use stigmer_core::Role;
+    use stigmer_store::TaskStore;
+
+    use super::*;
+    use crate::SqliteStore;
+
+    /// Two batches of 100: task `i` of a batch depends on task `i - 1` and has two labels.
+    fn specs(batch: usize) -> Vec<NewTaskSpec> {
+        (0..100)
+            .map(|i| NewTaskSpec {
+                key: Some(format!("k{i}")),
+                channel: ChannelPath::new("eng").unwrap(),
+                text: format!("task {batch}-{i}"),
+                labels: vec![
+                    Label::new("n", &i.to_string()).unwrap(),
+                    Label::new("batch", &batch.to_string()).unwrap(),
+                ],
+                depends_on: (i > 0)
+                    .then(|| TaskRef::Key(format!("k{}", i - 1)))
+                    .into_iter()
+                    .collect(),
+                assignee: None,
+            })
+            .collect()
+    }
+
+    /// A page of 200 tasks costs as many statements as a page of 10 (audit finding 11), and
+    /// every task still has its own dependencies and labels, in order.
+    #[tokio::test]
+    async fn a_page_of_tasks_costs_the_same_statements_however_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("board.db");
+        let store = SqliteStore::open(&path).await.unwrap();
+        let main = BoardId::main();
+        let lead = Actor {
+            principal: Principal::new("lead").unwrap(),
+            kind: PrincipalKind::Agent,
+            role: Role::Member,
+        };
+        for batch in 0..2 {
+            store
+                .create_tasks(&main, &lead, specs(batch), None, 1)
+                .await
+                .unwrap();
+        }
+        let mut conn = Connection::open(&path).unwrap();
+        let statements = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&statements);
+        conn.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(move |_: TraceEvent<'_>| {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }),
+        )
+        .unwrap();
+        let page = |limit| {
+            statements.store(0, Ordering::Relaxed);
+            let tasks = matching(&conn, &main, &TaskFilter::default(), "", vec![], limit).unwrap();
+            (tasks, statements.load(Ordering::Relaxed))
+        };
+        let (few, few_cost) = page(10);
+        let (all, all_cost) = page(200);
+        assert_eq!((few.len(), all.len()), (10, 200));
+        assert_eq!(all_cost, few_cost, "200 tasks cost what 10 do");
+        assert_eq!(all_cost, 3, "the tasks, their dependencies, their labels");
+        for (i, task) in all.iter().enumerate() {
+            let (batch, n) = (i / 100, i % 100);
+            let labels = vec![
+                Label::new("n", &n.to_string()).unwrap(),
+                Label::new("batch", &batch.to_string()).unwrap(),
+            ];
+            assert_eq!(task.labels, labels, "task {i}");
+            let deps: Vec<TaskId> = (n > 0).then(|| all[i - 1].id.clone()).into_iter().collect();
+            assert_eq!(task.depends_on, deps, "task {i}");
+        }
+    }
 }

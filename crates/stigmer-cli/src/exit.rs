@@ -69,6 +69,19 @@ pub(crate) struct CliError {
     fields: Vec<(&'static str, serde_json::Value)>,
     /// The server's `Retry-After`, if it sent one.
     pub(crate) retry_after: Option<Duration>,
+    /// The HTTP status of the answer this error came from; None when there was no answer.
+    pub(crate) status: Option<u16>,
+}
+
+/// Whether sending the same request again may succeed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Retry {
+    /// A refusal or a fault no retry can fix.
+    Never,
+    /// A server error (5xx) that may be a blip or a bug: retried a few times, then reported.
+    Limited,
+    /// The server could not be reached, was restarting or asked to slow down.
+    Always,
 }
 
 impl CliError {
@@ -85,6 +98,7 @@ impl CliError {
             next: next.into(),
             fields: Vec::new(),
             retry_after: None,
+            status: None,
         }
     }
 
@@ -99,9 +113,24 @@ impl CliError {
         &self.message
     }
 
-    /// A failure to reach the server that may pass: refused, reset or timed out.
+    /// Keep in step with the heartbeat's `retry_cannot_fix` (tasks/run/beat.rs).
+    /// The one retry rule. Without an answer: a refused, reset or timed-out connection may pass.
+    /// With one: 408, 429 and a proxy's 502, 503 or 504 (whatever the body) may pass; another 5xx
+    /// may when it says `internal` (in JSON, or a body that is not the API's JSON), a few times;
+    /// every other status, and a 5xx with another API code, is a refusal.
+    pub(crate) fn retry(&self) -> Retry {
+        match self.status {
+            None if crate::neterr::TRANSIENT_CODES.contains(&self.code) => Retry::Always,
+            None => Retry::Never,
+            Some(408 | 429 | 502..=504) => Retry::Always,
+            Some(500..=599) if self.code == "internal" => Retry::Limited,
+            Some(_) => Retry::Never,
+        }
+    }
+
+    /// A failure that may pass if the request is sent again (see `retry`).
     pub(crate) fn is_transient(&self) -> bool {
-        crate::neterr::TRANSIENT_CODES.contains(&self.code)
+        self.retry() != Retry::Never
     }
 
     pub(crate) fn usage(message: impl Into<String>, next: impl Into<String>) -> Self {
@@ -282,6 +311,55 @@ mod tests {
         assert_eq!(api(ErrorCode::WrongState).exit.code(), 1);
         assert_eq!(api(ErrorCode::NeedsHuman).exit.code(), 7);
         assert_eq!(api(ErrorCode::NeedsHuman).code, "needs_human");
+    }
+
+    #[test]
+    fn every_status_and_code_has_one_retry_rule() {
+        let answered = |status: u16, code: &'static str| CliError {
+            status: Some(status),
+            ..CliError::new(Exit::Failure, code, "m", "n")
+        };
+        let unanswered = |code: &'static str| CliError::new(Exit::Failure, code, "m", "n");
+        for (err, expected) in [
+            (unanswered("unavailable"), Retry::Always),
+            (unanswered("network"), Retry::Always),
+            (unanswered("request_timeout"), Retry::Always),
+            (unanswered("tls"), Retry::Never),
+            (unanswered("bad_url"), Retry::Never),
+            (unanswered("protocol"), Retry::Never),
+            // A 200 whose body is not the expected JSON: no status is kept, so never retried.
+            (unanswered("internal"), Retry::Never),
+            (unanswered("invalid_input"), Retry::Never),
+            (unanswered("usage"), Retry::Never),
+            (answered(408, "request_timeout"), Retry::Always),
+            (answered(429, "rate_limited"), Retry::Always),
+            (answered(429, "internal"), Retry::Always),
+            (answered(502, "internal"), Retry::Always),
+            (answered(503, "internal"), Retry::Always),
+            (answered(503, "forbidden"), Retry::Always),
+            (answered(504, "internal"), Retry::Always),
+            (answered(500, "internal"), Retry::Limited),
+            (answered(501, "internal"), Retry::Limited),
+            (answered(599, "internal"), Retry::Limited),
+            (answered(500, "unknown"), Retry::Never),
+            (answered(500, "conflict"), Retry::Never),
+            (answered(400, "invalid_input"), Retry::Never),
+            (answered(400, "internal"), Retry::Never),
+            (answered(401, "unauthorized"), Retry::Never),
+            (answered(403, "forbidden"), Retry::Never),
+            (answered(403, "needs_human"), Retry::Never),
+            (answered(404, "not_found"), Retry::Never),
+            (answered(405, "method_not_allowed"), Retry::Never),
+            (answered(409, "conflict"), Retry::Never),
+            (answered(409, "task_claimed"), Retry::Never),
+            (answered(409, "stale_claim"), Retry::Never),
+            (answered(409, "board_archived"), Retry::Never),
+            (answered(413, "too_large"), Retry::Never),
+            (answered(302, "internal"), Retry::Never),
+        ] {
+            assert_eq!(err.retry(), expected, "{:?} {}", err.status, err.code);
+            assert_eq!(err.is_transient(), expected != Retry::Never);
+        }
     }
 
     #[test]

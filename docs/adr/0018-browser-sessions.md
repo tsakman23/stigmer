@@ -1,6 +1,6 @@
 # 0018. Browser sessions
 
-Status: Accepted
+Status: Accepted; partly superseded by [0024](0024-failed-last-use-stamp-does-not-fail-the-request.md) (a failed last-use stamp no longer fails the request)
 Date: 2026-12-01
 
 ## Context

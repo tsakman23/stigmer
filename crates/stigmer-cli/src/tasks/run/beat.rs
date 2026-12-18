@@ -31,6 +31,7 @@ const LOST_AT_ONCE: [&str; 7] = [
 ];
 
 /// Whether no retry can fix `err` (see `LOST_AT_ONCE`); anything else may pass.
+/// Keep in step with the CLI's general rule, `CliError::retry` (exit.rs).
 pub(super) fn retry_cannot_fix(err: &CliError) -> bool {
     LOST_AT_ONCE.contains(&err.code)
 }

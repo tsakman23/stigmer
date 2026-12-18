@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import { isNeedsHuman, isStaleClaim, isTaskClaimed, isWrongState, Stigmer, StigmerError } from "../src/index.js";
 import { errorBody, json, scriptedFetch, task, type Seen } from "./fakes.js";
@@ -89,7 +89,7 @@ test("claim_next_sends_filter_lease_and_wait_and_answers_the_task_or_null", asyn
   assert.equal(await c.tasks.claimNext(), null);
   assert.equal(seen[0]!.method, "POST");
   assert.equal(seen[0]!.url.href, "http://127.0.0.1:7878/v1/boards/lab/tasks/claim");
-  assert.deepEqual(body(seen[0]!), { filter: { channel: "eng", labels: [{ key: "area", value: "db" }] }, lease_seconds: 30, wait_seconds: 300 });
+  assert.deepEqual(body(seen[0]!), { filter: { channel: "eng", labels: [{ key: "area", value: "db" }] }, lease_seconds: 30, wait_seconds: 240 });
   assert.deepEqual(body(seen[1]!), {});
 });
 
@@ -257,3 +257,86 @@ function invalidOptions(e: unknown): boolean {
   assert.equal(e.status, 0);
   return true;
 }
+
+/**
+ * A fake clock: every claim that answers null "holds" for the wait_seconds it asked for, so a 300 s
+ * claim runs at once. `answers` are the replies in order (a function may throw or abort).
+ */
+function quietBoard(t: TestContext, answers: (Response | ((s: Seen) => Response))[]) {
+  let now = 5_000;
+  t.mock.method(performance, "now", () => now);
+  return scriptedFetch(
+    answers.map((answer) => (s: Seen) => {
+      now += Number((body(s) as { wait_seconds?: number }).wait_seconds ?? 0) * 1000;
+      return typeof answer === "function" ? answer(s) : answer.clone();
+    }),
+  );
+}
+const waits = (seen: Seen[]) => seen.map((s) => (body(s) as { wait_seconds?: number }).wait_seconds);
+
+test("claim_next_of_300_s_waits_in_chunks_below_nodes_300_s_headers_timeout_and_answers_null", async (t) => {
+  const { fetch, seen } = quietBoard(t, [json({ task: null }), json({ task: null }), json({ task: task() })]);
+  assert.equal(await client(fetch).tasks.claimNext({ filter: { channel: "eng" }, waitSeconds: 300 }), null);
+  // Node's fetch fails a request with no response headers after 300 s, so no request may ask for that long.
+  assert.deepEqual(waits(seen), [240, 60]);
+  for (const s of seen) assert.deepEqual((body(s) as { filter: unknown }).filter, { channel: "eng" });
+});
+
+test("claim_next_returns_a_task_that_arrives_on_a_later_chunk", async (t) => {
+  const { fetch, seen } = quietBoard(t, [json({ task: null }), json({ task: task() })]);
+  const got = await client(fetch).tasks.claimNext({ waitSeconds: 300 });
+  assert.equal(got?.claim_epoch, 3);
+  assert.equal(seen.length, 2);
+  assert.deepEqual(waits(seen), [240, 60]);
+});
+
+test("claim_next_of_100_s_is_one_request_of_100", async (t) => {
+  const { fetch, seen } = quietBoard(t, [json({ task: null }), json({ task: null })]);
+  assert.equal(await client(fetch).tasks.claimNext({ waitSeconds: 100 }), null);
+  assert.deepEqual(waits(seen), [100]);
+});
+
+test("claim_next_against_a_server_answering_null_at_once_asks_at_most_the_wait_in_all", async () => {
+  const { fetch, seen } = scriptedFetch(json({ task: null }));
+  const c = client(fetch);
+  assert.equal(await c.tasks.claimNext({ waitSeconds: 300 }), null);
+  assert.deepEqual(waits(seen), [240, 60]);
+  assert.equal(await c.tasks.claimNext({ waitSeconds: 100 }), null);
+  assert.deepEqual(waits(seen), [240, 60, 100]);
+});
+
+test("claim_next_never_retries_an_error_on_a_later_chunk", async (t) => {
+  const { fetch, seen } = quietBoard(t, [
+    json({ task: null }),
+    () => {
+      throw new TypeError("socket hang up");
+    },
+    json({ task: task() }),
+  ]);
+  await assert.rejects(client(fetch).tasks.claimNext({ waitSeconds: 300 }), (e: unknown) => {
+    assert.ok(e instanceof StigmerError);
+    assert.equal(e.code, "network");
+    assert.match(e.message, /may have succeeded/);
+    return true;
+  });
+  assert.equal(seen.length, 2, "never retried");
+});
+
+test("claim_next_aborted_between_chunks_sends_no_further_request", async (t) => {
+  const controller = new AbortController();
+  const { fetch, seen } = quietBoard(t, [
+    () => {
+      // Aborted while the first request is answered null: the abort is seen before a second request.
+      controller.abort();
+      return json({ task: null });
+    },
+    json({ task: task() }),
+  ]);
+  await assert.rejects(client(fetch).tasks.claimNext({ waitSeconds: 300, signal: controller.signal }), (e: unknown) => {
+    assert.ok(e instanceof StigmerError);
+    assert.equal(e.code, "aborted");
+    assert.doesNotMatch(e.message, /may have succeeded/, "the only request answered null: nothing was claimed");
+    return true;
+  });
+  assert.equal(seen.length, 1);
+});
