@@ -10,7 +10,7 @@ use common::tls::{
     get, https_get, https_raw, idle_after_handshake, request, tls_error, PairFiles, TestCa, TLS12,
     TLS13,
 };
-use common::{http, raw, run_bounded, start, start_capturing, start_with, Server};
+use common::{http, raw, read_to_close, run_bounded, start, start_capturing, start_with, Server};
 
 /// A network-mode data dir under `dir`.
 fn network_data(dir: &Path) -> std::path::PathBuf {
@@ -664,4 +664,26 @@ fn tls_handshake_timeout_closes_a_client_that_sends_nothing_after_tcp_connect() 
         elapsed < Duration::from_secs(3),
         "closed only after {elapsed:?}"
     );
+}
+
+/// A peer that already closed the connection (a server dropping an unlisted proxy peer) must
+/// read as an empty reply on every platform: macOS refuses `set_read_timeout` on such a socket
+/// (EINVAL), which once failed the trusted-proxy test there.
+#[test]
+fn read_to_close_reads_a_connection_the_peer_already_closed() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let dropper = std::thread::spawn(move || drop(listener.accept().expect("accept")));
+    let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+    // The request goes unread, so the peer's close is a reset, as for an unlisted proxy peer.
+    std::io::Write::write_all(&mut stream, b"GET /healthz HTTP/1.1\r\n\r\n").expect("write");
+    dropper.join().expect("dropper");
+    // Blocks until the peer's FIN or RST arrives (the accepted socket is already dropped): a
+    // condition wait, no sleep. Only then does the helper see a socket the peer has closed.
+    assert_eq!(
+        stream.peek(&mut [0u8; 1]).unwrap_or(0),
+        0,
+        "the peer sent nothing"
+    );
+    assert_eq!(read_to_close(&mut stream), "");
 }
