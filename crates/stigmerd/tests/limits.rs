@@ -1,5 +1,5 @@
-//! The serve flags that set request limits: --max-waits, --auth-failures-per-minute and
-//! --join-per-minute, applied through the real server.
+//! The serve flags that set request limits: --max-waits, --max-waits-per-credential,
+//! --auth-failures-per-minute and --join-per-minute, applied through the real server.
 
 mod common;
 
@@ -102,6 +102,70 @@ fn max_waits_bounds_concurrent_waits() {
     assert!(body.contains("thread.created"), "{body}");
 }
 
+/// A long wait made as `name` (`X-Stigmer-As`), which holds its slot until a post wakes it.
+fn spawn_long_wait_as(addr: &str, name: &'static str) -> std::thread::JoinHandle<(u16, String)> {
+    let addr = addr.to_owned();
+    std::thread::spawn(move || {
+        http(
+            &addr,
+            "GET",
+            "/v1/boards/main/events?timeout_s=30",
+            &[("X-Stigmer-As", name)],
+            "",
+        )
+    })
+}
+
+#[test]
+fn max_waits_per_credential_bounds_one_callers_waits_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start_with(
+        &dir.path().join("data"),
+        &["--max-waits-per-credential", "1"],
+    );
+    // Two waits by alice at once: exactly one is refused at once, the other holds her slot.
+    let mut a = Some(spawn_long_wait_as(&server.addr, "alice"));
+    let mut b = Some(spawn_long_wait_as(&server.addr, "alice"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let held = loop {
+        let done = [&a, &b].map(|h| h.as_ref().is_some_and(|h| h.is_finished()));
+        if done[0] || done[1] {
+            let (refused, held) = if done[0] {
+                (a.take(), b.take())
+            } else {
+                (b.take(), a.take())
+            };
+            let (status, body) = refused.expect("refused").join().expect("refused wait");
+            assert_eq!(status, 429, "only a refused wait ends this early: {body}");
+            break held.expect("held");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "alice's second wait was never refused"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    // bob is another caller with a slot of his own: his wait is answered by the post below
+    // whether it was already sleeping or not, and a refused one would be 429.
+    let bob = spawn_long_wait_as(&server.addr, "bob");
+    let (status, body) = http(
+        &server.addr,
+        "POST",
+        "/v1/boards/main/messages",
+        &[
+            ("X-Stigmer-As", "carol"),
+            ("Content-Type", "application/json"),
+        ],
+        r#"{"channel":"eng","text":"wake"}"#,
+    );
+    assert_eq!(status, 201, "{body}");
+    for wait in [held, bob] {
+        let (status, body) = wait.join().expect("wait");
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("thread.created"), "{body}");
+    }
+}
+
 #[test]
 fn limit_flags_reject_out_of_range_values() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -109,6 +173,8 @@ fn limit_flags_reject_out_of_range_values() {
     for (flag, value) in [
         ("--max-waits", "0"),
         ("--max-waits", "100001"),
+        ("--max-waits-per-credential", "0"),
+        ("--max-waits-per-credential", "100001"),
         ("--auth-failures-per-minute", "0"),
         ("--auth-failures-per-minute", "10001"),
         ("--join-per-minute", "0"),
@@ -147,6 +213,7 @@ fn help_documents_the_limit_flags_and_their_defaults() {
     let help = String::from_utf8_lossy(&out.stdout);
     for (flag, default) in [
         ("--max-waits", "[default: 256]"),
+        ("--max-waits-per-credential", "[default: 16]"),
         ("--auth-failures-per-minute", "[default: 10]"),
         ("--join-per-minute", "[default: 10]"),
         ("--session-idle-hours", "[default: 8]"),

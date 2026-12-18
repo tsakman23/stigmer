@@ -70,6 +70,11 @@ struct ServeArgs {
     /// 429. Reads that do not wait are not counted.
     #[arg(long, default_value_t = 256, value_parser = clap::value_parser!(u32).range(1..=100_000))]
     max_waits: u32,
+    /// Of --max-waits, the most one credential may hold (in local mode, one X-Stigmer-As name),
+    /// so one client cannot take them all; its further waits get 429. No effect at or above
+    /// --max-waits.
+    #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(1..=100_000))]
+    max_waits_per_credential: u32,
     /// Failed authentications allowed per source address per minute; further requests from that
     /// source get 429 until the budget refills.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..=10_000))]
@@ -222,6 +227,8 @@ async fn serve_on<S: Store + IdentityStore + TaskStore>(
     config.limits.body_read_timeout = Duration::from_millis(args.body_read_timeout_ms);
     // u32 always fits a usize on the platforms Rust supports for this server.
     config.limits.max_waits = usize::try_from(args.max_waits).unwrap_or(usize::MAX);
+    config.limits.max_waits_per_credential =
+        usize::try_from(args.max_waits_per_credential).unwrap_or(usize::MAX);
     config.limits.auth_failures_per_minute = args.auth_failures_per_minute;
     config.limits.join_per_minute = args.join_per_minute;
     config.trusted_proxies.clone_from(&args.trusted_proxies);

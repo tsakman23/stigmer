@@ -5,8 +5,12 @@ use std::time::Duration;
 /// How much a router lets clients do at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// Events requests that may wait (`timeout_s > 0`) at the same time; more get 429.
+    /// Requests that may wait (an events read with `timeout_s > 0`, a claim with
+    /// `wait_seconds > 0`) at the same time; more get 429.
     pub max_waits: usize,
+    /// Of `max_waits`, the most one credential may hold (in local mode, one `X-Stigmer-As`
+    /// name); more get 429. Non-binding when it is not below `max_waits`.
+    pub max_waits_per_credential: usize,
     /// Failed authentications allowed per source address per minute.
     pub auth_failures_per_minute: u32,
     /// Join attempts allowed per source address per minute.
@@ -23,6 +27,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_waits: 256,
+            max_waits_per_credential: 16,
             auth_failures_per_minute: 10,
             join_per_minute: 10,
             max_tracked_sources: 10_000,

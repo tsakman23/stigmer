@@ -18,7 +18,7 @@ use stigmer_core::{
 use stigmer_store::{
     CredentialScope, IdentityStore, Mode, SecurityEvent, Store, StoreError, TaskStore,
 };
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::watch;
 
 use crate::admin_routes;
 use crate::auth::{authenticate, require_peer, PeerGuard, StampFailures};
@@ -33,6 +33,7 @@ use crate::read_routes;
 use crate::session_routes;
 use crate::task_routes;
 use crate::viewer;
+use crate::wait::WaitSlots;
 
 /// Largest accepted request body.
 const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -46,7 +47,7 @@ pub(crate) struct AppState<S, A> {
     pub(crate) auth_failures: Arc<FailureLimiter>,
     /// Join attempts per source: its own budget, separate from failed authentications.
     pub(crate) joins: Arc<FailureLimiter>,
-    pub(crate) waits: Arc<Semaphore>,
+    pub(crate) waits: Arc<WaitSlots>,
     /// Failed last-use stamps, reported at most once a minute (ADR 0024).
     pub(crate) stamp_failures: Arc<StampFailures>,
 }
@@ -93,7 +94,10 @@ pub fn router<S: Store + IdentityStore + TaskStore, A: Authorize>(
             config.limits.join_per_minute,
             config.limits.max_tracked_sources,
         )),
-        waits: Arc::new(Semaphore::new(config.limits.max_waits)),
+        waits: Arc::new(WaitSlots::new(
+            config.limits.max_waits,
+            config.limits.max_waits_per_credential,
+        )),
         stamp_failures: Arc::new(StampFailures::new()),
         config: Arc::new(config),
     };
