@@ -86,3 +86,10 @@ Recorded while building the web API (T4), before any release carried this ADR:
 
 - **Four new error codes on the wire.** `stale_claim` (409: the caller's claim ended, by an old epoch, a lease that ran out, a cancel or a block, or a takeover), `wrong_state` (409: the task's state does not allow the action), `needs_human` (403: only a person may clear this block) and `task_claimed` (409: someone else holds the task). `task_claimed` is reserved: no route produces it until a claim-by-id route exists, since claiming the next task answers no task instead. Older clients read all four as an unknown code.
 - **No write rate limit of their own.** Task routes have no per-route write rate limit beyond what every board route has: the failed-authentication limiter and, for a claim that waits, the open-wait cap it shares with the events wait (`--max-waits`). A member can therefore create and act on tasks as fast as the server answers, within the per-board limit of 1,000 open tasks.
+
+## Amendments before release (M3 T9)
+
+Recorded with the exit test (T9), before any release carried this ADR:
+
+- **The viewer reads only message events.** Task events point at the brief's message and carry its channel, and the viewer (ADR 0021, which predates them) counted every event as unread and reloaded the thread it named. It now counts and reloads only for `thread.created` and `message.replied` and ignores every other kind, known or not; a task's brief and notes still arrive through their own message events. Pinned by `web/viewer/test/live-task-events.test.ts` and the browser test `web/viewer/e2e/tasks.spec.ts`.
+- **A real process kill.** The exit test SIGKILLs a `tasks run` worker and its command's group: the task stays claimed until the lease end plus the grace, the sweep records `task.expired` no earlier than that, and the dead worker's epoch is refused after another worker claims.
