@@ -31,6 +31,18 @@ impl SqliteStore {
         Ok(second)
     }
 
+    /// Test support, not API: replaces the busy timeout of this handle's connection with
+    /// `handler`, called with the number of tries so far each time the database is locked
+    /// (`true`: try again), so a test can see a call wait for another connection's lock.
+    #[doc(hidden)]
+    pub async fn busy_handler_for_tests<F>(&self, handler: F) -> Result<(), StoreError>
+    where
+        F: FnMut(i32) -> bool + Send + 'static,
+    {
+        self.run(move |conn| conn.busy_handler(Some(handler)).map_err(crate::backend))
+            .await
+    }
+
     /// Test support, not API: the number of `wait_past` callers currently subscribed to
     /// `board`'s wake-up channel through this handle's notifier (shared with its second
     /// handles); 0 when the board has no entry.

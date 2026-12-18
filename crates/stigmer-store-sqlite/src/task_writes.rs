@@ -16,7 +16,7 @@ use crate::members::{immediate, mode};
 use crate::notify::Notifier;
 use crate::posts::append_message;
 use crate::task_create::check_assignee;
-use crate::task_rows::{self, bind, bind_value, dep_states};
+use crate::task_rows::{self, bind, dep_states};
 
 /// The new board head after a write, when it recorded any event: what waiters must hear.
 pub(crate) type Moved = Option<(BoardId, u64)>;
@@ -82,21 +82,12 @@ impl<'a> Writer<'a> {
 
     /// Expires every overdue claim on the board, oldest task first; an expiry names the holder.
     fn expire_overdue(&mut self) -> Result<Vec<TaskId>, StoreError> {
-        let mut params = Vec::new();
-        let board = bind(&mut params, self.board.as_str());
-        let now = bind_value(&mut params, rusqlite::types::Value::Integer(self.now_ms));
-        // The core applies the grace; this only narrows the candidates.
-        let sql = format!(
-            "SELECT id FROM tasks WHERE board_id = {board} AND state = 'claimed'
-                AND lease_expires_at_ms < {now} ORDER BY created_seq"
-        );
-        let ids = ids_of(self.tx, &sql, &params)?;
         let mut expired = Vec::new();
-        for id in ids {
-            let task = task_rows::require(self.tx, &self.board, &id)?;
+        // The core applies the grace; the query only narrows the candidates.
+        for task in task_rows::overdue(self.tx, &self.board, self.now_ms)? {
             if let Some(t) = expire(&task, self.now_ms) {
                 self.record(&task, t, &holder(&task))?;
-                expired.push(id);
+                expired.push(task.id);
             }
         }
         Ok(expired)
@@ -104,23 +95,15 @@ impl<'a> Writer<'a> {
 
     /// Applies `dependent_move` to every waiting dependent of `finished`, oldest first.
     fn move_dependents(&mut self, finished: &Task, actor: &Principal) -> Result<(), StoreError> {
-        let mut stmt = self
-            .tx
-            .prepare(
-                "SELECT t.id FROM task_deps d JOIN tasks t ON t.id = d.task_id
-                  WHERE d.depends_on = ?1 AND t.state = 'waiting' ORDER BY t.created_seq",
-            )
-            .map_err(backend)?;
-        let ids = stmt
-            .query_map([finished.id.as_str()], |row| row.get::<_, String>(0))
-            .map_err(backend)?
-            .map(|raw| MessageId::new(&raw.map_err(backend)?).map_err(backend))
-            .collect::<Result<Vec<_>, _>>()?;
-        for id in ids {
-            let dependent = task_rows::require(self.tx, &self.board, &id)?;
-            let states = dep_states(self.tx, &self.board, &dependent)?;
-            if let Some(t) = dependent_move(&dependent, &states, self.now_ms) {
-                self.record(&dependent, t, actor)?;
+        // Each move changes only its own row, and turns a waiting task into a ready or blocked
+        // one, which another dependent's move reads just like waiting (not done, not failed or
+        // cancelled): so reading every row and dependency state first decides as reading each
+        // just before its move would.
+        let dependents = task_rows::waiting_dependents(self.tx, &self.board, &finished.id)?;
+        let states = task_rows::dep_states_of(self.tx, &self.board, &dependents)?;
+        for (dependent, states) in dependents.iter().zip(states) {
+            if let Some(t) = dependent_move(dependent, &states, self.now_ms) {
+                self.record(dependent, t, actor)?;
             }
         }
         Ok(())
@@ -132,6 +115,18 @@ impl<'a> Writer<'a> {
 }
 
 /// See `TaskStore::claim_next`.
+///
+/// It looks before it locks (audit finding 5): a claim that would find nothing to claim and
+/// no lease to expire answers `None` from plain reads, without `BEGIN IMMEDIATE`. Here that
+/// saves little: every call of this store already runs in turn on its one connection (the
+/// mutex in `SqliteStore::run`), so an idle claim only skips an empty write transaction and its
+/// expiry scan; the real gain is on Postgres, where it no longer queues on the board row. The
+/// look can be stale. Stale "something" only costs the locked attempt, which decides as
+/// before. Stale "nothing" misses no task (ADR 0005): the claim wait reads the board head
+/// BEFORE each attempt, and whatever makes a task claimable after the look committed (created,
+/// ready, released, expired by the sweep, unblocked, assigned) records an event above that
+/// head, so the wait wakes at once and the next attempt sees it. A lease that runs out with no
+/// event is seen by the look itself: both use `now_ms`.
 pub(crate) fn claim_next(
     conn: &mut Connection,
     board: &BoardId,
@@ -140,21 +135,20 @@ pub(crate) fn claim_next(
     lease_ms: i64,
     now_ms: i64,
 ) -> Result<(Option<Task>, Moved), StoreError> {
+    // The same refusals, in the same order, as under the lock below.
+    writable_head(conn, board)?;
+    check_claimer(actor).map_err(StoreError::Task)?;
+    if !task_rows::any_dead_lease(conn, board, now_ms)?
+        && claimable(conn, board, actor, filter, 1)?.is_empty()
+    {
+        return Ok((None, None));
+    }
     let tx = immediate(conn)?;
     let mut w = Writer::open(&tx, board, now_ms)?;
     // Before the scan: a bridge learns nothing about the queue, and no expiry is rolled back.
     check_claimer(actor).map_err(StoreError::Task)?;
     w.expire_overdue()?;
-    let mut params = Vec::new();
-    let extra = format!(
-        " AND t.state = 'ready' AND (t.assignee IS NULL OR t.assignee = {})",
-        bind(&mut params, actor.principal.as_str())
-    );
-    let ready = TaskFilter {
-        states: Vec::new(),
-        ..filter.clone()
-    };
-    let candidate = task_rows::matching(&tx, board, &ready, &extra, params, 1)?.pop();
+    let candidate = claimable(&tx, board, actor, filter, 1)?.pop();
     let claimed = match candidate {
         Some(task) => {
             let t = transition(&task, TaskAction::Claim { lease_ms }, actor, now_ms)
@@ -166,6 +160,26 @@ pub(crate) fn claim_next(
     let moved = w.moved();
     tx.commit().map_err(backend)?;
     Ok((claimed, moved))
+}
+
+/// The oldest ready tasks matching `filter` that `actor` may claim: for nobody or for them.
+fn claimable(
+    conn: &Connection,
+    board: &BoardId,
+    actor: &Actor,
+    filter: &TaskFilter,
+    limit: u32,
+) -> Result<Vec<Task>, StoreError> {
+    let mut params = Vec::new();
+    let extra = format!(
+        " AND t.state = 'ready' AND (t.assignee IS NULL OR t.assignee = {})",
+        bind(&mut params, actor.principal.as_str())
+    );
+    let ready = TaskFilter {
+        states: Vec::new(),
+        ..filter.clone()
+    };
+    task_rows::matching(conn, board, &ready, &extra, params, limit)
 }
 
 /// See `TaskStore::act`.
@@ -241,7 +255,8 @@ pub(crate) fn expire_all(
     let mut stmt = conn
         .prepare(
             "SELECT DISTINCT t.board_id FROM tasks t JOIN boards b ON b.id = t.board_id
-              WHERE t.state = 'claimed' AND t.lease_expires_at_ms < ?1
+              WHERE t.state = 'claimed'
+                AND (t.lease_expires_at_ms IS NULL OR t.lease_expires_at_ms < ?1)
                 AND b.archived_at_ms IS NULL
               ORDER BY t.board_id",
         )
@@ -298,18 +313,166 @@ fn holder(task: &Task) -> Principal {
         .unwrap_or_else(|| task.creator.clone())
 }
 
-fn ids_of(
-    conn: &Connection,
-    sql: &str,
-    params: &[rusqlite::types::Value],
-) -> Result<Vec<TaskId>, StoreError> {
-    let mut stmt = conn.prepare(sql).map_err(backend)?;
-    let ids = stmt
-        .query_map(rusqlite::params_from_iter(params), |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(backend)?
-        .map(|raw| MessageId::new(&raw.map_err(backend)?).map_err(backend))
-        .collect();
-    ids
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    use stigmer_core::task::{NewTaskSpec, TaskRef, LEASE_GRACE_MS, MIN_LEASE_MS};
+    use stigmer_core::{ChannelPath, Label, PrincipalKind, Role};
+    use stigmer_store::{Store, TaskStore};
+
+    use super::*;
+    use crate::SqliteStore;
+
+    const NOW: i64 = 1_700_000_000_000;
+    const DEAD: i64 = MIN_LEASE_MS + LEASE_GRACE_MS + 1;
+
+    fn agent(name: &str) -> Actor {
+        Actor {
+            principal: Principal::new(name).unwrap(),
+            kind: PrincipalKind::Agent,
+            role: Role::Member,
+        }
+    }
+
+    /// Task `key`, labelled, depending on the batch tasks `needs`.
+    fn spec(key: &str, needs: &[&str]) -> NewTaskSpec {
+        NewTaskSpec {
+            key: Some(key.to_owned()),
+            channel: ChannelPath::new("eng").unwrap(),
+            text: format!("task {key}"),
+            labels: vec![Label::new("k", key).unwrap()],
+            depends_on: needs
+                .iter()
+                .map(|k| TaskRef::Key((*k).to_owned()))
+                .collect(),
+            assignee: None,
+        }
+    }
+
+    /// A connection to `path` and the number of statements it has run that read the
+    /// dependencies or labels of given tasks, or the states of given dependencies (one task's,
+    /// or a batch's).
+    fn traced(path: &Path) -> (Connection, Arc<AtomicUsize>) {
+        let mut conn = Connection::open(path).unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&reads);
+        conn.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(move |event: TraceEvent<'_>| {
+                if let TraceEvent::Stmt(_, sql) = event {
+                    if sql.contains("FROM task_deps WHERE task_id")
+                        || sql.contains("FROM labels WHERE message_id")
+                        || sql.contains("state FROM tasks WHERE board_id")
+                    {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }),
+        )
+        .unwrap();
+        (conn, reads)
+    }
+
+    /// Reads of dependencies and labels by a claim that first expires `n` dead claims, by
+    /// the sweep expiring `n`, and by completing a task with `n` waiting dependents.
+    async fn reads_for(n: usize) -> [usize; 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("board.db");
+        let store = SqliteStore::open(&path).await.unwrap();
+        let main = BoardId::main();
+        let keys: Vec<String> = (0..n).map(|i| format!("t{i}")).collect();
+        let specs = keys.iter().map(|k| spec(k, &[])).collect();
+        store
+            .create_tasks(&main, &agent("lead"), specs, None, NOW)
+            .await
+            .unwrap();
+        let anything = TaskFilter::default();
+        let claim_all = |now: i64, count: usize| {
+            let (store, main, anything) = (&store, &main, &anything);
+            async move {
+                for _ in 0..count {
+                    let w = agent("w");
+                    let claim = store.claim_next(main, &w, anything, MIN_LEASE_MS, now);
+                    claim.await.unwrap().unwrap();
+                }
+            }
+        };
+        let (mut conn, reads) = traced(&path);
+
+        claim_all(NOW, n).await;
+        reads.store(0, Ordering::Relaxed);
+        let claimed = claim_next(
+            &mut conn,
+            &main,
+            &agent("x"),
+            &anything,
+            MIN_LEASE_MS,
+            NOW + DEAD,
+        );
+        assert!(claimed.unwrap().0.is_some());
+        let claim = reads.load(Ordering::Relaxed);
+
+        claim_all(NOW + DEAD, n - 1).await;
+        reads.store(0, Ordering::Relaxed);
+        let swept = expire_all(&mut conn, NOW + 2 * DEAD, &Notifier::default()).unwrap();
+        assert_eq!(swept.len(), n, "x's claim and the others");
+        let sweep = reads.load(Ordering::Relaxed);
+
+        let board = BoardId::new("deps").unwrap();
+        let audit = stigmer_store::SecurityEvent {
+            at_ms: NOW,
+            kind: stigmer_store::SecurityEventKind::BoardCreated,
+            board: Some(board.clone()),
+            principal: None,
+            detail: String::new(),
+        };
+        store.create_board(&board, None, audit).await.unwrap();
+        let mut batch = vec![spec("d", &[])];
+        batch.extend(keys.iter().map(|k| spec(k, &["d"])));
+        store
+            .create_tasks(&board, &agent("lead"), batch, None, NOW)
+            .await
+            .unwrap();
+        let w = agent("w");
+        let dep = store.claim_next(&board, &w, &anything, MIN_LEASE_MS, NOW);
+        let dep = dep.await.unwrap().unwrap();
+        reads.store(0, Ordering::Relaxed);
+        let done = TaskChange::plain(TaskAction::Complete {
+            epoch: dep.claim_epoch,
+        });
+        act(&mut conn, &board, &dep.id, &w, done, NOW).unwrap();
+        let moved = reads.load(Ordering::Relaxed);
+        assert_eq!(
+            store
+                .list_tasks(
+                    &board,
+                    &TaskFilter {
+                        states: vec![stigmer_core::task::TaskState::Ready],
+                        limit: 200,
+                        ..TaskFilter::default()
+                    }
+                )
+                .await
+                .unwrap()
+                .len(),
+            n,
+            "every dependent moved"
+        );
+        [claim, sweep, moved]
+    }
+
+    /// A claim, the sweep and a finished task read dependencies and labels the same number of
+    /// times whether they handle 5 tasks or 50 (audit finding 11): never once per task.
+    #[tokio::test]
+    async fn claims_sweeps_and_dependent_moves_read_rows_in_batches() {
+        let (few, many) = (reads_for(5).await, reads_for(50).await);
+        assert_eq!(
+            few, many,
+            "[claim, sweep, dependents] for 5 and for 50 tasks"
+        );
+    }
 }

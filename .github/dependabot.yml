@@ -41,6 +41,9 @@ updates:
       # Keep the Node typings on the major that matches engines (>=20.19).
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # vitest 5 needs @types/node 22 or newer (npm ERESOLVE), so it waits until the Node floor moves.
+      - dependency-name: "vitest"
+        update-types: ["version-update:semver-major"]
     groups:
       viewer:
         patterns: ["*"]

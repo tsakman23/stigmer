@@ -124,9 +124,16 @@ pub const RAW_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Reads until EOF or a reset; a stream still open after `RAW_READ_TIMEOUT` fails the test.
 pub fn read_to_close(stream: &mut TcpStream) -> String {
-    stream
-        .set_read_timeout(Some(RAW_READ_TIMEOUT))
-        .expect("set read timeout");
+    // macOS refuses to set a socket option (EINVAL) once the peer has already closed the
+    // connection, as a server does when it drops an unlisted peer. Such a read ends at once with
+    // EOF or a reset, so the timeout is not needed then.
+    if let Err(err) = stream.set_read_timeout(Some(RAW_READ_TIMEOUT)) {
+        assert_eq!(
+            err.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "set read timeout: {err}"
+        );
+    }
     let mut raw = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
