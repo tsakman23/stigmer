@@ -21,7 +21,7 @@ use stigmer_store::{
 use tokio::sync::{watch, Semaphore};
 
 use crate::admin_routes;
-use crate::auth::{authenticate, require_peer, PeerGuard};
+use crate::auth::{authenticate, require_peer, PeerGuard, StampFailures};
 use crate::authz::{Action, Authenticated, Authorize, Scope};
 use crate::body_deadline::limit_body_idle;
 use crate::config::ApiConfig;
@@ -47,6 +47,8 @@ pub(crate) struct AppState<S, A> {
     /// Join attempts per source: its own budget, separate from failed authentications.
     pub(crate) joins: Arc<FailureLimiter>,
     pub(crate) waits: Arc<Semaphore>,
+    /// Failed last-use stamps, reported at most once a minute (ADR 0024).
+    pub(crate) stamp_failures: Arc<StampFailures>,
 }
 
 // Manual impl: deriving would demand `S: Clone`, and the store sits behind an `Arc`.
@@ -60,6 +62,7 @@ impl<S, A: Clone> Clone for AppState<S, A> {
             auth_failures: Arc::clone(&self.auth_failures),
             joins: Arc::clone(&self.joins),
             waits: Arc::clone(&self.waits),
+            stamp_failures: Arc::clone(&self.stamp_failures),
         }
     }
 }
@@ -91,6 +94,7 @@ pub fn router<S: Store + IdentityStore + TaskStore, A: Authorize>(
             config.limits.max_tracked_sources,
         )),
         waits: Arc::new(Semaphore::new(config.limits.max_waits)),
+        stamp_failures: Arc::new(StampFailures::new()),
         config: Arc::new(config),
     };
     let board_routes = Router::new()

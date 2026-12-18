@@ -1,6 +1,6 @@
 import { StigmerError } from "./errors.js";
 import { Tasks } from "./tasks.js";
-import { wait, type WaitOptions } from "./wait.js";
+import { MAX_CHUNK_SECONDS, wait, type WaitOptions } from "./wait.js";
 import type {
   ChannelSummary,
   ErrorBody,
@@ -50,8 +50,9 @@ export interface EventsOptions {
   /** `key=value`. */
   label?: string;
   /**
-   * Seconds the server may block; it clamps this to 300. Node's built-in fetch gives up on a
-   * request with no response headers after 300 s, so keep it below that (`wait` uses 240).
+   * Seconds the server may block, at most 240: a larger value is sent as 240, because Node's
+   * built-in fetch gives up on a request with no response headers after 300 s. The answer may
+   * come earlier than asked; to wait longer, call again with the cursor (or use `wait`).
    */
   timeoutS?: number;
   limit?: number;
@@ -159,7 +160,7 @@ export class Stigmer {
   }
 
   /**
-   * One events request. With `timeoutS` the server may block up to 300 s. Without `after` or
+   * One events request. With `timeoutS` the server may block up to 240 s. Without `after` or
    * `fromNow` it replays matching history from the start of the board.
    */
   events(opts: EventsOptions = {}): Promise<EventsResponse> {
@@ -169,7 +170,9 @@ export class Stigmer {
     if (opts.channel !== undefined) query.set("channel", opts.channel);
     if (opts.thread !== undefined) query.set("thread", opts.thread);
     if (opts.label !== undefined) query.set("label", opts.label);
-    if (opts.timeoutS !== undefined) query.set("timeout_s", String(opts.timeoutS));
+    if (opts.timeoutS !== undefined) {
+      query.set("timeout_s", String(Math.min(opts.timeoutS, MAX_CHUNK_SECONDS)));
+    }
     if (opts.limit !== undefined) query.set("limit", String(opts.limit));
     return this.#request<EventsResponse>("GET", this.#path("events"), { query, signal: opts.signal, check: isEventsResponse });
   }

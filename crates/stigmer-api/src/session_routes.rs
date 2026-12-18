@@ -182,7 +182,10 @@ async fn sign_in<S: Store + IdentityStore, A: Authorize>(
             Err(StoreError::NotFound { .. }) => return Ok(Err(refused)),
             Err(err) => return Err(err.into()),
         }
-        store.touch_credential(&credential.id, at_ms).await?;
+        // Best-effort: the session is committed, so a failed stamp must not fail sign-in (ADR 0024).
+        if let Err(err) = store.touch_credential(&credential.id, at_ms).await {
+            state.stamp_failed(&err, at_ms);
+        }
         Ok(Ok((who, secret, expires_at_ms)))
     };
     let (who, secret, expires_at_ms) = limited(&state, source, at_ms, attempt).await?;
