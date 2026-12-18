@@ -253,8 +253,8 @@ fn a_join_cut_off_after_sending_says_the_invite_may_be_spent_and_is_not_retried(
         assert!(run.stderr.contains(SPENT), "{reply:?}: {run:?}");
         assert!(
             run.stderr.contains(
-                "next: do not just retry with the same invite: ask a board admin to look for ann in \
-                 stigmer members list"
+                "next: do not just retry with the same invite. Ask a board admin to run: stigmer \
+                 members list --board <board>. If ann is not listed"
             ),
             "{reply:?}: {run:?}"
         );
@@ -265,14 +265,23 @@ fn a_join_cut_off_after_sending_says_the_invite_may_be_spent_and_is_not_retried(
     }
 }
 
-/// Nothing was sent, so the invite is untouched and the old message stands.
+/// Nothing was sent (a refused connection, a name that does not resolve), so the invite is
+/// untouched and the old message stands.
 #[test]
-fn a_refused_join_keeps_the_invite() {
-    let (user, run) = join_once(&dead_url());
-    assert_eq!(run.code, 1, "{run:?}");
-    assert!(run.stderr.contains("connection refused"), "{run:?}");
-    assert!(!run.stderr.contains(SPENT), "{run:?}");
-    assert!(!user.logins_path().exists());
+fn a_join_that_never_left_keeps_the_invite() {
+    // `.invalid` never resolves (RFC 2606); https passes the credential transport check. The
+    // resolver's failure arrives as a plain I/O error ("protocol"), not ureq's HostNotFound, so the
+    // unit table in neterr.rs is what pins HostNotFound.
+    for (url, says) in [
+        (dead_url(), "connection refused"),
+        ("https://typo.invalid".to_owned(), "failed"),
+    ] {
+        let (user, run) = join_once(&url);
+        assert_eq!(run.code, 1, "{url}: {run:?}");
+        assert!(run.stderr.contains(says), "{url}: {run:?}");
+        assert!(!run.stderr.contains(SPENT), "{url}: {run:?}");
+        assert!(!user.logins_path().exists());
+    }
 }
 
 /// A refusal is an answer: the server did not redeem the invite, and its usual message stands.

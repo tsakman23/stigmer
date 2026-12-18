@@ -78,10 +78,12 @@ pub(crate) fn join(ctx: &Ctx, invite: &str) -> Result<Exit, CliError> {
                     err.message()
                 ),
                 format!(
-                    "do not just retry with the same invite: ask a board admin to look for {name} \
-                     in stigmer members list; if it is there, the invite is spent: ask for a new \
-                     one (stigmer invite create) and join under another --as name, or after the \
-                     admin runs stigmer members remove {name}"
+                    "do not just retry with the same invite. Ask a board admin to run: stigmer \
+                     members list --board <board>. If {name} is not listed, joining again is safe. \
+                     If it is, the invite is spent: the admin issues a new one (stigmer invite \
+                     create --kind <kind> --role <role> --board <board>), and you join with it \
+                     under another --as name, or after the admin runs: stigmer members remove \
+                     {name} --board <board>"
                 ),
             ),
             _ => err,

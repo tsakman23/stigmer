@@ -39,8 +39,40 @@ fn wraps_tls(io: &std::io::Error) -> bool {
         .is_some_and(|inner| inner.is::<rustls::Error>())
 }
 
+/// True for a failure before the request was written: the host was not resolved or the
+/// connection was never made. Anything later (a reset, EOF or timeout once connected) may have
+/// reached the server. A bare I/O timeout is ambiguous, so it counts as sent.
+fn before_sending(err: &ureq::Error) -> bool {
+    match err {
+        ureq::Error::Io(io) => {
+            !wraps_tls(io)
+                && matches!(
+                    io.kind(),
+                    ErrorKind::ConnectionRefused
+                        | ErrorKind::HostUnreachable
+                        | ErrorKind::NetworkUnreachable
+                        | ErrorKind::NetworkDown
+                        | ErrorKind::AddrNotAvailable
+                        | ErrorKind::NotConnected
+                )
+        }
+        ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect) => true,
+        _ => false,
+    }
+}
+
 /// The report for a request to `base` that failed before any HTTP response.
 pub(crate) fn network_error(base: &str, err: ureq::Error) -> CliError {
+    if before_sending(&err) {
+        report(base, err).not_sent()
+    } else {
+        report(base, err)
+    }
+}
+
+fn report(base: &str, err: ureq::Error) -> CliError {
     let transient = |message: String| {
         CliError::new(
             Exit::Failure,
@@ -131,6 +163,40 @@ mod tests {
             let got = code(err);
             assert_eq!(got, expected, "{shown}");
             assert!(TRANSIENT_CODES.contains(&got), "{shown}");
+        }
+    }
+
+    /// Retrying is unchanged; this is only whether the server may have acted on the request.
+    #[test]
+    fn failures_before_sending_cannot_have_taken_effect() {
+        for (err, expected) in [
+            (io(ErrorKind::ConnectionRefused), false),
+            (io(ErrorKind::HostUnreachable), false),
+            (io(ErrorKind::NetworkUnreachable), false),
+            (io(ErrorKind::NetworkDown), false),
+            (io(ErrorKind::AddrNotAvailable), false),
+            (io(ErrorKind::NotConnected), false),
+            (ureq::Error::HostNotFound, false),
+            (ureq::Error::ConnectionFailed, false),
+            (ureq::Error::Timeout(ureq::Timeout::Resolve), false),
+            (ureq::Error::Timeout(ureq::Timeout::Connect), false),
+            (io(ErrorKind::ConnectionReset), true),
+            (io(ErrorKind::ConnectionAborted), true),
+            (io(ErrorKind::BrokenPipe), true),
+            (io(ErrorKind::UnexpectedEof), true),
+            (io(ErrorKind::TimedOut), true),
+            (io(ErrorKind::Interrupted), true),
+            (ureq::Error::Timeout(ureq::Timeout::SendRequest), true),
+            (ureq::Error::Timeout(ureq::Timeout::SendBody), true),
+            (ureq::Error::Timeout(ureq::Timeout::RecvResponse), true),
+            (ureq::Error::Timeout(ureq::Timeout::RecvBody), true),
+            (ureq::Error::Timeout(ureq::Timeout::PerRead), true),
+            (ureq::Error::Timeout(ureq::Timeout::Global), true),
+        ] {
+            let shown = format!("{err:?}");
+            let report = network_error("https://h", err);
+            assert!(report.is_transient(), "{shown}");
+            assert_eq!(report.may_have_taken_effect(), expected, "{shown}");
         }
     }
 
