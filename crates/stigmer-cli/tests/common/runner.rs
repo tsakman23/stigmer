@@ -106,6 +106,8 @@ pub fn assert_gone(pid: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while kill(&["-0", pid]) {
         if Instant::now() >= deadline {
+            // The whole group, in case it leads one, then the process itself.
+            kill(&["-s", "KILL", "--", &format!("-{pid}")]);
             kill(&["-s", "KILL", pid]);
             panic!("process {pid} was still running");
         }

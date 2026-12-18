@@ -66,7 +66,10 @@ test("a_lead_s_plan_is_worked_by_two_runtask_workers_in_dependency_order", async
     assert.equal(found.length, 1, `${kind} ${task}`);
     return found[0]!.seq;
   };
-  for (const task of ids) seq("task.completed", task);
+  for (const task of ids) {
+    seq("task.claimed", task);
+    seq("task.completed", task);
+  }
   assert.ok(seq("task.completed", ia) < seq("task.claimed", ib) && seq("task.completed", ia) < seq("task.claimed", ic));
   assert.ok(seq("task.completed", ib) < seq("task.claimed", id) && seq("task.completed", ic) < seq("task.claimed", id));
 });

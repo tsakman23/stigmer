@@ -11,8 +11,19 @@ use crate::common::{finish, Guard, RUN_TIMEOUT};
 const GRACE_MS: i64 = 5_000;
 /// Upper bound for the sweep to return the task: the 30 s lease, the grace and a margin.
 const EXPIRY_BOUND: Duration = Duration::from_secs(60);
+/// How late after the lease end and the grace the expiry may come: servers sweep every second.
+const SWEEP_SLACK_MS: i64 = 8_000;
 const CLAIMERS: usize = 16;
 const ROUNDS: usize = 5;
+
+/// Kills a process group when dropped, so a failing test leaves no stand-in command running.
+struct GroupKill(String);
+
+impl Drop for GroupKill {
+    fn drop(&mut self) {
+        kill(&["-s", "KILL", "--", &format!("-{}", self.0)]);
+    }
+}
 
 fn now_ms() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock");
@@ -42,6 +53,7 @@ pub fn killed_worker(mut f: Fleet) {
         ],
     );
     let command = pid_in(&pid_file);
+    let _group = GroupKill(command.clone());
     let held = show(&f, 0, &id)["task"].clone();
 
     // A crash: the runner and the command's whole group die without a word to the server.
@@ -72,8 +84,9 @@ pub fn killed_worker(mut f: Fleet) {
             other => panic!("unexpected state {other:?}: {task}"),
         }
     });
+    let due = lease_end + GRACE_MS;
     assert!(
-        freed_at >= lease_end + GRACE_MS,
+        (due..=due + SWEEP_SLACK_MS).contains(&freed_at),
         "freed {freed_at}, lease end {lease_end}"
     );
     let events = f.events();
@@ -81,7 +94,7 @@ pub fn killed_worker(mut f: Fleet) {
     let expired_event = events.iter().find(|e| e["seq"] == expired).expect("event");
     let expired_ms = expired_event["at_ms"].as_i64().expect("at_ms");
     assert!(
-        expired_ms >= lease_end + GRACE_MS,
+        (due..=due + SWEEP_SLACK_MS).contains(&expired_ms),
         "expired at {expired_ms}, lease end {lease_end}"
     );
 
@@ -120,10 +133,24 @@ pub fn many_claimers(mut f: Fleet) {
     let mut ids = Vec::new();
     for round in 0..ROUNDS {
         let id = create(&f, &format!("Contended task {round}"));
-        // All started before any is awaited; spread over the servers.
+        // Spread over the servers, all held at a gate until every one of them is up, so the 16
+        // claims are in flight together.
+        let (ready, gate) = (
+            f.file(&format!("ready-{round}")),
+            f.file(&format!("gate-{round}")),
+        );
         let claimers: Vec<Guard> = (0..CLAIMERS)
-            .map(|n| f.spawn(n, &format!("c{n}"), &["--json", "tasks", "claim"]))
+            .map(|n| {
+                let args = ["--json", "tasks", "claim"];
+                f.spawn_gated(n, &format!("c{n}"), &args, &ready, &gate)
+            })
             .collect();
+        let up = || std::fs::read_to_string(&ready).map_or(0, |text| text.lines().count());
+        until("every claimer waits at the gate", RUN_TIMEOUT, || {
+            (up() >= CLAIMERS).then_some(())
+        });
+        assert_eq!(up(), CLAIMERS, "all started before the gate opens");
+        std::fs::write(&gate, "").expect("open the gate");
         let runs: Vec<_> = claimers
             .into_iter()
             .map(|c| finish(c, RUN_TIMEOUT))

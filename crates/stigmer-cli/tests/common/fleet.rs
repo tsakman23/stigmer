@@ -2,7 +2,7 @@
 //! schema, each sweeping task leases every second, plus the CLI as every person and agent.
 //! Local mode names callers with `--as`; network mode uses tokens from invites.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -157,6 +157,37 @@ impl Fleet {
     /// Like `cli`, started and not awaited.
     pub fn spawn(&self, n: usize, who: &str, args: &[&str]) -> Guard {
         Guard::spawn(&mut self.user.cmd(&self.args(n, who, args)))
+    }
+
+    /// Like `spawn`, behind a gate: the process appends a line to `ready`, waits until `gate`
+    /// exists, then becomes the CLI with the same arguments and environment.
+    pub fn spawn_gated(
+        &self,
+        n: usize,
+        who: &str,
+        args: &[&str],
+        ready: &Path,
+        gate: &Path,
+    ) -> Guard {
+        const GATE: &str =
+            r#"echo up >> "$1"; while [ ! -e "$2" ]; do sleep 0.01; done; shift 2; exec "$@""#;
+        let cli = self.user.cmd(&self.args(n, who, args));
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", GATE, "sh"])
+            .arg(ready)
+            .arg(gate)
+            .arg(cli.get_program())
+            .args(cli.get_args())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (key, value) in cli.get_envs() {
+            match value {
+                Some(value) => cmd.env(key, value),
+                None => cmd.env_remove(key),
+            };
+        }
+        Guard::spawn(&mut cmd)
     }
 
     /// Every event of board main, in log order, as `tail --json` prints them.
