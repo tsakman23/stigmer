@@ -413,11 +413,13 @@ impl StampFailures {
     }
 
     /// Counts one failed stamp; returns the line to report when the last report is a minute old
-    /// or more. The line names the error's kind and a count only: no credential, no secret.
+    /// or more, or later than now (the clock stepped back: reported, so a backward step during
+    /// an outage cannot hide failures). The line names the error's kind and a count only: no
+    /// credential, no secret.
     fn record(&self, err: &StoreError, now_ms: i64) -> Option<String> {
         self.failed.fetch_add(1, Ordering::Relaxed);
         let last = self.reported_at_ms.load(Ordering::Relaxed);
-        if now_ms.saturating_sub(last) < STAMP_REPORT_MS
+        if (0..STAMP_REPORT_MS).contains(&now_ms.saturating_sub(last))
             || self
                 .reported_at_ms
                 .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)

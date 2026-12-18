@@ -120,6 +120,12 @@ fn failed_stamps_are_reported_once_a_minute_with_their_count_and_kind_only() {
         "no credential id: {next}"
     );
     assert_eq!(failures.record(&backend, 61_001), None);
-    // A clock that steps back does not report early.
-    assert_eq!(failures.record(&backend, 0), None);
+    // A clock that steps back reports at once, so the step cannot hide an outage...
+    assert_eq!(
+        failures.record(&backend, 0).as_deref(),
+        Some("recording last use failed (storage error); 2 failed since the last report; the requests were served")
+    );
+    // ...and the minute then counts from the new time.
+    assert_eq!(failures.record(&backend, 59_999), None);
+    assert!(failures.record(&backend, 60_000).is_some());
 }

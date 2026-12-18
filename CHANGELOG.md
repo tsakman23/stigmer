@@ -14,7 +14,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
-- A failed last-use stamp no longer fails the request (ADR 0024). When the database could not record that a token or browser session was just used (a passing database error, or the token deleted a moment after it was checked), a request that had passed every check was answered 500 (or 404). It is now served as usual, and `stigmerd` prints one warning line a minute at most while stamps fail, with how many failed and the kind of error (never a token or its id). During a database outage a token's "last used" and a member's "last seen" may lag without other notice. Checking the token, its member and its board is unchanged: a failure there still refuses the request.
+- A failed last-use stamp no longer fails the request (ADR 0024). When the database could not record that a token or browser session was just used (a passing database error, or the token deleted a moment after it was checked), a request that had passed every check was answered 500 (or 404), and a sign-in (`POST /v1/session`) failed with 500 after its session had been created. Both now succeed as usual, and `stigmerd` prints one warning line a minute at most while stamps fail, with how many failed and the kind of error (never a token or its id). During a database outage a token's "last used" and a member's "last seen" may lag without other notice, and a browser session in use can reach its idle limit and be signed out. Checking the token, its member and its board is unchanged: a failure there still refuses the request.
 
 ### Fixed
 

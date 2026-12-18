@@ -630,6 +630,87 @@ async fn a_failed_credential_read_still_fails_the_request() {
     assert!(warnings.lock().unwrap().is_empty(), "{warnings:?}");
 }
 
+/// Signing in commits the session before it stamps the credential: a failed stamp there must
+/// not fail the sign-in (ADR 0024), whether the database failed or the credential is gone.
+#[tokio::test]
+async fn a_failed_stamp_at_sign_in_still_signs_in() {
+    for gone in [false, true] {
+        let (inner, token) = alice_store().await;
+        let (app, store, _now, warnings, _tx) = counting_app(inner);
+        let flag = if gone {
+            &store.touch_gone
+        } else {
+            &store.fail_touch
+        };
+        flag.store(true, Ordering::SeqCst);
+        let browser = signed_in(send(&app, sign_in_request(&token)).await);
+        assert!(!browser.cookie.is_empty(), "a cookie is set");
+        assert_eq!(
+            store.credential_touches.load(Ordering::SeqCst),
+            1,
+            "gone={gone}"
+        );
+        let reply = send(&app, cookie_get("/v1/boards/main/events", &browser.cookie)).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::OK,
+            "the session works, gone={gone}"
+        );
+        assert_eq!(warnings.lock().unwrap().len(), 1, "{warnings:?}");
+        assert_no_secrets(&warnings, &token, &browser);
+    }
+}
+
+/// Only the stamp is best-effort: a revoked, expired, removed or unknown token is refused with
+/// the same reply whether or not stamps fail, and is never stamped.
+#[tokio::test]
+async fn refused_tokens_are_refused_alike_when_stamps_fail() {
+    let (inner, _) = alice_store().await;
+    let main = BoardId::main();
+    let revoked = member_token(&inner, &main, "bob", Role::Member).await;
+    inner
+        .revoke_credential(
+            &token_id(&revoked),
+            audit(SecurityEventKind::TokenRevoked, NOW),
+        )
+        .await
+        .unwrap();
+    let expired = Principal::new("carol").unwrap();
+    inner
+        .add_member(&main, &expired, PrincipalKind::Agent, Role::Member, NOW)
+        .await
+        .unwrap();
+    let expired = credential_in(&inner, CredentialScope::Board(main.clone()), "carol", NOW).await;
+    let removed = member_token(&inner, &main, "dave", Role::Member).await;
+    inner
+        .remove_member(
+            &main,
+            &Principal::new("dave").unwrap(),
+            audit(SecurityEventKind::MemberRemoved, NOW),
+        )
+        .await
+        .unwrap();
+    let unknown = stigmer_core::generate_secret(stigmer_core::SecretKind::Token)
+        .unwrap()
+        .full;
+    let (app, store, now, warnings, _tx) = counting_app(inner);
+    now.store(NOW + 60_000, Ordering::SeqCst);
+    let events = |token: &str| request(Method::GET, "/v1/boards/main/events", Some(token), None);
+    for refused in [&revoked, &expired, &removed, &unknown] {
+        let healthy = send(&app, events(refused)).await;
+        assert_eq!(healthy.status, StatusCode::UNAUTHORIZED);
+        for flag in [&store.fail_touch, &store.touch_gone] {
+            flag.store(true, Ordering::SeqCst);
+            let failing = send(&app, events(refused)).await;
+            flag.store(false, Ordering::SeqCst);
+            assert_eq!(failing.status, healthy.status);
+            assert_eq!(failing.body, healthy.body);
+        }
+    }
+    assert_eq!(store.credential_touches.load(Ordering::SeqCst), 0);
+    assert!(warnings.lock().unwrap().is_empty(), "{warnings:?}");
+}
+
 #[tokio::test]
 async fn a_bearer_token_is_stamped_at_most_once_a_minute_and_never_when_refused() {
     let inner = SqliteStore::open_memory().await.unwrap();
