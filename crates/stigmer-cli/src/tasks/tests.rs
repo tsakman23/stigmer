@@ -286,6 +286,16 @@ fn a_claim_cut_off_after_sending_says_it_may_have_succeeded() {
         None,
     );
     assert!(!other.render(false).contains("may have succeeded"));
+    let answered = |status, code| {
+        let mut err = CliError::new(Exit::Failure, code, "m", "n");
+        err.status = Some(status);
+        err
+    };
+    // A 503 may come after the server did the work; a 429 refuses before any.
+    let unavailable = maybe_claimed(answered(503, "internal"), None);
+    assert!(unavailable.render(false).contains("may have succeeded"));
+    let limited = maybe_claimed(answered(429, "rate_limited"), None);
+    assert!(!limited.render(false).contains("may have succeeded"));
 }
 
 #[test]

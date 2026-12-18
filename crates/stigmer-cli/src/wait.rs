@@ -13,7 +13,7 @@ use crate::commands::{channel, message_id, parse_arg, print_out};
 use crate::ctx::Ctx;
 use crate::exit::{CliError, Exit};
 use crate::render::render_message;
-use crate::retry::retrying;
+use crate::retry::{may_pass, retrying, retrying_when, sleep};
 
 /// Filters and start position shared by `wait` and `tail`, as typed.
 pub(crate) struct FeedArgs {
@@ -175,6 +175,18 @@ fn shell_word(value: &str) -> String {
 
 /// The most threads `tail` keeps for message text; it runs for days, so the cache is bounded.
 const THREAD_CACHE: usize = 256;
+/// How long past its deadline a wait may still retry fetching the text of events it already has.
+const MESSAGE_GRACE: Duration = Duration::from_secs(30);
+
+/// The deadline for fetching the text of events a wait already has: its own, but at least
+/// `MESSAGE_GRACE` from `now`, so events that arrive just before the deadline still get their
+/// text through a proxy's 502 instead of failing on the first one.
+fn message_deadline(deadline: Option<Instant>, now: Instant) -> Option<Instant> {
+    deadline.map(|deadline| {
+        now.checked_add(MESSAGE_GRACE)
+            .map_or(deadline, |grace| deadline.max(grace))
+    })
+}
 
 /// Threads already fetched for message text, oldest fetch first, at most `THREAD_CACHE`.
 /// Only saves requests: a message missing from it is fetched again.
@@ -306,7 +318,7 @@ pub(crate) fn wait(ctx: &Ctx, args: FeedArgs, timeout: Duration) -> Result<Exit,
     };
     // A timeout too large to add to the clock waits until killed.
     let deadline = Instant::now().checked_add(timeout);
-    let events = feed.next_batch(deadline)?;
+    let events = retrying_answers(deadline, || feed.next_batch(deadline))?;
     let resume = resume_line(
         ctx.who.as_deref(),
         &ctx.board,
@@ -325,9 +337,10 @@ pub(crate) fn wait(ctx: &Ctx, args: FeedArgs, timeout: Duration) -> Result<Exit,
         }
         return Err(timed_out(timeout, resume, feed.start.after()));
     }
+    let fetch_by = message_deadline(deadline, Instant::now());
     let messages = events
         .iter()
-        .map(|event| feed.message(event))
+        .map(|event| retrying_answers(fetch_by, || feed.message(event)))
         .collect::<Result<Vec<_>, _>>()?;
     let mut text: String = events
         .iter()
@@ -342,6 +355,39 @@ pub(crate) fn wait(ctx: &Ctx, args: FeedArgs, timeout: Duration) -> Result<Exit,
     };
     ctx.emit(&output, &text)?;
     Ok(Exit::Ok)
+}
+
+/// `op`, retrying until `deadline` the server's answers that may pass (a proxy's 502 during a
+/// restart, say), then returning the last one; past the deadline the first failure is returned
+/// unretried. A connection failure is returned at once, as
+/// before, so a wait on a wrong or dead URL still fails fast instead of at its timeout.
+fn retrying_answers<T>(
+    deadline: Option<Instant>,
+    mut op: impl FnMut() -> Result<T, CliError>,
+) -> Result<T, CliError> {
+    let mut passes = may_pass();
+    let mut last = None;
+    let got = retrying_when(
+        deadline,
+        sleep,
+        |err| err.status.is_some() && passes(err),
+        || op().inspect_err(|err| last = Some(err.clone())),
+    )?;
+    match (got, last) {
+        (Some(value), _) => Ok(value),
+        (None, Some(err)) => Err(err),
+        // retrying_when gives up only after a failure, which `last` holds.
+        (None, None) => Err(timed_out_retrying()),
+    }
+}
+
+fn timed_out_retrying() -> CliError {
+    CliError::new(
+        Exit::Failure,
+        "network",
+        "the server did not answer before the timeout",
+        "run the same command again",
+    )
 }
 
 #[derive(Serialize)]
@@ -388,6 +434,28 @@ pub(crate) fn tail(ctx: &Ctx, args: FeedArgs, timeout: Option<Duration>) -> Resu
 mod tests {
     use super::*;
     use stigmer_core::{ChannelPath, Label};
+
+    #[test]
+    fn past_its_deadline_a_wait_reports_the_first_answer_unretried() {
+        let mut calls = 0;
+        let failed = retrying_answers(Some(Instant::now()), || -> Result<(), CliError> {
+            calls += 1;
+            let mut err = CliError::new(Exit::Failure, "internal", "m", "n");
+            err.status = Some(502);
+            Err(err)
+        });
+        assert_eq!((failed.unwrap_err().status, calls), (Some(502), 1));
+    }
+
+    #[test]
+    fn fetching_message_text_gets_a_grace_past_the_deadline() {
+        let now = Instant::now();
+        let spent = Some(now);
+        assert_eq!(message_deadline(spent, now), Some(now + MESSAGE_GRACE));
+        let later = now + Duration::from_secs(120);
+        assert_eq!(message_deadline(Some(later), now), Some(later));
+        assert_eq!(message_deadline(None, now), None);
+    }
 
     fn event_and_thread(n: u64) -> (Event, Thread) {
         let id = format!("msg_{n:024x}");

@@ -292,7 +292,7 @@ impl Client {
             .body_mut()
             .read_to_string()
             .map_err(|e| self.network_error(e))?;
-        Ok(match serde_json::from_str::<ErrorBody>(&text) {
+        let mut err = match serde_json::from_str::<ErrorBody>(&text) {
             Ok(body) => CliError::api(body.error, retry_after),
             // A proxy's own page (an HTML 503 or 429) may still say when to come back.
             Err(_) => {
@@ -300,7 +300,9 @@ impl Client {
                 err.retry_after = retry_after.map(Duration::from_secs);
                 err
             }
-        })
+        };
+        err.status = Some(status.as_u16());
+        Ok(err)
     }
 
     fn bad_response(&self, what: &str) -> CliError {
