@@ -145,6 +145,13 @@ pub trait TaskStore: Store {
     /// (`expire`, recording `task.expired`, or `task.blocked` on the third), then claims the
     /// oldest ready task that matches `filter` and is for nobody or for the actor
     /// (`task.claimed`). `None` when there is none.
+    ///
+    /// A claim with nothing to do (no ready task it may claim, no lease past its grace) may
+    /// answer `None` from a look without the board lock, so idle claim waiters do not queue the
+    /// board's writers (what that saves depends on the backend: see each one's `claim_next`).
+    /// Such a look can only be stale in a way a waiter recovers from: anything
+    /// that makes a task claimable records an event, which wakes a wait on the head read before
+    /// the claim (ADR 0005).
     fn claim_next(
         &self,
         board: &BoardId,

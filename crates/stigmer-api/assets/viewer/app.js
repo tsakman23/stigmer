@@ -1191,6 +1191,7 @@ function mergeThreads(listed, page) {
 // src/board.ts
 var KNOWN_POSTS = 1e3;
 var THREAD_PAGE = 50;
+var MESSAGE_KINDS = /* @__PURE__ */ new Set(["thread.created", "message.replied"]);
 var COALESCE_MS = 200;
 var BoardState = class {
   constructor(api, board, options = {}) {
@@ -1416,6 +1417,7 @@ var BoardState = class {
     const listed = channels.state === "ready" ? new Set(channels.value.map((c) => c.path)) : null;
     let unread = null;
     for (const e of events) {
+      if (!MESSAGE_KINDS.has(e.kind)) continue;
       if (this.#known.has(e.message_id)) {
         this.#seen.set(e.channel, Math.max(e.seq, this.#seen.get(e.channel) ?? 0));
         continue;

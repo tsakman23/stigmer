@@ -192,7 +192,8 @@ pub(crate) async fn session_caller<S: Store + IdentityStore>(
 
 /// Stamps an accepted cookie request as use of its session and credential, when the last stamp
 /// is a minute old or more. Called only after every check on the request passed, so a refused
-/// request never keeps a session alive.
+/// request never keeps a session alive. Its error is the caller's to report: it does not fail
+/// the request (ADR 0024).
 pub(crate) async fn record_use<S: IdentityStore>(
     store: &S,
     session: &CookieSession,
@@ -200,6 +201,8 @@ pub(crate) async fn record_use<S: IdentityStore>(
 ) -> Result<(), StoreError> {
     if now_ms.saturating_sub(session.last_seen_ms) >= TOUCH_AFTER_MS {
         store.touch_session(&session.id, now_ms).await?;
+        // If this fails after the session stamp succeeded, the credential is stamped again only
+        // a minute later, with the session: harmless, its last use just lags.
         store
             .touch_credential(&session.credential_id, now_ms)
             .await?;
