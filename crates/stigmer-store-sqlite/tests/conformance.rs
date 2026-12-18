@@ -1,8 +1,10 @@
 //! Runs the shared conformance suites against SQLite, on file-backed stores.
 
+use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 
 use stigmer_core::BoardId;
+use stigmer_store::{ChainReport, StoreError};
 use stigmer_store_conformance::Fixture;
 use stigmer_store_sqlite::SqliteStore;
 use tempfile::TempDir;
@@ -40,6 +42,36 @@ impl Fixture for SqliteFixture {
 
     fn waiters(&self, store: &SqliteStore, board: &BoardId) -> usize {
         store.waiters_for_tests(board)
+    }
+
+    async fn verify_chain_in_batches<F, Fut>(
+        &self,
+        store: &SqliteStore,
+        board: &BoardId,
+        batch: u64,
+        between: F,
+    ) -> Result<ChainReport, StoreError>
+    where
+        F: FnMut(u64) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        store
+            .verify_chain_in_batches_for_tests(board, batch, between)
+            .await
+    }
+
+    async fn corrupt_event(&self, store: &SqliteStore, board: &BoardId, seq: u64) {
+        store
+            .corrupt_event_for_tests(board, seq)
+            .await
+            .expect("event corrupted");
+    }
+
+    async fn delete_event(&self, store: &SqliteStore, board: &BoardId, seq: u64) {
+        store
+            .delete_event_for_tests(board, seq)
+            .await
+            .expect("event deleted");
     }
 }
 

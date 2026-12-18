@@ -10,6 +10,7 @@
 
 mod archive;
 mod boards;
+mod chain_batches;
 mod channels;
 mod cross_instance;
 mod cross_instance_identity;
@@ -61,6 +62,7 @@ where
 {
     let factory = || fixture.fresh();
     run_store_suite(factory).await;
+    chain_batches::a_long_chain_verifies_in_batches(fixture).await;
     identity::run_identity_suite(factory).await;
     cross_instance::run_cross_instance_suite(fixture).await;
     cross_instance::run_cross_instance_identity_suite(fixture).await;

@@ -1,9 +1,11 @@
 //! Runs the shared conformance suites (store, identity, cross-instance and tasks) against Postgres,
 //! each store in a schema of its own on the test database (`STIGMER_TEST_DATABASE_URL`).
 
+use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 
 use stigmer_core::BoardId;
+use stigmer_store::{ChainReport, StoreError};
 use stigmer_store_conformance::Fixture;
 use stigmer_store_postgres::testing::{database_url, TestSchema, HOURLY_POLL};
 use stigmer_store_postgres::PgStore;
@@ -48,6 +50,36 @@ impl Fixture for PgFixture {
     /// post after this reaches them only through a wake-up (not their own head read).
     fn waiters(&self, store: &PgStore, board: &BoardId) -> usize {
         store.sleeping_waiters_for_tests(board)
+    }
+
+    async fn verify_chain_in_batches<F, Fut>(
+        &self,
+        store: &PgStore,
+        board: &BoardId,
+        batch: u64,
+        between: F,
+    ) -> Result<ChainReport, StoreError>
+    where
+        F: FnMut(u64) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        store
+            .verify_chain_in_batches_for_tests(board, batch, between)
+            .await
+    }
+
+    async fn corrupt_event(&self, store: &PgStore, board: &BoardId, seq: u64) {
+        store
+            .corrupt_event_for_tests(board, seq)
+            .await
+            .expect("event corrupted");
+    }
+
+    async fn delete_event(&self, store: &PgStore, board: &BoardId, seq: u64) {
+        store
+            .delete_event_for_tests(board, seq)
+            .await
+            .expect("event deleted");
     }
 }
 

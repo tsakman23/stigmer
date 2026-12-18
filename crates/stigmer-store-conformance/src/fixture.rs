@@ -5,7 +5,7 @@ use std::future::Future;
 use std::io::{self, Write};
 
 use stigmer_core::BoardId;
-use stigmer_store::Store;
+use stigmer_store::{ChainReport, Store, StoreError};
 
 /// How a backend makes stores for the conformance suites.
 pub trait Fixture {
@@ -26,6 +26,35 @@ pub trait Fixture {
     /// The number of `wait_past` callers currently subscribed to `board`'s wake-up channel on
     /// `store`'s handle. Lets a scenario post only once a waiter is known to be blocked.
     fn waiters(&self, store: &Self::Store, board: &BoardId) -> usize;
+
+    /// Checks `board`'s chain as [`Store::verify_chain`] does, but `batch` events at a time,
+    /// awaiting `between(checked)` after each full batch with no connection or lock held.
+    fn verify_chain_in_batches<F, Fut>(
+        &self,
+        store: &Self::Store,
+        board: &BoardId,
+        batch: u64,
+        between: F,
+    ) -> impl Future<Output = Result<ChainReport, StoreError>>
+    where
+        F: FnMut(u64) -> Fut,
+        Fut: Future<Output = ()>;
+
+    /// Overwrites the stored hash of `board`'s event `seq`, behind the store's back.
+    fn corrupt_event(
+        &self,
+        store: &Self::Store,
+        board: &BoardId,
+        seq: u64,
+    ) -> impl Future<Output = ()>;
+
+    /// Deletes `board`'s event `seq`, behind the store's back.
+    fn delete_event(
+        &self,
+        store: &Self::Store,
+        board: &BoardId,
+        seq: u64,
+    ) -> impl Future<Output = ()>;
 }
 
 /// The one line [`run_all`](crate::run_all) prints when every suite has passed.
