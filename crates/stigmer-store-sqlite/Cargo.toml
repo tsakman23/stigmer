@@ -9,14 +9,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 stigmer-core = { path = "../stigmer-core", version = "0.4.0" }
 stigmer-store = { path = "../stigmer-store", version = "0.4.0" }
 tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
 # `trace`: a test counts the statements a task listing runs.
-rusqlite = { version = "0.43.0", features = ["bundled", "trace"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "trace"] }
 stigmer-store-conformance = { path = "../stigmer-store-conformance", version = "0.4.0" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
