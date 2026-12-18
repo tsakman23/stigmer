@@ -33,8 +33,8 @@ pub(crate) const SESSION_COOKIE: &str = "__Host-stigmer_session";
 pub(crate) const CSRF_HEADER: &str = "x-stigmer-csrf";
 /// Hashed in front of the session secret to derive the request token; versioned like the prefix.
 const CSRF_CONTEXT: &str = "stigmer-csrf-v1:";
-/// `last_seen_ms` is written at most this often per session.
-const TOUCH_AFTER_MS: i64 = 60_000;
+/// `last_seen_ms` is written at most this often per session or bearer token.
+pub(crate) const TOUCH_AFTER_MS: i64 = 60_000;
 /// Compared against when a session id is unknown, so a miss costs the same hash work as a wrong
 /// secret (ADR 0009).
 const UNKNOWN_SESSION_HASH: [u8; 32] = [0xa5; 32];

@@ -112,6 +112,22 @@ impl Client {
         self.finish(self.identify(self.agent.post(url)).send_json(body))
     }
 
+    /// `post_json` within `within` (at most the usual time limit): for a call that must not
+    /// outlive a deadline, such as a heartbeat before the lease ends.
+    pub(crate) fn post_json_within<B: serde::Serialize, T: DeserializeOwned>(
+        &self,
+        url: &str,
+        body: &B,
+        within: Duration,
+    ) -> Result<T, CliError> {
+        let request = self
+            .identify(self.agent.post(url))
+            .config()
+            .timeout_global(Some(within.min(REQUEST_TIMEOUT)))
+            .build();
+        self.finish(request.send_json(body))
+    }
+
     /// GETs `url` with the query `pairs` (a name may repeat) and decodes the JSON response.
     pub(crate) fn get_query<T: DeserializeOwned>(
         &self,
@@ -278,7 +294,12 @@ impl Client {
             .map_err(|e| self.network_error(e))?;
         Ok(match serde_json::from_str::<ErrorBody>(&text) {
             Ok(body) => CliError::api(body.error, retry_after),
-            Err(_) => self.bad_response(&format!("HTTP {status}")),
+            // A proxy's own page (an HTML 503 or 429) may still say when to come back.
+            Err(_) => {
+                let mut err = self.bad_response(&format!("HTTP {status}"));
+                err.retry_after = retry_after.map(Duration::from_secs);
+                err
+            }
         })
     }
 

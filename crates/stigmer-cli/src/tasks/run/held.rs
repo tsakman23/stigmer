@@ -5,15 +5,16 @@ use std::io::{self, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use stigmer_core::task::{Task, TaskState};
-use stigmer_core::Principal;
+use stigmer_core::task::{BlockReason, Task, TaskState};
 
 use crate::client::Client;
 use crate::commands::print_out;
 use crate::ctx::Ctx;
 use crate::exit::{CliError, Exit};
-use crate::retry::retrying_with;
+use crate::retry::{retrying_when, retrying_with};
 use crate::tasks::act::Verb;
+
+use super::beat::retry_cannot_fix;
 
 /// A call that ends the runner's claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,9 +60,9 @@ pub(super) enum Sent {
 pub(super) struct Held {
     pub(super) client: Arc<Client>,
     pub(super) id: String,
-    pub(super) epoch: u64,
-    /// Who the server says holds the claim (this runner's principal).
-    pub(super) holder: Option<Principal>,
+    /// The task as the claim answered: its holder (this runner's principal), epoch and expiry
+    /// count name the claim.
+    pub(super) claimed: Task,
     pub(super) lease: Duration,
 }
 
@@ -83,7 +84,7 @@ impl Held {
     ) -> Sent {
         let verb = Verb::Finish {
             name: action.route(),
-            epoch: self.epoch,
+            epoch: self.claimed.claim_epoch,
             note: (!note.is_empty()).then(|| note.to_owned()),
         };
         let body = match verb.request() {
@@ -135,12 +136,21 @@ impl Held {
     }
 
     /// Whether the command settled the task itself (read from the server): see `settled`. A
-    /// task that cannot be read counts as lost.
+    /// failed read is retried as a heartbeat is (anything but a refusal no retry can fix), for
+    /// at most one lease; a task that still cannot be read counts as lost.
     pub(super) fn settled_by_command(&self) -> bool {
         let url = self.client.board_route(&format!("tasks/{}", self.id));
-        self.client
-            .get::<Task>(&url)
-            .is_ok_and(|task| settled(&task, self.holder.as_ref(), self.epoch))
+        let pause = |wait| {
+            std::thread::sleep(wait);
+            true
+        };
+        let read = retrying_when(
+            Instant::now().checked_add(self.lease),
+            pause,
+            |err| !retry_cannot_fix(err),
+            || self.client.get::<Task>(&url),
+        );
+        matches!(read, Ok(Some(task)) if settled(&task, &self.claimed))
     }
 
     /// Releases the task without retrying, saying so if that fails (the lease ends anyway).
@@ -167,17 +177,31 @@ pub(super) fn claim_ended(err: &CliError) -> bool {
 }
 
 /// True when the claim ended because its holder settled the task (the command, with the
-/// runner's epoch): the claim is the one the runner got (same holder, same epoch) and the task
-/// is blocked, done, failed or released. Another claim, a cancel or anything else is a lost claim.
-pub(crate) fn settled(task: &Task, holder: Option<&Principal>, epoch: u64) -> bool {
-    let ended_by_holder = matches!(
-        task.state,
-        TaskState::Blocked | TaskState::Done | TaskState::Failed | TaskState::Ready
-    );
-    ended_by_holder
-        && task.claim_epoch == epoch
-        && holder.is_some()
-        && task.claimed_by.as_ref() == holder
+/// runner's epoch): `now` still names the claim the runner got (`claimed`: same holder, epoch
+/// and expiry count) and is done, failed, ready (released), or blocked for `needs_input` or
+/// `awaiting_approval`. An expired lease keeps the holder and epoch but counts one more expiry
+/// (the third blocks the task for `expired_too_often`), so it is a lost claim, as are another
+/// claim, a cancel or anything else.
+///
+/// Known limit: if the command blocks the task and someone unblocks it before the runner reads
+/// it, the task is ready (or waiting, for dependencies) under the same holder and epoch. A
+/// person's unblock also resets `expiries` to 0, so a claim that came with expiries above 0
+/// then reads as lost, and so does an unblock to waiting: the runner stops the command and
+/// records nothing. Wrong but safe: the task is ready (or waiting) for a new claim either way.
+pub(crate) fn settled(now: &Task, claimed: &Task) -> bool {
+    let same_claim = claimed.claimed_by.is_some()
+        && now.claimed_by == claimed.claimed_by
+        && now.claim_epoch == claimed.claim_epoch
+        && now.expiries == claimed.expiries;
+    let ended_by_holder = match now.state {
+        TaskState::Done | TaskState::Failed | TaskState::Ready => true,
+        TaskState::Blocked => matches!(
+            now.block_reason,
+            Some(BlockReason::NeedsInput | BlockReason::AwaitingApproval)
+        ),
+        _ => false,
+    };
+    same_claim && ended_by_holder
 }
 
 /// One line on stderr, or the JSON outcome on stdout with --json.

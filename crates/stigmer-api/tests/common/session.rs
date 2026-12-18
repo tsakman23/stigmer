@@ -41,7 +41,11 @@ pub fn sign_in_request(token: &str) -> Request<Body> {
 }
 
 pub async fn sign_in(net: &Net, token: &str) -> Browser {
-    let reply = send(&net.app, sign_in_request(token)).await;
+    signed_in(send(&net.app, sign_in_request(token)).await)
+}
+
+/// The browser a successful sign-in reply set up.
+pub fn signed_in(reply: Reply) -> Browser {
     assert_eq!(
         reply.status,
         StatusCode::OK,

@@ -5,7 +5,10 @@ mod common;
 use std::time::Duration;
 
 use common::fixtures::{dead_url, tail_until_exit};
+use common::scripted::Scripted;
 use common::{CliUser, Collected, Guard, Stigmerd};
+use serde_json::json;
+use stigmer_core::Cursor;
 
 #[test]
 fn tail_retries_after_a_server_restart() {
@@ -67,4 +70,89 @@ fn tail_still_retries_after_connection_refused() {
     assert_eq!(run.code, 0, "tail gives up only at its deadline: {run:?}");
     assert!(run.stderr.contains("retrying in 1s"), "{run:?}");
     assert!(run.stderr.contains("retrying in 2s"), "{run:?}");
+}
+
+fn msg(seq: u64) -> String {
+    format!("msg_{seq:024x}")
+}
+
+/// An events answer holding one new thread per seq in `seqs`.
+fn events(seqs: std::ops::RangeInclusive<u64>) -> String {
+    let last = *seqs.end();
+    let events: Vec<_> = seqs
+        .map(|seq| {
+            json!({
+                "seq": seq, "cursor": Cursor::from_seq(seq), "kind": "thread.created",
+                "actor": "alice", "message_id": msg(seq), "thread_id": msg(seq),
+                "channel": "eng", "at_ms": 0, "hash": "0",
+            })
+        })
+        .collect();
+    json!({"events": events, "cursor": Cursor::from_seq(last), "timed_out": false}).to_string()
+}
+
+fn thread(seq: u64) -> String {
+    json!({"root": {
+        "id": msg(seq), "board": "main", "channel": "eng", "thread_id": msg(seq),
+        "author": "alice", "text": format!("note {seq}"), "labels": [], "at_ms": 0, "seq": seq,
+    }, "replies": []})
+    .to_string()
+}
+
+#[test]
+fn tail_never_prints_a_cursor_past_an_unshown_event() {
+    let server = Scripted::start();
+    server.reply(Some((200, &events(1..=5))));
+    server.reply(Some((200, &thread(1))));
+    server.reply(Some((200, &thread(2))));
+    // Every fetch of message 3's thread fails as a network failure would, until the deadline.
+    for _ in 0..50 {
+        server.reply(None);
+    }
+    let user = CliUser::new();
+    let run = common::finish(
+        Guard::spawn(&mut user.cmd(&["--url", &server.url, "tail", "--timeout", "2s"])),
+        Duration::from_secs(20),
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stderr.contains("retrying in"), "{run:?}");
+    assert!(
+        run.stdout.contains("note 1") && run.stdout.contains("note 2"),
+        "{run:?}"
+    );
+    assert!(!run.stdout.contains("note 3"), "{run:?}");
+    let shown = Cursor::from_seq(2);
+    assert!(
+        run.stdout.ends_with(&format!("cursor: {shown}\n")),
+        "{run:?}"
+    );
+    assert!(server.request().0.contains("/events?"));
+    for seq in 1..=3 {
+        assert!(server
+            .request()
+            .0
+            .contains(&format!("/threads/{} ", msg(seq))));
+    }
+
+    let resumed = Scripted::start();
+    resumed.reply(Some((200, &events(3..=5))));
+    for seq in 3..=5 {
+        resumed.reply(Some((200, &thread(seq))));
+    }
+    let after = shown.to_string();
+    let run = user.run(&[
+        "--url",
+        &resumed.url,
+        "tail",
+        "--after",
+        &after,
+        "--timeout",
+        "0s",
+    ]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let head = resumed.request().0;
+    assert!(head.contains(&format!("after={after}")), "{head}");
+    for seq in 3..=5 {
+        assert!(run.stdout.contains(&format!("note {seq}")), "{run:?}");
+    }
 }

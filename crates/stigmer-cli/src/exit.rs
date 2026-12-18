@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::io::Write;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use stigmer_core::{CoreError, ErrorCode, ErrorDetail, MAX_MESSAGE_CHARS};
 
@@ -66,6 +67,8 @@ pub(crate) struct CliError {
     next: String,
     /// Extra top-level fields of the JSON report, such as a timed-out wait's `cursor`.
     fields: Vec<(&'static str, serde_json::Value)>,
+    /// The server's `Retry-After`, if it sent one.
+    pub(crate) retry_after: Option<Duration>,
 }
 
 impl CliError {
@@ -81,6 +84,7 @@ impl CliError {
             message: message.into(),
             next: next.into(),
             fields: Vec::new(),
+            retry_after: None,
         }
     }
 
@@ -211,7 +215,10 @@ impl CliError {
             Some(raw) => format!("{} (server error code: {raw})", detail.message),
             None => detail.message,
         };
-        Self::new(exit, code, message, next)
+        Self {
+            retry_after: retry_after.map(Duration::from_secs),
+            ..Self::new(exit, code, message, next)
+        }
     }
 
     /// The report on stderr: two lines, or one JSON object with `--json`.

@@ -72,15 +72,17 @@ pub(crate) fn find(conn: &Connection, id: &TokenId) -> Result<Option<Credential>
         .transpose()
 }
 
-/// Records the last use of a credential.
+/// Moves a credential's last use forward to `now_ms`, never back.
 pub(crate) fn touch(conn: &Connection, id: &TokenId, now_ms: i64) -> Result<(), StoreError> {
     let changed = conn
         .execute(
-            "UPDATE credentials SET last_seen_ms = ?2 WHERE id = ?1",
+            "UPDATE credentials SET last_seen_ms = ?2
+             WHERE id = ?1 AND (last_seen_ms IS NULL OR last_seen_ms < ?2)",
             (id.as_str(), now_ms),
         )
         .map_err(backend)?;
-    if changed == 0 {
+    // Nothing changed: either already seen as late, or unknown.
+    if changed == 0 && find(conn, id)?.is_none() {
         return Err(not_found(Entity::Credential, id));
     }
     Ok(())
