@@ -7,6 +7,8 @@ past end of life, so prefer a newer Node). Alpha: the API may change.
 
 ## Install
 
+ESM only: load it with `import`, not `require`. Node 20 or newer.
+
 **The SDK is not on npm yet.** `npm install stigmer` does not install it today. The package is
 ready to publish under the name `stigmer`, but `package.json` keeps `"private": true`, which
 makes npm refuse to publish it; the maintainer removes that line when they decide to publish.

@@ -54,6 +54,8 @@ test("package_has_no_runtime_dependencies_and_one_entry_point", () => {
     ".": { types: "./dist/src/index.d.ts", default: "./dist/src/index.js" },
   });
   assert.equal(pkg["types"], "./dist/src/index.d.ts");
+  // ESM only (the README says so): adding a "require" condition means changing the README with it.
+  assert.ok(!JSON.stringify(pkg["exports"]).includes('"require"'), "exports has a require condition");
 });
 
 test("packaged_license_is_the_repository_license", () => {
