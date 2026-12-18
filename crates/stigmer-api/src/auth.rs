@@ -3,7 +3,8 @@
 //! Local mode trusts `X-Stigmer-As`. Network mode verifies `Authorization: Bearer <token>`:
 //! parse, look up by id, compare the secret's hash in constant time, check expiry, revocation and
 //! membership, then stamp the credential as seen. Every failure is the same 401. Nothing here
-//! logs, echoes or stores the presented token.
+//! logs, echoes or stores the presented token. The stamp is best-effort (ADR 0024): a failed one
+//! does not fail the request and is reported in one warning line a minute at most.
 //!
 //! A browser may instead send the session cookie of ADR 0018 (see `session_auth`); a request
 //! with both a bearer token and the cookie is refused. Cookie writes must also carry the
@@ -15,7 +16,7 @@
 use std::future::Future;
 use std::hint::black_box;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
@@ -112,7 +113,7 @@ pub(crate) async fn authenticate<S: Store + IdentityStore, A: Authorize>(
         }
         let now = (state.config.clock)();
         if let Err(err) = record_use(&*state.store, &session, now).await {
-            return ApiError::from(err).into_response();
+            state.stamp_failed(&err, now);
         }
         request.extensions_mut().insert(session);
     }
@@ -153,7 +154,9 @@ async fn network_caller<S: Store + IdentityStore, A: Authorize>(
     let store = &*state.store;
     let attempt = async {
         let caller = match cookie {
-            None => verify(store, parsed, now).await?.map(|who| (who, None)),
+            None => verify(store, parsed, now, |err| state.stamp_failed(err, now))
+                .await?
+                .map(|who| (who, None)),
             Some(_) if headers.contains_key(AUTHORIZATION) => None,
             Some(raw) => session_caller(store, &state.config, raw, now)
                 .await?
@@ -366,12 +369,13 @@ pub(crate) async fn token_credential<S: IdentityStore>(
 
 /// The caller a parsed token stands for, or `None` for any reason to refuse it; stamps the
 /// credential as seen when its last stamp is a minute old or more, as sessions do, so a busy
-/// agent does not write a row per request. Only storage failures are errors, a failed stamp
-/// included (as on the session path).
+/// agent does not write a row per request. Only storage failures are errors; a failed stamp is
+/// not one: it goes to `stamp_failed` and the caller is still returned (ADR 0024).
 async fn verify<S: IdentityStore>(
     store: &S,
     parsed: Option<(TokenId, String)>,
     now_ms: i64,
+    stamp_failed: impl FnOnce(&StoreError),
 ) -> Result<Option<Authenticated>, ApiError> {
     let Some(credential) = token_credential(store, parsed).await? else {
         return Ok(None);
@@ -383,9 +387,64 @@ async fn verify<S: IdentityStore>(
         .last_seen_ms
         .is_none_or(|seen| now_ms.saturating_sub(seen) >= TOUCH_AFTER_MS)
     {
-        store.touch_credential(&credential.id, now_ms).await?;
+        if let Err(err) = store.touch_credential(&credential.id, now_ms).await {
+            stamp_failed(&err);
+        }
     }
     Ok(Some(who))
+}
+
+/// How often failed last-use stamps are reported, at most.
+const STAMP_REPORT_MS: i64 = 60_000;
+
+/// Failed last-use stamps since the last report, and when that report was: one per router, so
+/// one per server process (ADR 0024).
+pub(crate) struct StampFailures {
+    failed: AtomicU64,
+    reported_at_ms: AtomicI64,
+}
+
+impl StampFailures {
+    pub(crate) fn new() -> Self {
+        Self {
+            failed: AtomicU64::new(0),
+            reported_at_ms: AtomicI64::new(i64::MIN),
+        }
+    }
+
+    /// Counts one failed stamp; returns the line to report when the last report is a minute old
+    /// or more. The line names the error's kind and a count only: no credential, no secret.
+    fn record(&self, err: &StoreError, now_ms: i64) -> Option<String> {
+        self.failed.fetch_add(1, Ordering::Relaxed);
+        let last = self.reported_at_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(last) < STAMP_REPORT_MS
+            || self
+                .reported_at_ms
+                .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return None;
+        }
+        let failed = self.failed.swap(0, Ordering::Relaxed);
+        let kind = match err {
+            StoreError::NotFound { .. } => "credential not found",
+            StoreError::Backend(_) => "storage error",
+            _ => "unexpected error",
+        };
+        Some(format!(
+            "recording last use failed ({kind}); {failed} failed since the last report; the requests were served"
+        ))
+    }
+}
+
+impl<S, A> AppState<S, A> {
+    /// Reports a failed last-use stamp through `config.warn`, at most once a minute; the request
+    /// that hit it goes on as authenticated (ADR 0024).
+    pub(crate) fn stamp_failed(&self, err: &StoreError, now_ms: i64) {
+        if let Some(line) = self.stamp_failures.record(err, now_ms) {
+            (self.config.warn)(&line);
+        }
+    }
 }
 
 #[cfg(test)]

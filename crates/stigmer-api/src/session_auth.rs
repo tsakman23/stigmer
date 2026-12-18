@@ -192,7 +192,8 @@ pub(crate) async fn session_caller<S: Store + IdentityStore>(
 
 /// Stamps an accepted cookie request as use of its session and credential, when the last stamp
 /// is a minute old or more. Called only after every check on the request passed, so a refused
-/// request never keeps a session alive.
+/// request never keeps a session alive. Its error is the caller's to report: it does not fail
+/// the request (ADR 0024).
 pub(crate) async fn record_use<S: IdentityStore>(
     store: &S,
     session: &CookieSession,

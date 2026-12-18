@@ -87,3 +87,39 @@ fn bearer_accepts_any_case_scheme_and_refuses_others() {
     assert_eq!(bearer(&with_auth("Bearer ")), None);
     assert_eq!(bearer(&HeaderMap::new()), None);
 }
+
+#[test]
+fn failed_stamps_are_reported_once_a_minute_with_their_count_and_kind_only() {
+    let failures = StampFailures::new();
+    let backend = StoreError::Backend("connection refused to db.internal".into());
+    let first = failures
+        .record(&backend, 1_000)
+        .expect("the first failure is reported");
+    assert_eq!(
+        first,
+        "recording last use failed (storage error); 1 failed since the last report; the requests were served"
+    );
+    for at in [1_000, 30_000, 60_999] {
+        assert_eq!(
+            failures.record(&backend, at),
+            None,
+            "within the minute, at {at}"
+        );
+    }
+    let gone = StoreError::NotFound {
+        entity: stigmer_store::Entity::Credential,
+        id: "7d04445394030011".into(),
+    };
+    let next = failures.record(&gone, 61_000).expect("a minute later");
+    assert_eq!(
+        next,
+        "recording last use failed (credential not found); 4 failed since the last report; the requests were served"
+    );
+    assert!(
+        !next.contains("7d04445394030011"),
+        "no credential id: {next}"
+    );
+    assert_eq!(failures.record(&backend, 61_001), None);
+    // A clock that steps back does not report early.
+    assert_eq!(failures.record(&backend, 0), None);
+}

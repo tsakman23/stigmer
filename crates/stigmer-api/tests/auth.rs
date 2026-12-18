@@ -485,42 +485,133 @@ async fn touch_updates_last_seen() {
     );
 }
 
+/// Warning lines a test app has written.
+type Warnings = Arc<std::sync::Mutex<Vec<String>>>;
+
 /// A network-mode app over `inner` wrapped to count and fail credential stamps, with a clock the
-/// test moves.
+/// test moves and its warning lines collected.
 fn counting_app(
     inner: SqliteStore,
 ) -> (
     axum::Router,
     Arc<LogFailingStore>,
     Arc<std::sync::atomic::AtomicI64>,
+    Warnings,
     watch::Sender<bool>,
 ) {
     let store = Arc::new(LogFailingStore::new(inner));
     let now = Arc::new(std::sync::atomic::AtomicI64::new(NOW));
     let clock = Arc::clone(&now);
+    let warnings = Warnings::default();
+    let sink = Arc::clone(&warnings);
     let mut config = ApiConfig::network();
     config.clock = Arc::new(move || clock.load(Ordering::SeqCst));
+    config.warn = Arc::new(move |line| sink.lock().unwrap().push(line.to_owned()));
     config.limits.auth_failures_per_minute = 10_000;
     let (tx, rx) = watch::channel(false);
     let app = router(Arc::clone(&store), RoleAuthorize, rx, config);
-    (app, store, now, tx)
+    (app, store, now, warnings, tx)
 }
 
-/// Pins today's ruling: a failed last-use stamp fails the request, alike for a bearer token and a
-/// browser session. Making both best-effort is a queued follow-up that needs an amendment to
-/// ADR 0018 (a new ADR, since 0018 has shipped); change this test with it, not before.
-#[tokio::test]
-async fn a_failed_stamp_fails_the_request_alike_for_a_token_and_a_session() {
+/// A network-mode store with alice, a member of main, and her token.
+async fn alice_store() -> (SqliteStore, String) {
     let inner = SqliteStore::open_memory().await.unwrap();
     inner
         .enable_network_mode(audit(SecurityEventKind::ModeEnabled, NOW))
         .await
         .unwrap();
     let token = member_token(&inner, &BoardId::main(), "alice", Role::Member).await;
-    let (app, store, now, _tx) = counting_app(inner);
+    (inner, token)
+}
+
+/// Asserts no warning line repeats the token, its id or the browser's cookie or request token.
+fn assert_no_secrets(warnings: &Warnings, token: &str, browser: &Browser) {
+    let id = token_id(token).to_string();
+    for line in warnings.lock().unwrap().iter() {
+        for secret in [token, id.as_str(), &browser.cookie, &browser.csrf] {
+            assert!(!line.contains(secret), "a warning repeats a secret: {line}");
+        }
+    }
+}
+
+/// A failed last-use stamp does not fail the request, alike for a bearer token and a browser
+/// session (ADR 0024): the reply is the one a working stamp gives, and the failures are reported
+/// in one warning line a minute, naming no secret.
+#[tokio::test]
+async fn a_failed_stamp_does_not_fail_the_request_alike_for_a_token_and_a_session() {
+    let (inner, token) = alice_store().await;
+    let (app, store, now, warnings, _tx) = counting_app(inner);
     let browser = signed_in(send(&app, sign_in_request(&token)).await);
+    let events = || request(Method::GET, "/v1/boards/main/events", Some(&token), None);
+    let lines = || warnings.lock().unwrap().len();
     now.store(NOW + 60_000, Ordering::SeqCst);
     store.fail_touch.store(true, Ordering::SeqCst);
+    let touches = store.credential_touches.load(Ordering::SeqCst);
+    let bearer = send(&app, events()).await;
+    let cookie = send(&app, cookie_get("/v1/boards/main/events", &browser.cookie)).await;
+    for _ in 0..3 {
+        assert_eq!(send(&app, events()).await.status, StatusCode::OK);
+    }
+    assert_eq!(
+        store.credential_touches.load(Ordering::SeqCst) - touches,
+        5,
+        "every request tried its stamp and it failed"
+    );
+    assert_eq!(bearer.status, StatusCode::OK, "{}", bearer.body);
+    assert_eq!(cookie.status, StatusCode::OK, "{}", cookie.body);
+    assert_eq!(lines(), 1, "one line however many failures: {warnings:?}");
+
+    store.fail_touch.store(false, Ordering::SeqCst);
+    let working = send(&app, events()).await;
+    assert_eq!(working.status, StatusCode::OK);
+    assert_eq!(bearer.body, working.body, "the reply a working stamp gives");
+    let working = send(&app, cookie_get("/v1/boards/main/events", &browser.cookie)).await;
+    assert_eq!(cookie.body, working.body, "the reply a working stamp gives");
+
+    now.store(NOW + 120_000, Ordering::SeqCst);
+    store.fail_touch.store(true, Ordering::SeqCst);
+    assert_eq!(send(&app, events()).await.status, StatusCode::OK);
+    assert_eq!(lines(), 2, "a minute later, the next line: {warnings:?}");
+    assert_no_secrets(&warnings, &token, &browser);
+    assert!(
+        !warnings.lock().unwrap()[0].contains("touch failed"),
+        "the backend's words stay out of the line: {warnings:?}"
+    );
+}
+
+/// A credential deleted between a request's checks and its stamp: it was valid a moment ago, so
+/// this request goes on as authenticated (ADR 0024); the next one is refused by the checks.
+#[tokio::test]
+async fn a_credential_gone_before_its_stamp_still_serves_that_request() {
+    let (inner, token) = alice_store().await;
+    let (app, store, now, warnings, _tx) = counting_app(inner);
+    let browser = signed_in(send(&app, sign_in_request(&token)).await);
+    now.store(NOW + 60_000, Ordering::SeqCst);
+    store.touch_gone.store(true, Ordering::SeqCst);
+    let bearer = send(
+        &app,
+        request(Method::GET, "/v1/boards/main/events", Some(&token), None),
+    )
+    .await;
+    let cookie = send(&app, cookie_get("/v1/boards/main/events", &browser.cookie)).await;
+    assert_eq!(bearer.status, StatusCode::OK, "{}", bearer.body);
+    assert_eq!(cookie.status, StatusCode::OK, "{}", cookie.body);
+    let lines = warnings.lock().unwrap().clone();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("not found"), "names the kind: {lines:?}");
+    assert_no_secrets(&warnings, &token, &browser);
+}
+
+/// Only the stamp is best-effort: a credential that cannot be read still fails the request,
+/// on both paths, and nothing is stamped.
+#[tokio::test]
+async fn a_failed_credential_read_still_fails_the_request() {
+    let (inner, token) = alice_store().await;
+    let (app, store, now, warnings, _tx) = counting_app(inner);
+    let browser = signed_in(send(&app, sign_in_request(&token)).await);
+    now.store(NOW + 60_000, Ordering::SeqCst);
+    store.fail_find_credential.store(true, Ordering::SeqCst);
+    let touches = store.credential_touches.load(Ordering::SeqCst);
     let bearer = send(
         &app,
         request(Method::GET, "/v1/boards/main/events", Some(&token), None),
@@ -531,10 +622,12 @@ async fn a_failed_stamp_fails_the_request_alike_for_a_token_and_a_session() {
     assert_eq!(cookie.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(bearer.body, cookie.body, "the same error on both paths");
     assert!(
-        !bearer.body.contains("touch failed"),
-        "the backend's words stay out of the reply: {}",
+        !bearer.body.contains("credential read failed"),
+        "{}",
         bearer.body
     );
+    assert_eq!(store.credential_touches.load(Ordering::SeqCst), touches);
+    assert!(warnings.lock().unwrap().is_empty(), "{warnings:?}");
 }
 
 #[tokio::test]
@@ -573,7 +666,7 @@ async fn a_bearer_token_is_stamped_at_most_once_a_minute_and_never_when_refused(
     let unknown = stigmer_core::generate_secret(stigmer_core::SecretKind::Token)
         .unwrap()
         .full;
-    let (app, store, now, _tx) = counting_app(inner);
+    let (app, store, now, _warnings, _tx) = counting_app(inner);
     let events = |token: &str| request(Method::GET, "/v1/boards/main/events", Some(token), None);
     let touches = || store.credential_touches.load(Ordering::SeqCst);
 
