@@ -24,7 +24,8 @@
 // once; its own live event then needs no reload. Whether the board is archived is read once
 // when it opens, and again from a post refused as archived.
 //
-// Unread counts, per channel and for this page only: an event counts once (its seq is above the
+// Unread counts, per channel and for this page only: a message event (task events count for
+// nothing, see applyEvents) counts once (its seq is above the
 // last one seen in its channel) unless the person wrote it or its channel is under the selected
 // one while the threads or the conversation are in view. Selecting a channel clears the counts
 // of the channels under it.
@@ -40,6 +41,9 @@ export const KNOWN_POSTS = 1_000;
 
 /** How many threads one page asks for. */
 export const THREAD_PAGE = 50;
+
+/** The event kinds that are messages; every other kind (tasks, M3) is ignored. */
+const MESSAGE_KINDS: ReadonlySet<string> = new Set(["thread.created", "message.replied"]);
 
 /** Events this close together (ms) cause one reload of each thing they touch. */
 export const COALESCE_MS = 200;
@@ -309,6 +313,9 @@ export class BoardState {
     const listed = channels.state === "ready" ? new Set(channels.value.map((c) => c.path)) : null;
     let unread: Record<string, number> | null = null;
     for (const e of events) {
+      // Only message events change what the page shows; task events (ADR 0023) point at a brief
+      // whose own thread.created event is already here, and a kind unknown to the page means nothing to it.
+      if (!MESSAGE_KINDS.has(e.kind)) continue;
       // This page posted it and shows it already; it is the person's own, so never unread.
       if (this.#known.has(e.message_id)) {
         this.#seen.set(e.channel, Math.max(e.seq, this.#seen.get(e.channel) ?? 0));
