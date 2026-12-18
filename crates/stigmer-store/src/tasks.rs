@@ -148,7 +148,8 @@ pub trait TaskStore: Store {
     ///
     /// A claim with nothing to do (no ready task it may claim, no lease past its grace) may
     /// answer `None` from a look without the board lock, so idle claim waiters do not queue the
-    /// board's writers. Such a look can only be stale in a way a waiter recovers from: anything
+    /// board's writers (what that saves depends on the backend: see each one's `claim_next`).
+    /// Such a look can only be stale in a way a waiter recovers from: anything
     /// that makes a task claimable records an event, which wakes a wait on the head read before
     /// the claim (ADR 0005).
     fn claim_next(

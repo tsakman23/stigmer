@@ -113,9 +113,11 @@ impl<'a> Writer<'a> {
 /// See `TaskStore::claim_next`.
 ///
 /// It looks before it locks (audit finding 5): a claim that would find nothing to claim and
-/// no lease to expire answers `None` from plain reads, without the write lock that every post
-/// on the board needs, so idle claim waiters woken by chat do not queue up the board's writers.
-/// The look can be stale. Stale "something" only costs the locked attempt, which decides as
+/// no lease to expire answers `None` from plain reads, without `BEGIN IMMEDIATE`. Here that
+/// saves little: every call of this store already runs in turn on its one connection (the
+/// mutex in `SqliteStore::run`), so an idle claim only skips an empty write transaction and its
+/// expiry scan; the real gain is on Postgres, where it no longer queues on the board row. The
+/// look can be stale. Stale "something" only costs the locked attempt, which decides as
 /// before. Stale "nothing" misses no task (ADR 0005): the claim wait reads the board head
 /// BEFORE each attempt, and whatever makes a task claimable after the look committed (created,
 /// ready, released, expired by the sweep, unblocked, assigned) records an event above that
