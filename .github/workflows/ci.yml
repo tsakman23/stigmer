@@ -121,6 +121,9 @@ jobs:
         working-directory: sdk/typescript
         env:
           STIGMERD_BIN: ${{ github.workspace }}/target/debug/stigmerd
+      # Packs the SDK as a publish would and installs, imports and type-checks it in a clean project.
+      - run: scripts/check-pack.sh
+        working-directory: sdk/typescript
 
   # The board viewer (ADR 0019): type-check and test its source, then rebuild it and fail if the
   # bundle committed under crates/stigmer-api/assets/viewer differs from what its source builds.
