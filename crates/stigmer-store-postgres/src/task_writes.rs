@@ -14,12 +14,13 @@ use tokio_postgres::Transaction;
 
 use crate::append::{append_event, Head, NewEvent};
 use crate::audit::log_in_tx;
-use crate::boards::lock_writable_head;
+use crate::boards::{check_writable, lock_writable_head};
 use crate::error::{backend, db};
 use crate::identity_security::mode_in;
 use crate::listener::notify;
 use crate::pool;
 use crate::posts::append_message;
+use crate::reads::snapshot;
 use crate::task_create::check_assignee;
 use crate::task_rows::{self, dep_states, Page};
 
@@ -144,6 +145,16 @@ impl<'a> Writer<'a> {
 }
 
 /// See `TaskStore::claim_next`.
+///
+/// It looks before it locks (audit finding 5): in a read-only snapshot that takes no row lock,
+/// a claim that would find nothing to claim and no lease to expire answers `None` without
+/// queueing on the board row that every post locks, so idle claim waiters woken by chat do not
+/// slow the board's writers. The look can be stale. Stale "something" only costs the locked
+/// attempt, which decides as before. Stale "nothing" misses no task (ADR 0005): the claim wait
+/// reads the board head BEFORE each attempt, and whatever makes a task claimable after the
+/// look's snapshot (created, ready, released, expired by the sweep, unblocked, assigned)
+/// commits an event above that head, so the wait wakes at once and the next attempt sees it. A
+/// lease that runs out with no event is seen by the look itself: both use `now_ms`.
 pub(crate) async fn claim_next(
     pool: &Pool,
     board: &BoardId,
@@ -153,21 +164,35 @@ pub(crate) async fn claim_next(
     now_ms: i64,
 ) -> Result<Option<Task>, StoreError> {
     let mut client = pool::client(pool).await?;
+    let ready = TaskFilter {
+        states: vec![TaskState::Ready],
+        ..filter.clone()
+    };
+    let first = Page {
+        after_seq: 0,
+        claimer: Some(&actor.principal),
+        limit: 1,
+    };
+    {
+        let look = snapshot(&mut client).await?;
+        // The same refusals, in the same order, as under the lock below.
+        check_writable(&look, board).await?;
+        check_claimer(actor).map_err(StoreError::Task)?;
+        let worth_locking = task_rows::any_dead_lease(&look, board, now_ms).await?
+            || !task_rows::matching(&look, board, &ready, &first)
+                .await?
+                .is_empty();
+        look.commit().await.map_err(db)?;
+        if !worth_locking {
+            return Ok(None);
+        }
+    }
     let tx = client.transaction().await.map_err(db)?;
     let mut w = Writer::open(&tx, board, now_ms).await?;
     // Before the scan: a bridge learns nothing about the queue, and no expiry is rolled back.
     check_claimer(actor).map_err(StoreError::Task)?;
     w.expire_overdue().await?;
-    let ready = TaskFilter {
-        states: vec![TaskState::Ready],
-        ..filter.clone()
-    };
-    let page = Page {
-        after_seq: 0,
-        claimer: Some(&actor.principal),
-        limit: 1,
-    };
-    let candidate = task_rows::matching(&tx, board, &ready, &page).await?.pop();
+    let candidate = task_rows::matching(&tx, board, &ready, &first).await?.pop();
     let claimed = match candidate {
         Some(task) => {
             let t = transition(&task, TaskAction::Claim { lease_ms }, actor, now_ms)

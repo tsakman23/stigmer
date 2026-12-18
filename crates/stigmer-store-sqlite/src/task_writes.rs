@@ -132,6 +132,16 @@ impl<'a> Writer<'a> {
 }
 
 /// See `TaskStore::claim_next`.
+///
+/// It looks before it locks (audit finding 5): a claim that would find nothing to claim and
+/// no lease to expire answers `None` from plain reads, without the write lock that every post
+/// on the board needs, so idle claim waiters woken by chat do not queue up the board's writers.
+/// The look can be stale. Stale "something" only costs the locked attempt, which decides as
+/// before. Stale "nothing" misses no task (ADR 0005): the claim wait reads the board head
+/// BEFORE each attempt, and whatever makes a task claimable after the look committed (created,
+/// ready, released, expired by the sweep, unblocked, assigned) records an event above that
+/// head, so the wait wakes at once and the next attempt sees it. A lease that runs out with no
+/// event is seen by the look itself: both use `now_ms`.
 pub(crate) fn claim_next(
     conn: &mut Connection,
     board: &BoardId,
@@ -140,21 +150,20 @@ pub(crate) fn claim_next(
     lease_ms: i64,
     now_ms: i64,
 ) -> Result<(Option<Task>, Moved), StoreError> {
+    // The same refusals, in the same order, as under the lock below.
+    writable_head(conn, board)?;
+    check_claimer(actor).map_err(StoreError::Task)?;
+    if !task_rows::any_dead_lease(conn, board, now_ms)?
+        && claimable(conn, board, actor, filter, 1)?.is_empty()
+    {
+        return Ok((None, None));
+    }
     let tx = immediate(conn)?;
     let mut w = Writer::open(&tx, board, now_ms)?;
     // Before the scan: a bridge learns nothing about the queue, and no expiry is rolled back.
     check_claimer(actor).map_err(StoreError::Task)?;
     w.expire_overdue()?;
-    let mut params = Vec::new();
-    let extra = format!(
-        " AND t.state = 'ready' AND (t.assignee IS NULL OR t.assignee = {})",
-        bind(&mut params, actor.principal.as_str())
-    );
-    let ready = TaskFilter {
-        states: Vec::new(),
-        ..filter.clone()
-    };
-    let candidate = task_rows::matching(&tx, board, &ready, &extra, params, 1)?.pop();
+    let candidate = claimable(&tx, board, actor, filter, 1)?.pop();
     let claimed = match candidate {
         Some(task) => {
             let t = transition(&task, TaskAction::Claim { lease_ms }, actor, now_ms)
@@ -166,6 +175,26 @@ pub(crate) fn claim_next(
     let moved = w.moved();
     tx.commit().map_err(backend)?;
     Ok((claimed, moved))
+}
+
+/// The oldest ready tasks matching `filter` that `actor` may claim: for nobody or for them.
+fn claimable(
+    conn: &Connection,
+    board: &BoardId,
+    actor: &Actor,
+    filter: &TaskFilter,
+    limit: u32,
+) -> Result<Vec<Task>, StoreError> {
+    let mut params = Vec::new();
+    let extra = format!(
+        " AND t.state = 'ready' AND (t.assignee IS NULL OR t.assignee = {})",
+        bind(&mut params, actor.principal.as_str())
+    );
+    let ready = TaskFilter {
+        states: Vec::new(),
+        ..filter.clone()
+    };
+    task_rows::matching(conn, board, &ready, &extra, params, limit)
 }
 
 /// See `TaskStore::act`.

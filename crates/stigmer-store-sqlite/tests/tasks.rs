@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use rusqlite::Connection;
+use stigmer_core::task::TaskError;
 use stigmer_core::task::{Actor, NewTaskSpec, TaskAction, TaskState, LEASE_GRACE_MS, MIN_LEASE_MS};
 use stigmer_core::{BoardId, ChannelPath, Principal, PrincipalKind, Role};
 use stigmer_store::{
@@ -123,4 +124,58 @@ async fn one_damaged_board_does_not_stop_the_sweep() {
     let (zzz, task) = &held[1];
     let swept = store.get_task(zzz, &task.id).await.unwrap();
     assert_eq!(swept.state, TaskState::Ready, "the healthy board was swept");
+}
+
+/// An idle claim takes no write lock (audit finding 5): while another connection holds the
+/// database's write lock, a claim that may claim nothing (the only ready task in its channel is
+/// for someone else) answers `None` at once, and a bridge is still refused. A claim with a
+/// ready task does need the lock: it waits for it, here until the busy timeout gives up.
+#[tokio::test]
+async fn a_claim_with_nothing_to_claim_takes_no_write_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let store = SqliteStore::open(&path).await.unwrap();
+    let main = BoardId::main();
+    let lead = actor("lead", PrincipalKind::Agent, Role::Member);
+    let me = actor("me", PrincipalKind::Agent, Role::Member);
+    let mut for_bob = spec("for bob");
+    for_bob.assignee = Some(Principal::new("bob").unwrap());
+    let mut anyone = spec("anyone");
+    anyone.channel = ChannelPath::new("ops").unwrap();
+    let tasks = store
+        .create_tasks(&main, &lead, vec![for_bob, anyone], None, NOW)
+        .await
+        .unwrap();
+    let eng = TaskFilter {
+        channel_prefix: Some(ChannelPath::new("eng").unwrap()),
+        ..TaskFilter::default()
+    };
+
+    let holder = Connection::open(&path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(
+        store.claim_next(&main, &me, &eng, MIN_LEASE_MS, NOW).await,
+        Ok(None),
+        "nothing for me in eng: answered without the lock"
+    );
+    let relay = actor("relay", PrincipalKind::Bridge, Role::Bridge);
+    assert_eq!(
+        store
+            .claim_next(&main, &relay, &TaskFilter::default(), MIN_LEASE_MS, NOW)
+            .await,
+        Err(StoreError::Task(TaskError::BridgeCannotClaim))
+    );
+    let anything = TaskFilter::default();
+    let waited = store
+        .claim_next(&main, &me, &anything, MIN_LEASE_MS, NOW)
+        .await;
+    assert!(
+        matches!(waited, Err(StoreError::Backend(_))),
+        "a ready task: the claim waits for the lock: {waited:?}"
+    );
+    holder.execute_batch("ROLLBACK").unwrap();
+    let claimed = store
+        .claim_next(&main, &me, &anything, MIN_LEASE_MS, NOW)
+        .await;
+    assert_eq!(claimed.unwrap().map(|t| t.id), Some(tasks[1].id.clone()));
 }

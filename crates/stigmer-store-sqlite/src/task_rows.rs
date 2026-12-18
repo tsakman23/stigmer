@@ -2,7 +2,7 @@
 
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, OptionalExtension};
-use stigmer_core::task::{BlockReason, Task, TaskId, TaskState};
+use stigmer_core::task::{BlockReason, Task, TaskId, TaskState, LEASE_GRACE_MS};
 use stigmer_core::{BoardId, ChannelPath, Label, MessageId, Principal};
 use stigmer_store::{Entity, StoreError, TaskFilter};
 
@@ -106,6 +106,21 @@ pub(crate) fn matching(
     let limit = bind_value(&mut params, Value::Integer(i64::from(limit)));
     sql.push_str(&format!(" ORDER BY t.created_seq LIMIT {limit}"));
     select(conn, &sql, &params)
+}
+
+/// Whether a claim on `board` is past its grace at `now_ms`, so that `expire` would end it.
+pub(crate) fn any_dead_lease(
+    conn: &Connection,
+    board: &BoardId,
+    now_ms: i64,
+) -> Result<bool, StoreError> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE board_id = ?1 AND state = 'claimed'
+                           AND lease_expires_at_ms < ?2)",
+        (board.as_str(), now_ms.saturating_sub(LEASE_GRACE_MS)),
+        |row| row.get(0),
+    )
+    .map_err(backend)
 }
 
 /// The creation sequence of task `id` on `board`, or `NotFound` with `Entity::Task`.

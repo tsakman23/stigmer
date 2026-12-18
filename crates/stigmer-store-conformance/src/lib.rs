@@ -36,6 +36,7 @@ mod reads_threads;
 mod support;
 mod tasks_actions;
 mod tasks_board;
+mod tasks_claim_wait;
 mod tasks_claims;
 mod tasks_create;
 mod tasks_cross;
@@ -107,6 +108,7 @@ where
     tasks_board::an_archived_board_refuses_task_writes(fresh().await).await;
     tasks_board::each_action_records_its_event_and_the_chain_holds(fresh().await).await;
     tasks_board::waits_wake_on_task_events(fresh().await).await;
+    tasks_claim_wait::a_waiting_claim_never_misses_a_task(fresh().await).await;
 }
 
 /// Runs every `Store` scenario, each against a fresh store from `factory`.

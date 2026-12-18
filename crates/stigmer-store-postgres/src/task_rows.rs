@@ -1,6 +1,6 @@
 //! Task rows: reading, inserting and updating the `tasks` and `task_deps` tables.
 
-use stigmer_core::task::{BlockReason, Task, TaskId, TaskState};
+use stigmer_core::task::{BlockReason, Task, TaskId, TaskState, LEASE_GRACE_MS};
 use stigmer_core::{BoardId, ChannelPath, MessageId, Principal};
 use stigmer_store::{Entity, StoreError, TaskFilter};
 use tokio_postgres::{Row, Transaction};
@@ -39,6 +39,23 @@ pub(crate) async fn require(
         .map_err(db)?
         .ok_or_else(|| not_found(Entity::Task, id))?;
     complete(tx, task_from_row(&row)?).await
+}
+
+/// Whether a claim on `board` is past its grace at `now_ms`, so that `expire` would end it.
+pub(crate) async fn any_dead_lease(
+    tx: &Transaction<'_>,
+    board: &BoardId,
+    now_ms: i64,
+) -> Result<bool, StoreError> {
+    tx.query_one(
+        "SELECT EXISTS (SELECT 1 FROM tasks WHERE board_id = $1 AND state = 'claimed'
+                           AND lease_expires_at_ms < $2)",
+        &[&board.as_str(), &now_ms.saturating_sub(LEASE_GRACE_MS)],
+    )
+    .await
+    .map_err(db)?
+    .try_get(0)
+    .map_err(db)
 }
 
 /// The state of task `id` on `board`, or `None` if it is not a task there.
