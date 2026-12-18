@@ -10,14 +10,41 @@ use crate::commands::{mark_untrusted, principal, print_out};
 use crate::exit::{CliError, Exit};
 use crate::logins::{Logins, Scope};
 use crate::tls::check_credential_transport;
+use ureq::http::Uri;
 
 /// The placeholder author a write is validated with when a token names the real one.
 const TOKEN_AUTHOR: &str = "token-holder";
 
 const AS_HINT: &str = "export STIGMER_AS=<name> or pass --as <name>";
 
+const URL_HINT: &str = "pass a URL such as https://board.example.com to --url (or STIGMER_URL)";
+
+/// The server URL as the CLI keeps it: scheme, host, port and path, without trailing slashes.
+/// A user name and password, a query and a fragment are dropped, as the TypeScript SDK does,
+/// so they are never sent, saved or shown. Errors never quote `raw`: it may hold a password.
+pub(crate) fn server_url(raw: &str) -> Result<String, CliError> {
+    let uri: Uri = raw
+        .parse()
+        .map_err(|_| CliError::usage("--url is not a valid absolute URL", URL_HINT))?;
+    let scheme = uri.scheme_str().map(str::to_ascii_lowercase);
+    let (Some(scheme @ ("http" | "https")), Some(authority)) = (scheme.as_deref(), uri.authority())
+    else {
+        return Err(CliError::usage(
+            "--url must be an http or https URL",
+            URL_HINT,
+        ));
+    };
+    // The host and port follow the last '@'; anything before it is the user info.
+    let host = authority.as_str().rsplit('@').next().unwrap_or_default();
+    Ok(format!(
+        "{scheme}://{host}{}",
+        uri.path().trim_end_matches('/')
+    ))
+}
+
 /// Global options every command sees.
 pub(crate) struct Ctx {
+    /// The server URL as `server_url` keeps it.
     pub(crate) url: String,
     pub(crate) who: Option<String>,
     pub(crate) json: bool,
@@ -114,6 +141,51 @@ impl Ctx {
             print_out(&format!("{json}\n"))
         } else {
             print_out(text)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_url_keeps_only_scheme_host_port_and_path() {
+        for (raw, kept) in [
+            ("https://board.example.com", "https://board.example.com"),
+            (
+                "https://alice:s3cret@board.example.com",
+                "https://board.example.com",
+            ),
+            ("http://alice:@127.0.0.1:7878/", "http://127.0.0.1:7878"),
+            ("http://alice@127.0.0.1:7878", "http://127.0.0.1:7878"),
+            (
+                "https://al%40ice:p%3As%2Fs@h:8443/base/",
+                "https://h:8443/base",
+            ),
+            ("http://u:p@[::1]:7878", "http://[::1]:7878"),
+            ("https://h/x?token=abc", "https://h/x"),
+            ("https://h/#frag", "https://h"),
+            ("https://u:p@h/x/?q=1#f", "https://h/x"),
+            ("HTTPS://h", "https://h"),
+        ] {
+            assert_eq!(server_url(raw).as_deref(), Ok(kept), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_bad_server_url_is_a_usage_error_that_never_quotes_it() {
+        for raw in [
+            "not a url",
+            "http://u:hunter2@exa mple.invalid",
+            "ftp://u:hunter2@h",
+            "u:hunter2@h",
+            "//u:hunter2@h",
+            "/v1",
+        ] {
+            let err = server_url(raw).unwrap_err();
+            assert_eq!(err.exit, Exit::Usage, "{raw}");
+            assert!(!format!("{err:?}").contains("hunter2"), "{raw}");
         }
     }
 }
