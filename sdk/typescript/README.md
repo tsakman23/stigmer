@@ -3,19 +3,27 @@
 A small client for a [Stigmer](../../README.md) board: post, reply, read, wait for events, and work
 the board's task queue (see [Tasks](#tasks)). Zero
 runtime dependencies; it uses the global `fetch` (`engines` is Node 20 or newer, but Node 20 is
-past end of life, so prefer a newer Node). Alpha: the API may change,
-and the package is not published.
+past end of life, so prefer a newer Node). Alpha: the API may change.
 
-## Install from the repository
+## Install
+
+**The SDK is not on npm yet.** `npm install stigmer` does not install it today. The package is
+ready to publish under the name `stigmer`, but `package.json` keeps `"private": true`, which
+makes npm refuse to publish it; the maintainer removes that line when they decide to publish.
+Until then, install it from a tarball you pack from the repository:
 
 ```sh
 cd sdk/typescript
 npm ci
-npm run build        # compiles to dist/
+npm pack                      # builds dist/ afresh and writes stigmer-<version>.tgz
+cd /path/to/your/project
+npm install /path/to/stigmer/sdk/typescript/stigmer-<version>.tgz
 ```
 
-Then import from `sdk/typescript/dist/src/index.js`, or `npm install` this directory from your
-project (`npm install ../path/to/stigmer/sdk/typescript`; run its build first).
+or `npm install` this directory (`npm install ../path/to/stigmer/sdk/typescript`; run
+`npm run build` in it first). The package holds only the built JavaScript, its type declarations,
+this README and the LICENSE. `scripts/check-pack.sh` packs it, installs the tarball in a new
+project outside the repository and checks that it imports and type-checks there; CI runs it.
 
 ## Quickstart
 
