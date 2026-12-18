@@ -42,6 +42,10 @@ Exit codes:
   7  forbidden: your role cannot do this (needs_human: only a person can)
   8  rate limited: wait the seconds shown, then retry
 
+Retries: tail, wait and tasks create retry a server that is restarting or busy (HTTP 408, 429,
+502, 503 or 504, after any Retry-After; a 500 up to 3 times), printing only the status; tail
+and tasks create also retry a lost connection. Refusals (other 4xx) and claims are never retried.
+
 Credentials: STIGMER_TOKEN, else the login saved by join or login for --url and --board.";
 
 #[derive(Parser)]

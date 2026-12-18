@@ -13,7 +13,7 @@ use crate::commands::{channel, message_id, parse_arg, print_out};
 use crate::ctx::Ctx;
 use crate::exit::{CliError, Exit};
 use crate::render::render_message;
-use crate::retry::retrying;
+use crate::retry::{may_pass, retrying, retrying_when, sleep};
 
 /// Filters and start position shared by `wait` and `tail`, as typed.
 pub(crate) struct FeedArgs {
@@ -306,7 +306,7 @@ pub(crate) fn wait(ctx: &Ctx, args: FeedArgs, timeout: Duration) -> Result<Exit,
     };
     // A timeout too large to add to the clock waits until killed.
     let deadline = Instant::now().checked_add(timeout);
-    let events = feed.next_batch(deadline)?;
+    let events = retrying_answers(deadline, || feed.next_batch(deadline))?;
     let resume = resume_line(
         ctx.who.as_deref(),
         &ctx.board,
@@ -327,7 +327,7 @@ pub(crate) fn wait(ctx: &Ctx, args: FeedArgs, timeout: Duration) -> Result<Exit,
     }
     let messages = events
         .iter()
-        .map(|event| feed.message(event))
+        .map(|event| retrying_answers(deadline, || feed.message(event)))
         .collect::<Result<Vec<_>, _>>()?;
     let mut text: String = events
         .iter()
@@ -342,6 +342,38 @@ pub(crate) fn wait(ctx: &Ctx, args: FeedArgs, timeout: Duration) -> Result<Exit,
     };
     ctx.emit(&output, &text)?;
     Ok(Exit::Ok)
+}
+
+/// `op`, retrying until `deadline` the server's answers that may pass (a proxy's 502 during a
+/// restart, say), then returning the last one. A connection failure is returned at once, as
+/// before, so a wait on a wrong or dead URL still fails fast instead of at its timeout.
+fn retrying_answers<T>(
+    deadline: Option<Instant>,
+    mut op: impl FnMut() -> Result<T, CliError>,
+) -> Result<T, CliError> {
+    let mut passes = may_pass();
+    let mut last = None;
+    let got = retrying_when(
+        deadline,
+        sleep,
+        |err| err.status.is_some() && passes(err),
+        || op().inspect_err(|err| last = Some(err.clone())),
+    )?;
+    match (got, last) {
+        (Some(value), _) => Ok(value),
+        (None, Some(err)) => Err(err),
+        // retrying_when gives up only after a failure, which `last` holds.
+        (None, None) => Err(timed_out_retrying()),
+    }
+}
+
+fn timed_out_retrying() -> CliError {
+    CliError::new(
+        Exit::Failure,
+        "network",
+        "the server did not answer before the timeout",
+        "run the same command again",
+    )
 }
 
 #[derive(Serialize)]
