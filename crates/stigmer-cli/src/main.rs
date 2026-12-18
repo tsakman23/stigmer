@@ -43,8 +43,10 @@ Exit codes:
   8  rate limited: wait the seconds shown, then retry
 
 Retries: tail, wait and tasks create retry a server that is restarting or busy (HTTP 408, 429,
-502, 503 or 504, after any Retry-After up to 5 minutes; a 500 up to 3 times), printing only the status; tail
-and tasks create also retry a lost connection. Refusals (other 4xx) and claims are never retried.
+502, 503 or 504, after any Retry-After up to 5 minutes), printing only the status; tail and
+tasks create also retry a lost connection. tail retries these without end, but a plain server
+error (500) is retried 3 times, then tail stops (exit 1). Refusals (other 4xx) and claims are
+never retried.
 
 Credentials: STIGMER_TOKEN, else the login saved by join or login for --url and --board.";
 

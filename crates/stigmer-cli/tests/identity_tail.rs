@@ -216,3 +216,28 @@ fn wait_still_fails_at_once_when_nothing_listens() {
     assert!(started.elapsed() < Duration::from_secs(10), "{run:?}");
     assert!(!run.stderr.contains("retrying"), "{run:?}");
 }
+
+/// A plain server error may be a bug rather than a blip: tail retries it 3 times, then stops.
+#[test]
+fn tail_stops_after_three_retries_of_a_plain_server_error() {
+    let server = Scripted::start();
+    for _ in 0..4 {
+        server.reply(Some((500, PROXY_PAGE)));
+    }
+    // What a fifth request would get.
+    server.reply(Some((200, &events(1..=1))));
+    let user = CliUser::new();
+    let run = common::finish(
+        Guard::spawn(&mut user.cmd(&["--url", &server.url, "tail"])),
+        Duration::from_secs(30),
+    );
+    assert_eq!(run.code, 1, "{run:?}");
+    let retries = "stigmer: the server answered HTTP 500; retrying in";
+    assert_eq!(run.stderr.matches(retries).count(), 3, "{run:?}");
+    assert!(run.stderr.contains("HTTP 500"), "{run:?}");
+    assert!(!run.stderr.contains("PROXY-PAGE-TEXT"), "{run:?}");
+    for _ in 0..4 {
+        server.request();
+    }
+    assert!(server.requests.try_recv().is_err(), "{run:?}");
+}
