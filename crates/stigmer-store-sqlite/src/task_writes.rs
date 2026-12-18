@@ -251,7 +251,8 @@ pub(crate) fn expire_all(
     let mut stmt = conn
         .prepare(
             "SELECT DISTINCT t.board_id FROM tasks t JOIN boards b ON b.id = t.board_id
-              WHERE t.state = 'claimed' AND t.lease_expires_at_ms < ?1
+              WHERE t.state = 'claimed'
+                AND (t.lease_expires_at_ms IS NULL OR t.lease_expires_at_ms < ?1)
                 AND b.archived_at_ms IS NULL
               ORDER BY t.board_id",
         )

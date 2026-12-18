@@ -39,7 +39,7 @@ pub(crate) async fn require(
         .ok_or_else(|| not_found(Entity::Task, id))
 }
 
-/// The claimed tasks of `board` whose lease ended before `now_ms`, in creation order: the
+/// The claimed tasks of `board` whose lease ended before `now_ms` (or has no end), in creation order: the
 /// candidates for `expire`, which applies the grace.
 pub(crate) async fn overdue(
     tx: &Transaction<'_>,
@@ -48,12 +48,14 @@ pub(crate) async fn overdue(
 ) -> Result<Vec<Task>, StoreError> {
     let sql = format!(
         "{TASK_COLUMNS} WHERE t.board_id = $1 AND t.state = 'claimed'
-            AND t.lease_expires_at_ms < $2 ORDER BY t.created_seq"
+            AND (t.lease_expires_at_ms IS NULL OR t.lease_expires_at_ms < $2)
+          ORDER BY t.created_seq"
     );
     select(tx, &sql, &[&board.as_str(), &now_ms]).await
 }
 
-/// Whether a claim on `board` is past its grace at `now_ms`, so that `expire` would end it.
+/// Whether a claim on `board` is past its grace at `now_ms`, so that `expire` would end it. A
+/// claim with no lease end counts as dead, as in `expire`: the schema does not forbid one.
 pub(crate) async fn any_dead_lease(
     tx: &Transaction<'_>,
     board: &BoardId,
@@ -61,7 +63,7 @@ pub(crate) async fn any_dead_lease(
 ) -> Result<bool, StoreError> {
     tx.query_one(
         "SELECT EXISTS (SELECT 1 FROM tasks WHERE board_id = $1 AND state = 'claimed'
-                           AND lease_expires_at_ms < $2)",
+                           AND (lease_expires_at_ms IS NULL OR lease_expires_at_ms < $2))",
         &[&board.as_str(), &now_ms.saturating_sub(LEASE_GRACE_MS)],
     )
     .await

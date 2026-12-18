@@ -179,3 +179,45 @@ async fn a_claim_with_nothing_to_claim_takes_no_write_lock() {
         .await;
     assert_eq!(claimed.unwrap().map(|t| t.id), Some(tasks[1].id.clone()));
 }
+
+/// The schema lets a claimed task have no lease end; the core counts that claim as dead, and so
+/// does `claim_next`, both in its look before the lock and in its expiry, as does the sweep.
+#[tokio::test]
+async fn a_claim_with_no_lease_end_is_expired_like_a_dead_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let store = SqliteStore::open(&path).await.unwrap();
+    let main = BoardId::main();
+    let lead = actor("lead", PrincipalKind::Agent, Role::Member);
+    let (w, x) = (
+        actor("w", PrincipalKind::Agent, Role::Member),
+        actor("x", PrincipalKind::Agent, Role::Member),
+    );
+    let tasks = store
+        .create_tasks(&main, &lead, vec![spec("a"), spec("b")], None, NOW)
+        .await
+        .unwrap();
+    let anything = TaskFilter::default();
+    for _ in &tasks {
+        let claim = store.claim_next(&main, &w, &anything, MIN_LEASE_MS, NOW);
+        claim.await.unwrap().unwrap();
+    }
+    sql(&path, "UPDATE tasks SET lease_expires_at_ms = NULL");
+    let again = store
+        .claim_next(&main, &x, &TaskFilter::default(), MIN_LEASE_MS, NOW)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((again.id.clone(), again.expiries), (tasks[0].id.clone(), 1));
+    assert_eq!(
+        store.get_task(&main, &tasks[1].id).await.unwrap().state,
+        TaskState::Ready,
+        "the claim expired every dead claim first"
+    );
+    sql(&path, "UPDATE tasks SET lease_expires_at_ms = NULL");
+    assert_eq!(
+        store.expire_overdue(NOW).await,
+        Ok(vec![(main.clone(), tasks[0].id.clone())]),
+        "the sweep too"
+    );
+}

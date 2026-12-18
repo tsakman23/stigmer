@@ -110,7 +110,7 @@ pub(crate) fn matching(
     select(conn, &sql, &params)
 }
 
-/// The claimed tasks of `board` whose lease ended before `now_ms`, in creation order: the
+/// The claimed tasks of `board` whose lease ended before `now_ms` (or has no end), in creation order: the
 /// candidates for `expire`, which applies the grace.
 pub(crate) fn overdue(
     conn: &Connection,
@@ -119,7 +119,7 @@ pub(crate) fn overdue(
 ) -> Result<Vec<Task>, StoreError> {
     let mut params = Vec::new();
     let extra = format!(
-        " AND t.lease_expires_at_ms < {}",
+        " AND (t.lease_expires_at_ms IS NULL OR t.lease_expires_at_ms < {})",
         bind_value(&mut params, Value::Integer(now_ms))
     );
     let claimed = TaskFilter {
@@ -129,7 +129,8 @@ pub(crate) fn overdue(
     matching(conn, board, &claimed, &extra, params, u32::MAX)
 }
 
-/// Whether a claim on `board` is past its grace at `now_ms`, so that `expire` would end it.
+/// Whether a claim on `board` is past its grace at `now_ms`, so that `expire` would end it. A
+/// claim with no lease end counts as dead, as in `expire`: the schema does not forbid one.
 pub(crate) fn any_dead_lease(
     conn: &Connection,
     board: &BoardId,
@@ -137,7 +138,7 @@ pub(crate) fn any_dead_lease(
 ) -> Result<bool, StoreError> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM tasks WHERE board_id = ?1 AND state = 'claimed'
-                           AND lease_expires_at_ms < ?2)",
+                           AND (lease_expires_at_ms IS NULL OR lease_expires_at_ms < ?2))",
         (board.as_str(), now_ms.saturating_sub(LEASE_GRACE_MS)),
         |row| row.get(0),
     )
