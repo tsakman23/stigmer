@@ -241,3 +241,25 @@ fn tail_stops_after_three_retries_of_a_plain_server_error() {
     }
     assert!(server.requests.try_recv().is_err(), "{run:?}");
 }
+
+/// Events that arrive as a wait's deadline passes still get their text through a proxy's 502.
+#[test]
+fn wait_fetches_text_through_a_502_after_its_deadline() {
+    let server = Scripted::start();
+    let user = CliUser::new();
+    let wait = Guard::spawn(&mut user.cmd(&["--url", &server.url, "wait", "--timeout", "1s"]));
+    assert!(server.request().0.contains("/events?"));
+    // Not a synchronisation: the answer only has to come after the CLI's 1 s deadline.
+    std::thread::sleep(Duration::from_millis(1_500));
+    server.reply(Some((200, &events(1..=1))));
+    server.reply(Some((502, PROXY_PAGE)));
+    server.reply(Some((200, &thread(1))));
+    let run = common::finish(wait, Duration::from_secs(20));
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("note 1"), "{run:?}");
+    assert!(
+        run.stderr
+            .contains("stigmer: the server answered HTTP 502; retrying in 1s"),
+        "{run:?}"
+    );
+}
