@@ -141,10 +141,12 @@ pub(crate) struct WaitSlots {
 }
 
 impl WaitSlots {
+    /// A `per_credential` of 0 counts as 1: a cap that refused every wait would be a broken
+    /// server, not a limit.
     pub(crate) fn new(max_waits: usize, per_credential: usize) -> Self {
         Self {
             total: Semaphore::new(max_waits),
-            per_credential,
+            per_credential: per_credential.max(1),
             held: Mutex::new(HashMap::new()),
         }
     }
@@ -167,7 +169,9 @@ pub(crate) struct WaitSlot<'a> {
 impl Drop for WaitSlot<'_> {
     fn drop(&mut self) {
         let mut held = self.slots.held();
-        if let Some(count) = held.get_mut(&self.key) {
+        let count = held.get_mut(&self.key);
+        debug_assert!(count.is_some(), "a held slot's key is counted");
+        if let Some(count) = count {
             *count = count.saturating_sub(1);
             if *count == 0 {
                 held.remove(&self.key);

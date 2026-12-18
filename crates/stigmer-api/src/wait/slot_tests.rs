@@ -25,6 +25,18 @@ const ANN: &str = "00000000000000a1";
 const BOB: &str = "00000000000000b2";
 const WAIT: Duration = Duration::from_secs(5);
 
+const PER_CREDENTIAL_REFUSAL: &str = "too many open waits for this credential; retry later";
+const GLOBAL_REFUSAL: &str = "too many requests; retry later";
+
+/// The refusal `acquire_wait_slot` gave, as its message: the 429 shape is checked through the
+/// router in `tests/wait_slots.rs`.
+fn refusal(result: Result<Option<super::WaitSlot<'_>>, crate::error::ApiError>) -> String {
+    match result {
+        Ok(_) => panic!("the wait was admitted"),
+        Err(err) => format!("{err:?}"),
+    }
+}
+
 #[test]
 fn a_credential_gets_up_to_its_cap_and_no_more() {
     let slots = WaitSlots::new(10, 3);
@@ -33,7 +45,12 @@ fn a_credential_gets_up_to_its_cap_and_no_more() {
         .map(|_| acquire_wait_slot(&slots, &ann, WAIT).unwrap())
         .collect();
     assert!(held.iter().all(Option::is_some));
-    assert!(acquire_wait_slot(&slots, &ann, WAIT).is_err());
+    let refused = refusal(acquire_wait_slot(&slots, &ann, WAIT));
+    assert!(refused.contains(PER_CREDENTIAL_REFUSAL), "{refused}");
+    assert!(
+        refused.contains("RateLimited") && refused.contains("Some(1)"),
+        "{refused}"
+    );
     // The refusal took nothing from the global cap.
     assert_eq!(slots.total.available_permits(), 7);
     // Another credential is counted on its own.
@@ -116,6 +133,17 @@ fn a_panic_while_holding_a_slot_frees_it() {
 fn the_global_cap_refuses_before_any_credential_is_counted() {
     let slots = WaitSlots::new(1, 5);
     let _ann = acquire_wait_slot(&slots, &caller("ann", Some(ANN)), WAIT).unwrap();
-    assert!(acquire_wait_slot(&slots, &caller("bob", Some(BOB)), WAIT).is_err());
+    let refused = refusal(acquire_wait_slot(&slots, &caller("bob", Some(BOB)), WAIT));
+    assert!(refused.contains(GLOBAL_REFUSAL), "{refused}");
     assert_eq!(slots.held().len(), 1, "the refused caller left no entry");
+}
+
+#[test]
+fn a_per_credential_cap_of_zero_counts_as_one() {
+    let slots = WaitSlots::new(10, 0);
+    let ann = caller("ann", Some(ANN));
+    let _one = acquire_wait_slot(&slots, &ann, WAIT).unwrap();
+    assert!(_one.is_some(), "a cap of 0 must not refuse every wait");
+    let refused = refusal(acquire_wait_slot(&slots, &ann, WAIT));
+    assert!(refused.contains(PER_CREDENTIAL_REFUSAL), "{refused}");
 }

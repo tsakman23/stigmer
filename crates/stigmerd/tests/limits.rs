@@ -116,6 +116,33 @@ fn spawn_long_wait_as(addr: &str, name: &'static str) -> std::thread::JoinHandle
     })
 }
 
+/// Of two waits started at once, the one refused at once (429); returns the other, which holds
+/// a slot. Fails if neither is refused within 10 s.
+fn one_refused(
+    a: std::thread::JoinHandle<(u16, String)>,
+    b: std::thread::JoinHandle<(u16, String)>,
+    who: &str,
+) -> std::thread::JoinHandle<(u16, String)> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (refused, held) = if a.is_finished() {
+            (a, b)
+        } else if b.is_finished() {
+            (b, a)
+        } else {
+            assert!(
+                Instant::now() < deadline,
+                "{who}'s second wait was never refused"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        };
+        let (status, body) = refused.join().expect("refused wait");
+        assert_eq!(status, 429, "only a refused wait ends this early: {body}");
+        return held;
+    }
+}
+
 #[test]
 fn max_waits_per_credential_bounds_one_callers_waits_only() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -124,30 +151,20 @@ fn max_waits_per_credential_bounds_one_callers_waits_only() {
         &["--max-waits-per-credential", "1"],
     );
     // Two waits by alice at once: exactly one is refused at once, the other holds her slot.
-    let mut a = Some(spawn_long_wait_as(&server.addr, "alice"));
-    let mut b = Some(spawn_long_wait_as(&server.addr, "alice"));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let held = loop {
-        let done = [&a, &b].map(|h| h.as_ref().is_some_and(|h| h.is_finished()));
-        if done[0] || done[1] {
-            let (refused, held) = if done[0] {
-                (a.take(), b.take())
-            } else {
-                (b.take(), a.take())
-            };
-            let (status, body) = refused.expect("refused").join().expect("refused wait");
-            assert_eq!(status, 429, "only a refused wait ends this early: {body}");
-            break held.expect("held");
-        }
-        assert!(
-            Instant::now() < deadline,
-            "alice's second wait was never refused"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    };
-    // bob is another caller with a slot of his own: his wait is answered by the post below
-    // whether it was already sleeping or not, and a refused one would be 429.
-    let bob = spawn_long_wait_as(&server.addr, "bob");
+    let alice = one_refused(
+        spawn_long_wait_as(&server.addr, "alice"),
+        spawn_long_wait_as(&server.addr, "alice"),
+        "alice",
+    );
+    // While alice holds hers, bob gets a slot of his own: of two waits by him, again exactly one
+    // is refused, because the other holds his one slot (a refusal by the global cap or by a
+    // shared key would refuse both).
+    let bob = one_refused(
+        spawn_long_wait_as(&server.addr, "bob"),
+        spawn_long_wait_as(&server.addr, "bob"),
+        "bob",
+    );
+    // A post by a third name wakes both held waits, which return the event.
     let (status, body) = http(
         &server.addr,
         "POST",
@@ -159,7 +176,7 @@ fn max_waits_per_credential_bounds_one_callers_waits_only() {
         r#"{"channel":"eng","text":"wake"}"#,
     );
     assert_eq!(status, 201, "{body}");
-    for wait in [held, bob] {
+    for wait in [alice, bob] {
         let (status, body) = wait.join().expect("wait");
         assert_eq!(status, 200, "{body}");
         assert!(body.contains("thread.created"), "{body}");
@@ -211,24 +228,40 @@ fn help_documents_the_limit_flags_and_their_defaults() {
         .output()
         .expect("run help");
     let help = String::from_utf8_lossy(&out.stdout);
-    for (flag, default) in [
-        ("--max-waits", "[default: 256]"),
-        ("--max-waits-per-credential", "[default: 16]"),
-        ("--auth-failures-per-minute", "[default: 10]"),
-        ("--join-per-minute", "[default: 10]"),
-        ("--session-idle-hours", "[default: 8]"),
-        ("--session-max-days", "[default: 7]"),
+    // Each flag's default, and words its paragraph must use: claims share the wait caps.
+    for (flag, default, words) in [
+        ("--max-waits ", "[default: 256]", &["event", "claim"][..]),
+        (
+            "--max-waits-per-credential",
+            "[default: 16]",
+            &["claim"][..],
+        ),
+        ("--auth-failures-per-minute", "[default: 10]", &[][..]),
+        ("--join-per-minute", "[default: 10]", &[][..]),
+        ("--session-idle-hours", "[default: 8]", &[][..]),
+        ("--session-max-days", "[default: 7]", &[][..]),
     ] {
         let line = help
             .lines()
             .position(|l| l.trim_start().starts_with(flag))
             .unwrap_or_else(|| panic!("{flag} missing from help: {help}"));
-        // clap puts the default at the end of the flag's description paragraph.
+        // clap puts the default at the end of the flag's description, which ends at the next
+        // flag's line (or a blank line), so one flag's text never vouches for another's.
         let paragraph: String = help
             .lines()
             .skip(line)
-            .take_while(|l| !l.trim().is_empty())
+            .enumerate()
+            .take_while(|(i, l)| {
+                !l.trim().is_empty() && (*i == 0 || !l.trim_start().starts_with('-'))
+            })
+            .map(|(_, l)| l)
             .collect();
         assert!(paragraph.contains(default), "{flag}: {paragraph}");
+        for word in words {
+            assert!(
+                paragraph.contains(word),
+                "{flag} must mention {word}: {paragraph}"
+            );
+        }
     }
 }

@@ -447,9 +447,11 @@ Errors have their own codes: 409 `task_claimed`, `stale_claim` (your claim ended
 | `--max-connections` | 1024 | 1 or more | connections open at once; further connections are closed without a response |
 | `--max-connections-per-source` | 64 | 1 to 100,000 | connections open at once from one address (IPv6 per /64); `--trusted-proxy` addresses are exempt |
 | `--max-waits` | 256 | 1 to 100,000 | requests that wait (event reads with `timeout_s` above 0, claims with `wait_seconds`) at the same time; more get 429 |
-| `--max-waits-per-credential` | 16 | 1 to 100,000 | of those, the most one token holds (its browser sessions included; in local mode, one `X-Stigmer-As` name), so one client cannot take every slot; more get 429. No effect at or above `--max-waits` |
+| `--max-waits-per-credential` | 16 | 1 to 100,000 | of those, the most one token holds (its browser sessions included; in local mode, one `X-Stigmer-As` name), so one client cannot take every slot; more get 429. No effect at or above `--max-waits`. Fairness, not a defence: see below |
 | `--auth-failures-per-minute` | 10 | 1 to 10,000 | failed authentications per source address per minute; more get 429 |
 | `--join-per-minute` | 10 | 1 to 10,000 | `POST /v1/join` attempts, successful or not, per source address per minute; more get 429 |
+
+`--max-waits-per-credential` shares the slots fairly between callers that cooperate; it is not a defence against one that does not. In local mode a caller can name itself anything with `X-Stigmer-As`, so rotating names gets around it. In network mode it counts per token: a member cannot mint tokens through the API, but a board admin can mint invites and join under new names (each with its own token), and the operator can issue a member more tokens with `stigmerd admin issue-member-token`, which leaves the old ones valid. `--max-waits` stays the hard bound on all of them together.
 
 The rate limits are kept in memory and start empty when the server restarts. See [ADR 0011](docs/adr/0011-authentication-policy-401-403-404.md) for how they are applied.
 

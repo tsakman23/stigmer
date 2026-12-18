@@ -66,13 +66,14 @@ struct ServeArgs {
     /// exempt (only --max-connections bounds them).
     #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u32).range(1..=100_000))]
     max_connections_per_source: u32,
-    /// Most event reads that may wait (timeout_s > 0) at the same time; further waiting reads get
-    /// 429. Reads that do not wait are not counted.
+    /// Most requests that may wait at the same time: event reads with timeout_s > 0 and task
+    /// claims with wait_seconds > 0 share this cap; further waiting requests get 429. Requests
+    /// that do not wait are not counted.
     #[arg(long, default_value_t = 256, value_parser = clap::value_parser!(u32).range(1..=100_000))]
     max_waits: u32,
-    /// Of --max-waits, the most one credential may hold (in local mode, one X-Stigmer-As name),
-    /// so one client cannot take them all; its further waits get 429. No effect at or above
-    /// --max-waits.
+    /// Of --max-waits, the most one credential may hold (event reads and claims alike; in local
+    /// mode, one X-Stigmer-As name), so one client cannot take them all; its further waits get
+    /// 429. Fairness between callers, not a defence; no effect at or above --max-waits.
     #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(1..=100_000))]
     max_waits_per_credential: u32,
     /// Failed authentications allowed per source address per minute; further requests from that
