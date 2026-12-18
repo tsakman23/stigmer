@@ -16,7 +16,7 @@ tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
 # `trace`: a test counts the statements a task listing runs.
-rusqlite = { version = "0.43.0", features = ["bundled", "trace"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "trace"] }
 stigmer-store-conformance = { path = "../stigmer-store-conformance", version = "0.4.0" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
