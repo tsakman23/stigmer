@@ -42,6 +42,11 @@ pub struct LogFailingStore {
     pub credential_touches: AtomicUsize,
     /// While true, `touch_credential` fails with a backend error and changes nothing.
     pub fail_touch: AtomicBool,
+    /// While true, `touch_credential` reports its credential gone (`NotFound`), as if it were
+    /// deleted between the request's checks and the stamp.
+    pub touch_gone: AtomicBool,
+    /// While true, `find_credential` fails with a backend error.
+    pub fail_find_credential: AtomicBool,
 }
 
 /// A `consume_invite` call to make at a chosen moment.
@@ -63,6 +68,8 @@ impl LogFailingStore {
             session_credential_gone: AtomicBool::new(false),
             credential_touches: AtomicUsize::new(0),
             fail_touch: AtomicBool::new(false),
+            touch_gone: AtomicBool::new(false),
+            fail_find_credential: AtomicBool::new(false),
         }
     }
 
@@ -256,7 +263,14 @@ impl IdentityStore for LogFailingStore {
         &self,
         id: &TokenId,
     ) -> impl Future<Output = Result<Option<Credential>, StoreError>> + Send {
-        self.inner.find_credential(id)
+        let fail = self.fail_find_credential.load(Ordering::SeqCst);
+        let find = self.inner.find_credential(id);
+        async move {
+            if fail {
+                return Err(StoreError::Backend("credential read failed".into()));
+            }
+            find.await
+        }
     }
 
     fn touch_credential(
@@ -266,10 +280,18 @@ impl IdentityStore for LogFailingStore {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.credential_touches.fetch_add(1, Ordering::SeqCst);
         let fail = self.fail_touch.load(Ordering::SeqCst);
+        let gone = self.touch_gone.load(Ordering::SeqCst);
+        let missing = id.to_string();
         let touch = self.inner.touch_credential(id, now_ms);
         async move {
             if fail {
                 return Err(StoreError::Backend("touch failed".into()));
+            }
+            if gone {
+                return Err(StoreError::NotFound {
+                    entity: Entity::Credential,
+                    id: missing,
+                });
             }
             touch.await
         }
