@@ -11,6 +11,14 @@ pub(crate) const FIRST_RETRY: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(30);
 /// How many times one call retries a server error (`Retry::Limited`) before reporting it.
 const SERVER_ERROR_RETRIES: u32 = 3;
+/// The longest `Retry-After` honoured, so a server or proxy asking for a day is still retried soon.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
+
+/// The pause before a retry: the backoff `delay`, or the server's `Retry-After` (at most
+/// `MAX_RETRY_AFTER`) when that is longer.
+fn pause_for(delay: Duration, retry_after: Option<Duration>) -> Duration {
+    delay.max(retry_after.unwrap_or_default().min(MAX_RETRY_AFTER))
+}
 
 /// The pause after `delay`: doubled, at most `MAX_RETRY`.
 pub(crate) fn next_delay(delay: Duration) -> Duration {
@@ -70,12 +78,10 @@ pub(crate) fn retrying_when<T>(
         match op() {
             Ok(value) => return Ok(Some(value)),
             Err(err) if may_pass(&err) => {
-                let pause_for = delay.max(err.retry_after.unwrap_or_default());
+                let next = pause_for(delay, err.retry_after);
                 let wait = match deadline {
-                    Some(deadline) => {
-                        pause_for.min(deadline.saturating_duration_since(Instant::now()))
-                    }
-                    None => pause_for,
+                    Some(deadline) => next.min(deadline.saturating_duration_since(Instant::now())),
+                    None => next,
                 };
                 if wait.is_zero() {
                     return Ok(None);
@@ -115,6 +121,15 @@ mod tests {
             seen.push(delay.as_secs());
         }
         assert_eq!(seen, vec![1, 2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    #[test]
+    fn retry_after_is_honoured_up_to_five_minutes() {
+        let secs = Duration::from_secs;
+        assert_eq!(pause_for(secs(1), None), secs(1));
+        assert_eq!(pause_for(secs(1), Some(secs(3))), secs(3));
+        assert_eq!(pause_for(secs(4), Some(secs(2))), secs(4));
+        assert_eq!(pause_for(secs(1), Some(secs(86_400))), secs(300));
     }
 
     #[test]
