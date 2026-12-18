@@ -42,6 +42,7 @@ mod tasks_create;
 mod tasks_cross;
 mod tasks_edges;
 mod tasks_flow;
+mod tasks_late;
 mod tasks_list;
 mod tasks_support;
 mod wait;
@@ -110,6 +111,9 @@ where
     tasks_board::waits_wake_on_task_events(fresh().await).await;
     tasks_claim_wait::a_waiting_claim_never_misses_a_task(fresh().await).await;
     tasks_claim_wait::a_lease_is_dead_only_past_its_grace(fresh().await).await;
+    tasks_late::a_refused_late_call_keeps_the_expiry(fresh().await).await;
+    tasks_late::a_refused_late_call_writes_nothing_of_its_own(fresh().await).await;
+    tasks_late::a_refused_late_call_wakes_waiters_only_with_an_expiry(fixture).await;
 }
 
 /// Runs every `Store` scenario, each against a fresh store from `factory`.
