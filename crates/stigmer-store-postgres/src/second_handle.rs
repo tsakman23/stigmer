@@ -1,8 +1,10 @@
 //! Test support for the conformance suites and the wake-up tests: a second handle on a store's
 //! database, and a view of the handle's notifier, listener and pool.
 
+use std::future::Future;
+
 use stigmer_core::BoardId;
-use stigmer_store::StoreError;
+use stigmer_store::{ChainReport, StoreError};
 
 use crate::error::backend;
 use crate::{listener, pool, PgStore};
@@ -83,5 +85,21 @@ impl PgStore {
     pub fn pool_in_use_for_tests(&self) -> usize {
         let status = self.pool.status();
         status.size.saturating_sub(status.available)
+    }
+
+    /// Test support, not API: [`stigmer_store::Store::verify_chain`] with `batch` events per
+    /// read, awaiting `between(checked)` after each full batch with no pooled connection held.
+    #[doc(hidden)]
+    pub async fn verify_chain_in_batches_for_tests<F, Fut>(
+        &self,
+        board: &BoardId,
+        batch: u64,
+        between: F,
+    ) -> Result<ChainReport, StoreError>
+    where
+        F: FnMut(u64) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        crate::chain::verify_chain_in_batches(&self.pool, board, batch, between).await
     }
 }
