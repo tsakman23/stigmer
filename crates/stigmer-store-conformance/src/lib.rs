@@ -114,6 +114,7 @@ where
     tasks_late::a_refused_late_call_keeps_the_expiry(fresh().await).await;
     tasks_late::a_refused_late_call_writes_nothing_of_its_own(fresh().await).await;
     tasks_late::a_refused_late_call_wakes_waiters_only_with_an_expiry(fixture).await;
+    tasks_late::a_late_call_and_a_takeover_record_one_expiry(fixture).await;
 }
 
 /// Runs every `Store` scenario, each against a fresh store from `factory`.
