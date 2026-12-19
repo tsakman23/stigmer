@@ -68,59 +68,6 @@ impl SqliteStore {
     {
         self.verify_chain_in_batches(board, batch, between).await
     }
-
-    /// Test support, not API: overwrites the stored hash of `board`'s event `seq`.
-    #[doc(hidden)]
-    pub async fn corrupt_event_for_tests(
-        &self,
-        board: &BoardId,
-        seq: u64,
-    ) -> Result<(), StoreError> {
-        self.tamper_for_tests(
-            "UPDATE events SET hash = printf('%064d', 0) WHERE board_id = ?1 AND seq = ?2",
-            board,
-            seq,
-        )
-        .await
-    }
-
-    /// Test support, not API: deletes `board`'s event `seq`.
-    #[doc(hidden)]
-    pub async fn delete_event_for_tests(
-        &self,
-        board: &BoardId,
-        seq: u64,
-    ) -> Result<(), StoreError> {
-        self.tamper_for_tests(
-            "DELETE FROM events WHERE board_id = ?1 AND seq = ?2",
-            board,
-            seq,
-        )
-        .await
-    }
-
-    /// Runs `sql` on event `seq` of `board`; an error unless it changed exactly that row.
-    async fn tamper_for_tests(
-        &self,
-        sql: &'static str,
-        board: &BoardId,
-        seq: u64,
-    ) -> Result<(), StoreError> {
-        let board = board.clone();
-        let seq = i64::try_from(seq).map_err(crate::backend)?;
-        match self
-            .run(move |conn| {
-                conn.execute(sql, (board.as_str(), seq))
-                    .map_err(crate::backend)
-            })
-            .await?
-        {
-            1 => Ok(()),
-            n => Err(StoreError::Backend(format!(
-                "tampering changed {n} events, not 1"
-            ))),
-        }
-    }
 }
 
 #[cfg(test)]

@@ -290,24 +290,29 @@ pub(crate) struct ChainCheck {
     pub(crate) last_seq: u64,
 }
 
-/// Starts a check of the board's chain: reads its head and its last stored event in one read
-/// transaction. The check stops at the later of the two, so it never reaches events appended
-/// after it started, while events stored past the head are still checked and reported.
+/// Starts a check of the board's chain: reads its head and the first and last stored events in
+/// one read transaction. The check stops at the later of the head and the last event, so it
+/// never reaches events appended after it started, while events stored past the head are still
+/// checked and reported. `Err` holds the report when the check is already over: an event at
+/// seq 0 or below comes before genesis, so seq 1 is bad.
 pub(crate) fn chain_start(
     conn: &mut Connection,
     board: &BoardId,
-) -> Result<ChainCheck, StoreError> {
+) -> Result<Result<ChainCheck, ChainReport>, StoreError> {
     let tx = conn.transaction().map_err(backend)?;
     let (head_seq, head_hash) =
         board_head(&tx, board)?.ok_or_else(|| not_found(Entity::Board, board))?;
-    let last_stored: Option<i64> = tx
+    let (first_stored, last_stored): (Option<i64>, Option<i64>) = tx
         .query_row(
-            "SELECT max(seq) FROM events WHERE board_id = ?1",
+            "SELECT min(seq), max(seq) FROM events WHERE board_id = ?1",
             [board.as_str()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(backend)?;
-    Ok(ChainCheck {
+    if first_stored.is_some_and(|seq| seq <= 0) {
+        return Ok(Err(BAD_GENESIS));
+    }
+    Ok(Ok(ChainCheck {
         stop: head_seq.max(
             last_stored
                 .and_then(|seq| u64::try_from(seq).ok())
@@ -317,8 +322,15 @@ pub(crate) fn chain_start(
         head_hash,
         prev: GENESIS_HASH.to_owned(),
         last_seq: 0,
-    })
+    }))
 }
+
+/// The report for a chain with an event at seq 0 or below: seq 1 is the first bad one.
+const BAD_GENESIS: ChainReport = ChainReport {
+    valid: false,
+    checked: 1,
+    first_bad_seq: Some(1),
+};
 
 /// Recomputes the next `batch` events of the chain, in seq order. Returns the report when the
 /// check is over (a bad event, or the end), `None` while events remain.

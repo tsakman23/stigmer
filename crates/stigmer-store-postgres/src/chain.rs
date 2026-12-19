@@ -40,14 +40,16 @@ where
     Fut: Future<Output = ()>,
 {
     let batch = i64::try_from(batch.max(1)).map_err(backend)?;
-    // One statement, so the head and the last stored event come from one snapshot. The check
-    // stops at the later of the two: it never reaches events appended after it started, while
-    // events stored past the head are still checked and reported.
+    // One statement, so the head and the first and last stored events come from one snapshot.
+    // The check stops at the later of the head and the last event: it never reaches events
+    // appended after it started, while events stored past the head are still checked and
+    // reported.
     let start = pool::client(pool)
         .await?
         .query_opt(
             "SELECT b.head_seq, b.head_hash,
-                    (SELECT max(e.seq) FROM events e WHERE e.board_id = b.id)
+                    (SELECT max(e.seq) FROM events e WHERE e.board_id = b.id),
+                    (SELECT min(e.seq) FROM events e WHERE e.board_id = b.id)
                FROM boards b WHERE b.id = $1",
             &[&board.as_str()],
         )
@@ -56,6 +58,15 @@ where
         .ok_or_else(|| not_found(Entity::Board, board))?;
     let (head_seq, head_hash) = head_from_row(&start)?;
     let last_stored: Option<i64> = start.try_get(2).map_err(db)?;
+    let first_stored: Option<i64> = start.try_get(3).map_err(db)?;
+    if first_stored.is_some_and(|seq| seq <= 0) {
+        // An event at seq 0 or below comes before genesis: seq 1 is the first bad one.
+        return Ok(ChainReport {
+            valid: false,
+            checked: 1,
+            first_bad_seq: Some(1),
+        });
+    }
     let stop = head_seq.max(
         last_stored
             .and_then(|seq| u64::try_from(seq).ok())

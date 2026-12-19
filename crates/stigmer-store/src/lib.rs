@@ -170,7 +170,10 @@ pub trait Store: Send + Sync + 'static {
     /// or lock only while it runs, so checking a long chain never stalls writes or keeps an old
     /// snapshot open. The check covers the chain up to the board head as read when it starts (or
     /// up to the last stored event, if one lies past that head): events appended while it runs
-    /// are left out, never reported bad, and `checked` does not count them.
+    /// are left out, never reported bad, and `checked` does not count them. On Postgres each
+    /// batch is its own statement and snapshot, so an edit made behind the store's back while a
+    /// check runs can give a verdict that mixes the log before and after it (one snapshot for the
+    /// whole chain ruled that out); a check started after the edit sees it whole.
     fn verify_chain(
         &self,
         board: &BoardId,

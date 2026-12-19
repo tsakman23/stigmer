@@ -121,9 +121,13 @@ impl SqliteStore {
     {
         let batch = batch.max(1);
         let start = board.clone();
-        let mut check = self
+        let mut check = match self
             .run(move |conn| posts::chain_start(conn, &start))
-            .await?;
+            .await?
+        {
+            Ok(check) => check,
+            Err(report) => return Ok(report),
+        };
         loop {
             let board = board.clone();
             let (next, report) = self

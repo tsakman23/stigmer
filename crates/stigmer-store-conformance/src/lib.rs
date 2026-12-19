@@ -63,6 +63,7 @@ where
     let factory = || fixture.fresh();
     run_store_suite(factory).await;
     chain_batches::a_long_chain_verifies_in_batches(fixture).await;
+    chain_batches::chain_edges_verify_at_tiny_batch_sizes(fixture).await;
     identity::run_identity_suite(factory).await;
     cross_instance::run_cross_instance_suite(fixture).await;
     cross_instance::run_cross_instance_identity_suite(fixture).await;

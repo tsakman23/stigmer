@@ -40,21 +40,17 @@ pub trait Fixture {
         F: FnMut(u64) -> Fut,
         Fut: Future<Output = ()>;
 
-    /// Overwrites the stored hash of `board`'s event `seq`, behind the store's back.
-    fn corrupt_event(
-        &self,
-        store: &Self::Store,
-        board: &BoardId,
-        seq: u64,
-    ) -> impl Future<Output = ()>;
+    /// Overwrites the stored hash of `board`'s event `seq` in the database of the store
+    /// [`Fixture::fresh`] made last, behind the store's back.
+    fn corrupt_event(&self, board: &BoardId, seq: u64) -> impl Future<Output = ()>;
 
-    /// Deletes `board`'s event `seq`, behind the store's back.
-    fn delete_event(
-        &self,
-        store: &Self::Store,
-        board: &BoardId,
-        seq: u64,
-    ) -> impl Future<Output = ()>;
+    /// Deletes `board`'s event `seq` in the database of the store [`Fixture::fresh`] made last,
+    /// behind the store's back.
+    fn delete_event(&self, board: &BoardId, seq: u64) -> impl Future<Output = ()>;
+
+    /// Stores a copy of `board`'s event `from` as its event `to` in the database of the store
+    /// [`Fixture::fresh`] made last, behind the store's back.
+    fn copy_event(&self, board: &BoardId, from: u64, to: i64) -> impl Future<Output = ()>;
 }
 
 /// The one line [`run_all`](crate::run_all) prints when every suite has passed.
