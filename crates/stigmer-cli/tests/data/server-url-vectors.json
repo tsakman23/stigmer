@@ -1,0 +1,85 @@
+{
+  "about": "Server URLs and the base the CLI (crates/stigmer-cli/src/ctx.rs, server_url) and the TypeScript SDK (sdk/typescript/test/client.test.ts) keep for them; null means both refuse the URL. The CLI keys saved logins by this base.",
+  "vectors": [
+    {
+      "input": "https://board.example.com",
+      "base": "https://board.example.com"
+    },
+    {
+      "input": "https://alice:s3cret@board.example.com",
+      "base": "https://board.example.com"
+    },
+    {
+      "input": "http://alice:@127.0.0.1:7878/",
+      "base": "http://127.0.0.1:7878"
+    },
+    {
+      "input": "http://alice@127.0.0.1:7878",
+      "base": "http://127.0.0.1:7878"
+    },
+    {
+      "input": "https://al%40ice:p%3As%2Fs@h.test:8443/base/",
+      "base": "https://h.test:8443/base"
+    },
+    {
+      "input": "http://u:p@[::1]:7878",
+      "base": "http://[::1]:7878"
+    },
+    {
+      "input": "https://h.test/x?token=abc",
+      "base": "https://h.test/x"
+    },
+    {
+      "input": "https://h.test/#frag",
+      "base": "https://h.test"
+    },
+    {
+      "input": "https://u:p@h.test/x/?q=1#f",
+      "base": "https://h.test/x"
+    },
+    {
+      "input": "HTTPS://Board.Example.COM/Base",
+      "base": "https://board.example.com/Base"
+    },
+    {
+      "input": "http://h.test:80/",
+      "base": "http://h.test"
+    },
+    {
+      "input": "https://h.test:443/x",
+      "base": "https://h.test/x"
+    },
+    {
+      "input": "http://h.test:443",
+      "base": "http://h.test:443"
+    },
+    {
+      "input": "https://h.test:/",
+      "base": "https://h.test"
+    },
+    {
+      "input": "https://h.test:99999",
+      "base": null
+    },
+    {
+      "input": "http://u:p@h.test:port",
+      "base": null
+    },
+    {
+      "input": "http://u:p@/x",
+      "base": null
+    },
+    {
+      "input": "ftp://u:p@h.test",
+      "base": null
+    },
+    {
+      "input": "u:p@h.test",
+      "base": null
+    },
+    {
+      "input": "not a url",
+      "base": null
+    }
+  ]
+}

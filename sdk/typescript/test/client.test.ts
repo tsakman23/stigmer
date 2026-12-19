@@ -357,6 +357,29 @@ test("url_credentials_are_never_echoed_or_sent", async () => {
   assert.ok(seenUrls[0]!.startsWith("https://board.test:8443/base/v1/boards/main/events"));
 });
 
+// The same vectors the CLI's server_url test reads: both keep the same base for every URL.
+const URL_VECTORS = new URL("../../../../crates/stigmer-cli/tests/data/server-url-vectors.json", import.meta.url);
+
+test("url_base_matches_the_cli_for_the_shared_vectors", async () => {
+  const { vectors } = JSON.parse(await readFile(URL_VECTORS, "utf8")) as {
+    vectors: { input: string; base: string | null }[];
+  };
+  assert.ok(vectors.length > 15);
+  for (const { input, base } of vectors) {
+    if (base === null) {
+      assert.throws(() => new Stigmer({ url: input }), StigmerError, input);
+      continue;
+    }
+    let seen = "";
+    const failing = async (url: string | URL | Request): Promise<Response> => {
+      seen = String(url);
+      throw new TypeError("offline");
+    };
+    await assert.rejects(new Stigmer({ url: input, fetch: failing }).whoami());
+    assert.equal(seen, `${base}/v1/whoami`, input);
+  }
+});
+
 test("no_runtime_dependencies", async () => {
   const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
   assert.equal(pkg.dependencies, undefined);

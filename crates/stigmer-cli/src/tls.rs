@@ -63,7 +63,7 @@ pub(crate) fn tls_config(ca_cert: Option<&Path>) -> Result<TlsConfig, CliError> 
 pub(crate) fn check_credential_transport(url: &str, insecure: bool) -> Result<(), CliError> {
     let uri: Uri = url.parse().map_err(|_| {
         CliError::usage(
-            format!("invalid --url {url:?}"),
+            "--url is not a valid absolute URL",
             "pass a URL such as https://board.example.com",
         )
     })?;

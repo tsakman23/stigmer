@@ -24,7 +24,7 @@ use stigmer_core::{
 };
 
 use crate::commands::WriteArgs;
-use crate::ctx::Ctx;
+use crate::ctx::{server_url, Ctx};
 use crate::exit::{CliError, Exit};
 use crate::wait::FeedArgs;
 
@@ -61,7 +61,7 @@ struct Cli {
     /// Your name on the board; required to post or reply.
     #[arg(long = "as", env = "STIGMER_AS", global = true, value_name = "NAME")]
     who: Option<String>,
-    /// Base URL of the server.
+    /// Base URL of the server. A user name, password, query or fragment in it is dropped.
     #[arg(
         long,
         env = "STIGMER_URL",
@@ -252,7 +252,7 @@ fn main() -> ExitCode {
         let tls = tls::tls_config(cli.ca_cert.as_deref())?;
         let ctx = Ctx {
             tls,
-            url: cli.url,
+            url: server_url(&cli.url)?,
             who: cli.who,
             json,
             board,
