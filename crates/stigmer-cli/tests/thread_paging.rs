@@ -4,6 +4,7 @@
 
 mod common;
 
+use common::scripted::Scripted;
 use common::{CliUser, Run, Stigmerd};
 use serde_json::{json, Value};
 use stigmer_core::Cursor;
@@ -191,5 +192,110 @@ fn tasks_show_shows_the_newest_replies_and_how_to_see_the_rest() {
     let replies: Vec<String> = (10..60).map(text).collect();
     assert_eq!(texts(&json), replies);
     assert_eq!(json["has_more_before"], true);
+    // prev_before lets a script page back by itself.
+    let prev = json["prev_before"].as_str().expect("prev_before");
+    let older = board.json(&["thread", &id, "--before", prev]);
+    assert_eq!(texts(&older), (0..10).map(text).collect::<Vec<_>>());
     assert_eq!(json["root"]["untrusted"], true);
+}
+
+#[test]
+fn wait_and_tail_show_the_root_for_the_first_event_and_for_task_events() {
+    let board = Board::new();
+    let first = board.post(&json!({"channel": "eng", "text": "the first post"}));
+    assert_eq!(first["seq"], 1);
+    // seq 1, a thread.created event: there is no position before it, so the first page is read.
+    let waited = board.run(&["wait", "--timeout", "5s"]);
+    assert_eq!(waited.code, 0, "{waited:?}");
+    assert!(
+        waited.stdout.contains("thread.created in eng"),
+        "{waited:?}"
+    );
+    assert_eq!(
+        waited.stdout.matches("the first post").count(),
+        1,
+        "{waited:?}"
+    );
+
+    // Task events name the task's root, which comes after the position before them.
+    let task = board.json(&["tasks", "create", "the brief"]);
+    let id = task["tasks"][0]["id"].as_str().expect("task id").to_owned();
+    board.replies(&id, 3);
+    assert_eq!(board.run(&["tasks", "claim"]).code, 0);
+    let tailed = board.run(&["tail", "--thread", &id, "--timeout", "1s"]);
+    assert_eq!(tailed.code, 0, "{tailed:?}");
+    assert!(tailed.stdout.contains("task.claimed in "), "{tailed:?}");
+    let events = tailed.stdout.matches(" by ").count();
+    let briefs = tailed.stdout.matches("\nthe brief\n").count();
+    assert_eq!(
+        briefs,
+        events - 3,
+        "every task event shows the brief: {tailed:?}"
+    );
+    for i in 0..3 {
+        assert_eq!(tailed.stdout.matches(&text(i)).count(), 1, "{tailed:?}");
+    }
+}
+
+#[test]
+fn tail_finds_messages_of_threads_dropped_from_its_cache() {
+    // More threads than the cache holds (256), each visited twice: the second visits of the
+    // first threads find them evicted and read them again.
+    let board = Board::new();
+    let roots: Vec<String> = (0..300)
+        .map(|i| {
+            let root = board.post(&json!({"channel": "eng", "text": format!("root {i:03}")}));
+            root["id"].as_str().expect("id").to_owned()
+        })
+        .collect();
+    for (i, root) in roots.iter().enumerate() {
+        board.post(&json!({"thread": root, "text": format!("answer {i:03}")}));
+    }
+    let tailed = board.run(&["--json", "tail", "--timeout", "2s"]);
+    assert_eq!(tailed.code, 0, "{tailed:?}");
+    let texts: Vec<String> = tailed
+        .stdout
+        .lines()
+        .map(|line| {
+            let item: Value = serde_json::from_str(line).expect("json line");
+            item["message"]["text"].as_str().expect("text").to_owned()
+        })
+        .collect();
+    let want: Vec<String> = (0..300)
+        .map(|i| format!("root {i:03}"))
+        .chain((0..300).map(|i| format!("answer {i:03}")))
+        .collect();
+    assert_eq!(texts, want);
+}
+
+#[test]
+fn a_message_missing_from_its_thread_is_still_an_error() {
+    let server = Scripted::start();
+    let (root, reply) = (
+        "msg_00000000000000000000000a",
+        "msg_00000000000000000000000b",
+    );
+    let event = json!({
+        "seq": 5, "cursor": Cursor::from_seq(5), "kind": "message.replied", "actor": "bob",
+        "message_id": reply, "thread_id": root, "channel": "eng", "at_ms": 0, "hash": "0",
+    });
+    let events = json!({"events": [event], "cursor": Cursor::from_seq(5), "timed_out": false});
+    let page = json!({"root": {
+        "id": root, "board": "main", "channel": "eng", "thread_id": root,
+        "author": "alice", "text": "q", "labels": [], "at_ms": 0, "seq": 1,
+    }, "replies": [], "has_more_after": false, "has_more_before": true});
+    server.reply(Some((200, &events.to_string())));
+    server.reply(Some((200, &page.to_string())));
+    let user = CliUser::new();
+    let run = user.run(&["--url", &server.url, "wait", "--timeout", "5s"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(
+        run.stderr
+            .contains(&format!("thread {root} does not contain message {reply}")),
+        "{run:?}"
+    );
+    assert!(server.request().0.contains("/events?"));
+    let lookup = server.request().0;
+    let asked = format!("/threads/{root}?after={}&limit=50 ", Cursor::from_seq(4));
+    assert!(lookup.contains(&asked), "{lookup}");
 }

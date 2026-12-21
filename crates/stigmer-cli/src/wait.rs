@@ -178,6 +178,10 @@ fn shell_word(value: &str) -> String {
 
 /// The most threads `tail` keeps for message text; it runs for days, so the cache is bounded.
 const THREAD_CACHE: usize = 256;
+/// Replies one lookup reads from just before its event: the event's own reply comes first, and
+/// the rest serve the next events of a batch, so a cached page stays small (at most 256 pages
+/// of 51 messages).
+const LOOKUP_REPLIES: u32 = 50;
 /// How long past its deadline a wait may still retry fetching the text of events it already has.
 const MESSAGE_GRACE: Duration = Duration::from_secs(30);
 
@@ -267,7 +271,9 @@ impl Feed {
             Start::After(cursor) => ThreadPosition::After(cursor),
             Start::Beginning | Start::Now => ThreadPosition::First,
         };
-        let page = self.client.thread_page(&event.thread_id, &from, None)?;
+        let page = self
+            .client
+            .thread_page(&event.thread_id, &from, Some(LOOKUP_REPLIES))?;
         self.threads.insert(event.thread_id.clone(), page.thread);
         self.threads.message(event).ok_or_else(|| {
             CliError::new(

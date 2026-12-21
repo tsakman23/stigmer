@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use stigmer_core::task::Task;
-use stigmer_core::{parse_labels, Label, Message, ThreadPosition, MAX_WAIT_SECS};
+use stigmer_core::{parse_labels, Cursor, Label, Message, ThreadPosition, MAX_WAIT_SECS};
 
 use super::view::{emit_task, emit_tasks, now_ms, render_task};
 use super::{ClaimArgs, Filter, ListArgs};
@@ -66,6 +66,9 @@ struct ShowOutput<'a> {
     root: &'a Message,
     replies: &'a [Message],
     has_more_before: bool,
+    /// The cursor to read older replies with (`stigmer thread ID --before`); absent with no replies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prev_before: Option<&'a Cursor>,
 }
 
 /// How many of a task's newest replies `tasks show` prints: its latest notes matter most.
@@ -97,6 +100,7 @@ pub(crate) fn show(ctx: &Ctx, id_arg: &str) -> Result<Exit, CliError> {
         root: &thread.root,
         replies: &thread.replies,
         has_more_before: page.has_more_before,
+        prev_before: page.prev_before.as_ref(),
     };
     ctx.emit(&output, &text)?;
     Ok(Exit::Ok)

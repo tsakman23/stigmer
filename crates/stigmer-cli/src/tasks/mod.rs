@@ -4,7 +4,8 @@
 //! neutraliser inside an untrusted-data frame, and `--json` marks every task and message
 //! `"untrusted": true`. Outputs with `--json`: `create` and `list` print
 //! `{"tasks": [Task]}`, `show` prints `{"task": Task, "root": Message, "replies": [Message],
-//! "has_more_before": bool}` (the newest 50 replies; `has_more_before` says older ones exist),
+//! "has_more_before": bool, "prev_before": cursor}` (the newest 50 replies; `has_more_before`
+//! says older ones exist, and `prev_before`, absent with no replies, reads them),
 //! `claim` and every action print `{"task": Task}`, where Task is the server's task JSON. A claim
 //! that gets nothing exits 3 and prints no JSON on stdout (the error report goes to stderr).
 
