@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection};
 use axum::extract::{FromRequestParts, Path, State};
+use axum::http::header::{HeaderName, CACHE_CONTROL};
 use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
@@ -281,12 +282,20 @@ async fn remove_member<S: Store + IdentityStore, A: Authorize>(
 /// was lost, since only the hash of a token is kept. The token carries the member's own role and
 /// kind (roles live on memberships, not tokens); the member's other tokens stay as they are.
 /// The store checks the member and the live-token cap and writes the row in one transaction.
+/// A request body is not read: whatever is sent is ignored.
 async fn issue_member_token<S: Store + IdentityStore, A: Authorize>(
     State(state): State<AppState<S, A>>,
     Extension(who): Extension<Authenticated>,
     ClientSource(source): ClientSource,
     path: Result<Path<(String, String)>, PathRejection>,
-) -> Result<(StatusCode, Json<MemberTokenResponse>), ApiError> {
+) -> Result<
+    (
+        StatusCode,
+        [(HeaderName, &'static str); 1],
+        Json<MemberTokenResponse>,
+    ),
+    ApiError,
+> {
     require_network(&state)?;
     let (board, name) = path_or_400(path)?;
     let board = authorize_board(&state, &who, Action::ManageMembers, &board).await?;
@@ -313,6 +322,8 @@ async fn issue_member_token<S: Store + IdentityStore, A: Authorize>(
         .await?;
     Ok((
         StatusCode::CREATED,
+        // The answer holds a secret: no cache may keep it.
+        [(CACHE_CONTROL, "no-store")],
         Json(MemberTokenResponse {
             token: secret.full,
             board,

@@ -78,6 +78,8 @@ pub enum ErrorCode {
     WrongState,
     /// Only a person can do this, such as clearing an approval block (403).
     NeedsHuman,
+    /// The member already holds the most live tokens allowed on the board; revoke one first (409).
+    MemberTokenCap,
     /// A code this version does not know. Only ever produced by deserializing a newer
     /// server's response; servers never send it.
     #[serde(other)]
@@ -361,6 +363,7 @@ mod tests {
             (ErrorCode::StaleClaim, "stale_claim"),
             (ErrorCode::WrongState, "wrong_state"),
             (ErrorCode::NeedsHuman, "needs_human"),
+            (ErrorCode::MemberTokenCap, "member_token_cap"),
         ] {
             assert_eq!(serde_json::to_string(&code).unwrap(), format!("\"{name}\""));
             assert_eq!(

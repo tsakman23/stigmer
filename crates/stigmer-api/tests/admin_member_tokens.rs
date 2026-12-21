@@ -49,6 +49,10 @@ async fn an_admin_issues_a_token_that_authenticates_as_the_member() {
     for caller in [&admin, &root] {
         let reply = issue(&net, "main", "bob", caller).await;
         let token = issued(&reply);
+        assert_eq!(
+            reply.headers["cache-control"], "no-store",
+            "it carries a secret"
+        );
         let body = reply.json();
         let mut keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
         keys.sort();
@@ -127,8 +131,7 @@ async fn the_cap_refuses_one_more_live_token_and_a_revocation_frees_a_place() {
     }
     let before = net.store.security_log(1_000).await.unwrap().len();
     let over = issue(&net, "main", "bob", &admin).await;
-    refused(&over, StatusCode::CONFLICT, "conflict");
-    assert!(over.body.contains("revoke one first"), "{}", over.body);
+    refused(&over, StatusCode::CONFLICT, "member_token_cap");
     assert_eq!(
         net.store.security_log(1_000).await.unwrap().len(),
         before,
@@ -157,7 +160,7 @@ async fn the_cap_refuses_one_more_live_token_and_a_revocation_frees_a_place() {
     refused(
         &issue(&net, "main", "bob", &admin).await,
         StatusCode::CONFLICT,
-        "conflict",
+        "member_token_cap",
     );
 }
 
@@ -216,4 +219,64 @@ async fn a_browser_session_needs_the_request_token() {
             .count(),
         2
     );
+}
+
+#[tokio::test]
+async fn a_removed_member_gets_the_answer_an_unknown_one_gets() {
+    let net = network().await;
+    let main = board("main");
+    let admin = member_token(&net.store, &main, "ann", Role::Admin).await;
+    member_token(&net.store, &main, "bob", Role::Member).await;
+    let removed = delete(&net, "/v1/boards/main/members/bob", &admin).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    let again = issue(&net, "main", "bob", &admin).await;
+    let unknown = issue(&net, "main", "ghost", &admin).await;
+    refused(&again, StatusCode::NOT_FOUND, "not_found");
+    assert_eq!(
+        again.body.replace("bob", "ghost"),
+        unknown.body,
+        "the same answer as for a name never seen"
+    );
+    let creds = net.store.list_credentials(&main).await.unwrap();
+    assert!(
+        creds
+            .iter()
+            .filter(|c| c.principal.as_str() == "bob")
+            .all(|c| c.revoked_at_ms.is_some()),
+        "no live token for a removed member"
+    );
+}
+
+/// The route reads no body: whatever is sent, JSON or not, is ignored.
+#[tokio::test]
+async fn a_request_body_is_ignored() {
+    let net = network().await;
+    let main = board("main");
+    let admin = member_token(&net.store, &main, "ann", Role::Admin).await;
+    member_of_kind(
+        &*net.store,
+        &main,
+        "bob",
+        PrincipalKind::Agent,
+        Role::Member,
+    )
+    .await;
+    let body = json!({"role": "admin", "kind": "human", "label": "x"});
+    let req = request(
+        Method::POST,
+        "/v1/boards/main/members/bob/tokens",
+        Some(&admin),
+        Some(&body),
+    );
+    let reply = send(&net.app, req).await;
+    issued(&reply);
+    assert_eq!(
+        reply.json()["role"],
+        "member",
+        "the body cannot set the role"
+    );
+    assert_eq!(reply.json()["kind"], "agent");
+    let mut junk = issue_request("main", "bob", &admin);
+    *junk.body_mut() = axum::body::Body::from("not json");
+    issued(&send(&net.app, junk).await);
 }

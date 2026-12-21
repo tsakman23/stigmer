@@ -85,9 +85,10 @@ impl ApiError {
             ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::BoardArchived => StatusCode::CONFLICT,
             ErrorCode::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
-            ErrorCode::TaskClaimed | ErrorCode::StaleClaim | ErrorCode::WrongState => {
-                StatusCode::CONFLICT
-            }
+            ErrorCode::TaskClaimed
+            | ErrorCode::StaleClaim
+            | ErrorCode::WrongState
+            | ErrorCode::MemberTokenCap => StatusCode::CONFLICT,
             ErrorCode::NeedsHuman => StatusCode::FORBIDDEN,
             // Servers never send Unknown; if one ever reaches here it is a bug.
             ErrorCode::Internal | ErrorCode::Unknown => StatusCode::INTERNAL_SERVER_ERROR,
@@ -119,6 +120,9 @@ impl From<StoreError> for ApiError {
             }
             StoreError::Conflict(kind @ ConflictKind::BoardProtected) => {
                 Self::new(ErrorCode::Conflict, kind.to_string())
+            }
+            StoreError::Conflict(kind @ ConflictKind::TooManyTokens) => {
+                Self::new(ErrorCode::MemberTokenCap, kind.to_string())
             }
             StoreError::Conflict(_) => Self::new(ErrorCode::Conflict, err.to_string()),
             StoreError::Task(refusal) => refusal.into(),
