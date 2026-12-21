@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use stigmer_core::task::Task;
-use stigmer_core::{parse_labels, Label, Message, MAX_WAIT_SECS};
+use stigmer_core::{parse_labels, Label, Message, ThreadPosition, MAX_WAIT_SECS};
 
 use super::view::{emit_task, emit_tasks, now_ms, render_task};
 use super::{ClaimArgs, Filter, ListArgs};
@@ -65,16 +65,29 @@ struct ShowOutput<'a> {
     task: &'a Task,
     root: &'a Message,
     replies: &'a [Message],
+    has_more_before: bool,
 }
 
-/// `tasks show ID`: the task's block, then its brief and every reply, each framed.
+/// How many of a task's newest replies `tasks show` prints: its latest notes matter most.
+const SHOW_REPLIES: u32 = 50;
+
+/// `tasks show ID`: the task's block, then its brief and its newest replies, each framed.
 pub(crate) fn show(ctx: &Ctx, id_arg: &str) -> Result<Exit, CliError> {
     let id = message_id(id_arg)?;
     let client = ctx.client()?;
     let task: Task = client.get(&client.board_route(&format!("tasks/{id}")))?;
-    let thread = client.thread(&id)?;
+    let page = client.thread_page(&id, &ThreadPosition::Latest, Some(SHOW_REPLIES))?;
+    let thread = &page.thread;
     let mut text = render_task(&task, now_ms());
-    for message in std::iter::once(&thread.root).chain(&thread.replies) {
+    text.push('\n');
+    text.push_str(&render_message(&thread.root));
+    text.push('\n');
+    if page.has_more_before {
+        text.push_str(&format!(
+            "\nshowing the newest {SHOW_REPLIES} replies; see them all with: stigmer thread {id} --all\n"
+        ));
+    }
+    for message in &thread.replies {
         text.push('\n');
         text.push_str(&render_message(message));
         text.push('\n');
@@ -83,6 +96,7 @@ pub(crate) fn show(ctx: &Ctx, id_arg: &str) -> Result<Exit, CliError> {
         task: &task,
         root: &thread.root,
         replies: &thread.replies,
+        has_more_before: page.has_more_before,
     };
     ctx.emit(&output, &text)?;
     Ok(Exit::Ok)

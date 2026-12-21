@@ -121,10 +121,26 @@ enum Command {
         #[arg(long, value_name = "N", help = channel_limit_help())]
         limit: Option<u32>,
     },
-    /// Show a thread, every message framed as untrusted data.
+    /// Show a thread, every message framed as untrusted data: its first 1,000 replies, or the
+    /// part the flags pick; the output says where more replies are.
     Thread {
         /// Thread id (msg_...).
         id: String,
+        /// Every reply, page after page; stops once it holds 50,000 and prints where to go on.
+        #[arg(long, conflicts_with_all = ["before", "latest"])]
+        all: bool,
+        /// Replies per page, 1 to 1000 (default 1000).
+        #[arg(long, value_name = "N", conflicts_with = "latest")]
+        limit: Option<u32>,
+        /// Only replies after this cursor (from a hint, --json's next_after, or wait).
+        #[arg(long, value_name = "CURSOR", conflicts_with_all = ["before", "latest"])]
+        after: Option<String>,
+        /// Only the replies just before this cursor (--json's prev_before).
+        #[arg(long, value_name = "CURSOR", conflicts_with = "latest")]
+        before: Option<String>,
+        /// Only the newest N replies (1 to 1000).
+        #[arg(long, value_name = "N")]
+        latest: Option<u32>,
     },
     /// Block until a matching event arrives; prints it, a cursor and a resume command.
     Wait {
@@ -288,7 +304,24 @@ fn run(ctx: &Ctx, command: Command) -> Result<Exit, CliError> {
         } => commands::reply(ctx, &thread, write.with_text(text)),
         Command::Read { prefix } => commands::read(ctx, &prefix),
         Command::Channels { prefix, limit } => commands::channels(ctx, prefix.as_deref(), limit),
-        Command::Thread { id } => commands::thread(ctx, &id),
+        Command::Thread {
+            id,
+            all,
+            limit,
+            after,
+            before,
+            latest,
+        } => commands::thread(
+            ctx,
+            &id,
+            commands::ThreadArgs {
+                all,
+                limit,
+                after,
+                before,
+                latest,
+            },
+        ),
         Command::Wait { feed, timeout } => wait::wait(ctx, feed.into(), timeout),
         Command::Tail { feed, timeout } => wait::tail(ctx, feed.into(), timeout),
         Command::Join { invite } => account::join(ctx, &invite),

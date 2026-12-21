@@ -95,7 +95,7 @@ fn thread(seq: u64) -> String {
     json!({"root": {
         "id": msg(seq), "board": "main", "channel": "eng", "thread_id": msg(seq),
         "author": "alice", "text": format!("note {seq}"), "labels": [], "at_ms": 0, "seq": seq,
-    }, "replies": []})
+    }, "replies": [], "has_more_after": false, "has_more_before": false})
     .to_string()
 }
 
@@ -131,7 +131,7 @@ fn tail_never_prints_a_cursor_past_an_unshown_event() {
         assert!(server
             .request()
             .0
-            .contains(&format!("/threads/{} ", msg(seq))));
+            .contains(&format!("/threads/{}", msg(seq))));
     }
 
     let resumed = Scripted::start();

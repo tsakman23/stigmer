@@ -4,14 +4,15 @@ use std::io::Write;
 
 use stigmer_core::{
     BoardId, ChannelPath, ChannelSummary, CoreError, MessageId, NewMessage, PostRequest, Posted,
-    Principal, Target, ThreadSummary, MAX_CHANNEL_SEGMENTS, MAX_IDEMPOTENCY_KEY_CHARS, MAX_LABELS,
-    MAX_PRINCIPAL_CHARS,
+    Principal, Target, ThreadPosition, ThreadSummary, MAX_CHANNEL_SEGMENTS,
+    MAX_IDEMPOTENCY_KEY_CHARS, MAX_LABELS, MAX_PRINCIPAL_CHARS,
 };
 
 use crate::client::Client;
 use crate::ctx::Ctx;
 use crate::exit::{too_long_hint, CliError, Exit};
 use crate::render::{render_message, render_preview};
+use crate::wait::parse_cursor;
 
 /// Characters of a thread's root text shown by `read`.
 const PREVIEW_CHARS: usize = 80;
@@ -274,15 +275,56 @@ fn summary_lines(summary: &ThreadSummary) -> String {
     )
 }
 
-/// `thread <id>`: every message framed, oldest first.
-pub(crate) fn thread(ctx: &Ctx, id_arg: &str) -> Result<Exit, CliError> {
+/// The most replies `thread --all` collects: once it holds this many it stops and says where
+/// to go on, so one command cannot fill memory with an endless thread.
+pub(crate) const ALL_REPLIES_MAX: usize = 50_000;
+
+/// Which part of a thread `thread` shows, as typed; clap rejects the combinations that make
+/// no sense (`--after` with `--before`, `--latest` with either or with `--limit`).
+pub(crate) struct ThreadArgs {
+    pub(crate) all: bool,
+    pub(crate) limit: Option<u32>,
+    pub(crate) after: Option<String>,
+    pub(crate) before: Option<String>,
+    pub(crate) latest: Option<u32>,
+}
+
+/// `thread <id>`: one page of the thread (ADR 0025), or every page with `--all`, every message
+/// framed, oldest first, then where more replies are when there are.
+pub(crate) fn thread(ctx: &Ctx, id_arg: &str, args: ThreadArgs) -> Result<Exit, CliError> {
     let id = message_id(id_arg)?;
-    let thread = ctx.client()?.thread(&id)?;
+    let cursor = |raw: Option<String>| {
+        raw.map(|raw| parse_cursor(raw, "pass a cursor printed by stigmer thread or wait"))
+            .transpose()
+    };
+    let (position, limit) = match (cursor(args.after)?, cursor(args.before)?, args.latest) {
+        (Some(after), _, _) => (ThreadPosition::After(after), args.limit),
+        (_, Some(before), _) => (ThreadPosition::Before(before), args.limit),
+        (_, _, Some(n)) => (ThreadPosition::Latest, Some(n)),
+        _ => (ThreadPosition::First, args.limit),
+    };
+    let client = ctx.client()?;
+    let mut page = client.thread_page(&id, &position, limit)?;
+    while args.all && page.has_more_after && page.thread.replies.len() < ALL_REPLIES_MAX {
+        let Some(after) = page.next_after.clone() else {
+            break;
+        };
+        let next = client.thread_page(&id, &ThreadPosition::After(after), limit)?;
+        // An empty page ends the loop whatever it says, so a confused server cannot spin it.
+        page.has_more_after = next.has_more_after && !next.thread.replies.is_empty();
+        if next.next_after.is_some() {
+            page.next_after = next.next_after;
+        }
+        page.thread.replies.extend(next.thread.replies);
+    }
+    let thread = &page.thread;
     let replies = u64::try_from(thread.replies.len()).unwrap_or(u64::MAX);
+    let partial = page.has_more_after || page.has_more_before;
     let mut text = format!(
-        "thread {} in {} ({})\n",
+        "thread {} in {} ({}{})\n",
         thread.root.id,
         thread.root.channel,
+        if partial { "showing " } else { "" },
         reply_count(replies)
     );
     for message in std::iter::once(&thread.root).chain(&thread.replies) {
@@ -290,7 +332,22 @@ pub(crate) fn thread(ctx: &Ctx, id_arg: &str) -> Result<Exit, CliError> {
         text.push_str(&render_message(message));
         text.push('\n');
     }
-    ctx.emit(&thread, &text)?;
+    if let (true, Some(before)) = (page.has_more_before, &page.prev_before) {
+        text.push_str(&format!(
+            "\nearlier replies exist: run stigmer thread {id} --before {before}\n"
+        ));
+    }
+    if let (true, Some(after)) = (page.has_more_after, &page.next_after) {
+        text.push_str(&if args.all {
+            format!(
+                "\nstopped after {replies} replies (the --all limit is {ALL_REPLIES_MAX}); go on \
+                 with: stigmer thread {id} --all --after {after}\n"
+            )
+        } else {
+            format!("\nmore replies follow: run stigmer thread {id} --all, or --after {after}\n")
+        });
+    }
+    ctx.emit(&page, &text)?;
     Ok(Exit::Ok)
 }
 
