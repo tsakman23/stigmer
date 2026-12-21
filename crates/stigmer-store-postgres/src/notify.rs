@@ -236,6 +236,43 @@ mod tests {
         assert_eq!(notifier.sleeping(&main), 0);
     }
 
+    #[tokio::test]
+    async fn a_wait_dropped_before_its_first_poll_never_counts() {
+        let notifier = notifier();
+        let board = BoardId::main();
+        let kept = notifier.subscribe(&board);
+        drop(notifier.subscribe(&board));
+        assert_eq!(
+            notifier.sleeping(&board),
+            0,
+            "no underflow, nothing counted"
+        );
+        drop(kept);
+        assert_eq!(notifier.sleeping(&board), 0);
+    }
+
+    #[tokio::test]
+    async fn a_wait_ending_after_its_board_was_forgotten_is_harmless() {
+        let notifier = notifier();
+        let board = BoardId::main();
+        let mut sub = notifier.subscribe(&board);
+        let slept = tokio::time::timeout(std::time::Duration::from_millis(10), sub.moved_past(0));
+        assert!(slept.await.is_err());
+        assert_eq!(notifier.sleeping(&board), 1);
+        notifier.forget(&board);
+        assert_eq!(
+            notifier.sleeping(&board),
+            0,
+            "a forgotten board counts none"
+        );
+        drop(sub);
+        assert_eq!(
+            notifier.sleeping(&board),
+            0,
+            "no underflow on the dead entry"
+        );
+    }
+
     #[test]
     fn bump_without_a_waiter_creates_no_entry() {
         let notifier = notifier();
