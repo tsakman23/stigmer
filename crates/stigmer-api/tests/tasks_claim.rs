@@ -208,3 +208,75 @@ async fn markup_and_bidi_are_stored_as_given_and_never_echoed_in_errors() {
         }
     }
 }
+
+/// `POST /tasks/claim` with `body` and an `Idempotency-Key` header.
+async fn keyed_claim(app: &axum::Router, token: &str, key: &str, body: Value) -> Reply {
+    let mut req = request(
+        Method::POST,
+        "/v1/boards/main/tasks/claim",
+        Some(token),
+        Some(&body),
+    );
+    req.headers_mut()
+        .insert("idempotency-key", key.parse().unwrap());
+    send(app, req).await
+}
+
+/// A claim whose answer was lost can be asked again with its key: the same task comes back,
+/// byte for byte, and the claim key never shows in the task's JSON. Without the key, or with
+/// another one, the caller claims the next task.
+#[tokio::test]
+async fn a_keyed_claim_asked_again_answers_the_same_task() {
+    let net = network().await;
+    let ann = member_token(&net.store, &board("main"), "ann", Role::Member).await;
+    let bob = member_token(&net.store, &board("main"), "bob", Role::Member).await;
+    let first = one_task(&net.app, &ann, "first").await;
+    let second = one_task(&net.app, &ann, "second").await;
+    let reply = keyed_claim(&net.app, &bob, "attempt-1", json!({})).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json()["task"]["id"], first["id"]);
+    assert!(!reply.body.contains("claim_key"), "{}", reply.body);
+    assert!(!reply.body.contains("attempt-1"), "{}", reply.body);
+    let again = keyed_claim(&net.app, &bob, "attempt-1", json!({})).await;
+    assert_eq!((again.status, &again.body), (StatusCode::OK, &reply.body));
+    let other = keyed_claim(&net.app, &bob, "attempt-2", json!({})).await;
+    assert_eq!(other.json()["task"]["id"], second["id"], "{}", other.body);
+}
+
+/// A key the rules refuse is a 400 that does not repeat it; nothing is claimed.
+#[tokio::test]
+async fn a_malformed_claim_key_is_refused_without_echo() {
+    let net = network().await;
+    let ann = member_token(&net.store, &board("main"), "ann", Role::Member).await;
+    let task = one_task(&net.app, &ann, "x").await;
+    let long = "k".repeat(129);
+    for bad in ["has space", "semi;colon", long.as_str()] {
+        let reply = keyed_claim(&net.app, &ann, bad, json!({})).await;
+        assert_refused(&reply, StatusCode::BAD_REQUEST, "invalid_input");
+        assert!(!reply.body.contains(bad), "{bad:?} echoed: {}", reply.body);
+    }
+    let read = get(
+        &net,
+        &format!("/v1/boards/main/tasks/{}", task["id"].as_str().unwrap()),
+        &ann,
+    )
+    .await;
+    assert_eq!(read.json()["state"], "ready");
+}
+
+/// A waiting claim with the key of a live claim answers it at once instead of waiting.
+#[tokio::test]
+async fn a_waiting_claim_with_a_live_key_answers_at_once() {
+    let net = network().await;
+    let ann = member_token(&net.store, &board("main"), "ann", Role::Member).await;
+    let bob = member_token(&net.store, &board("main"), "bob", Role::Member).await;
+    let task = one_task(&net.app, &ann, "only").await;
+    let held = keyed_claim(&net.app, &bob, "attempt-1", json!({})).await;
+    assert_eq!(held.json()["task"]["id"], task["id"], "{}", held.body);
+    let (app, bob) = (net.app.clone(), bob.clone());
+    let again = tokio::spawn(async move {
+        keyed_claim(&app, &bob, "attempt-1", json!({"wait_seconds": 300})).await
+    });
+    let reply = finished(again).await;
+    assert_eq!((reply.status, &reply.body), (StatusCode::OK, &held.body));
+}

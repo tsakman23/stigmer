@@ -19,7 +19,7 @@ use axum::http::HeaderMap;
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use stigmer_core::task::{Actor, Task};
-use stigmer_core::{BoardId, ChannelPath, Cursor, MAX_WAIT_SECS};
+use stigmer_core::{BoardId, ChannelPath, Cursor, IdempotencyKey, MAX_WAIT_SECS};
 use stigmer_store::{IdentityStore, Store, StoreError, TaskFilter, TaskStore};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -28,7 +28,7 @@ use super::{actor, json_body, labels, lease_ms, refused, LabelInput};
 use crate::authz::{Action, Authenticated, Authorize};
 use crate::config::Clock;
 use crate::error::ApiError;
-use crate::routes::{authorize_board, path_or_400, AppState};
+use crate::routes::{authorize_board, idempotency_key, path_or_400, AppState};
 use crate::session_auth::{still_signed_in, CookieSession};
 use crate::wait::{acquire_wait_slot, shutdown_changed};
 
@@ -57,7 +57,9 @@ pub(super) struct ClaimResponse {
     task: Option<Task>,
 }
 
-/// A body may be empty (claim anything, default lease, no wait). `wait_seconds` is capped at
+/// A body may be empty (claim anything, default lease, no wait). An optional `Idempotency-Key`
+/// names this claim attempt: asked again by the same caller while that claim's lease lives, it
+/// answers the same task, unchanged (ADR 0023), so a client whose answer was cut off can retry. `wait_seconds` is capped at
 /// `MAX_WAIT_SECS` like `timeout_s`; a request that may wait takes one of the open-wait slots
 /// the events read uses, else 429.
 pub(super) async fn claim<S: Store + IdentityStore + TaskStore, A: Authorize>(
@@ -70,6 +72,10 @@ pub(super) async fn claim<S: Store + IdentityStore + TaskStore, A: Authorize>(
 ) -> Result<Json<ClaimResponse>, ApiError> {
     let board = authorize_board(&state, &who, Action::TaskClaim, &path_or_400(path)?).await?;
     let actor = actor(&state, &who, &headers)?;
+    let key = idempotency_key(&headers)?
+        .map(|raw| IdempotencyKey::new(&raw))
+        .transpose()
+        .map_err(refused)?;
     let req: ClaimRequest = json_body(body, true)?;
     let filter = TaskFilter {
         channel_prefix: req
@@ -93,6 +99,7 @@ pub(super) async fn claim<S: Store + IdentityStore + TaskStore, A: Authorize>(
         actor: &actor,
         filter: &filter,
         lease_ms,
+        key: key.as_ref(),
         clock: &config.clock,
     };
     let claimed = claim_waiting(&queue, state.shutdown.clone(), timeout, move || {
@@ -126,6 +133,8 @@ struct StoreQueue<'a, S> {
     actor: &'a Actor,
     filter: &'a TaskFilter,
     lease_ms: i64,
+    /// Asked again at every attempt of a wait: a replay answers on the first.
+    key: Option<&'a IdempotencyKey>,
     clock: &'a Clock,
 }
 
@@ -142,7 +151,7 @@ impl<S: TaskStore> Queue for StoreQueue<'_, S> {
             self.filter,
             self.lease_ms,
             now_ms,
-            None,
+            self.key,
         )
     }
 
