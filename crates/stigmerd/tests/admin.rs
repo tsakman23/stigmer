@@ -7,8 +7,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use stigmer_core::{
-    generate_secret, hash_secret, parse_secret, secrets_match, BoardId, MessageId, Principal,
-    PrincipalKind, Role, SecretKind,
+    generate_secret, hash_secret, parse_secret, secrets_match, BoardId, ChannelPath, MessageId,
+    NewMessage, Principal, PrincipalKind, Role, SecretKind, Target,
 };
 use stigmer_store::{
     CredentialScope, IdentityStore, Mode, SecurityEvent, SecurityEventKind, Store,
@@ -1454,6 +1454,198 @@ fn map_local_principals_apply_keeps_verify_chain_valid_and_content_readable() {
     });
 }
 
+// ---- verify-chain ----
+
+/// Text no verify-chain output may repeat.
+const SECRET_TEXT: &str = "do-not-print-this-text";
+
+/// Board main with three posts and board ops with two, then ops archived.
+fn two_boards_with_posts(data: &Path) {
+    with_store(&data_dir_ready(data), |store| async move {
+        // After the store created main, so main lists first (ties go by id).
+        let now = now_ms();
+        let ops = BoardId::new("ops").expect("board");
+        store
+            .create_board(&ops, None, row(SecurityEventKind::BoardCreated, now))
+            .await
+            .expect("create ops");
+        for (board, posts) in [(BoardId::main(), 3), (ops.clone(), 2)] {
+            for _ in 0..posts {
+                let msg = NewMessage::new(
+                    board.clone(),
+                    Target::NewThread {
+                        channel: ChannelPath::new("eng").expect("channel"),
+                    },
+                    Principal::new("alice").expect("name"),
+                    SECRET_TEXT.to_owned(),
+                    vec![],
+                    None,
+                )
+                .expect("message");
+                store.post(msg).await.expect("post");
+            }
+        }
+        store
+            .archive_board(&ops, row(SecurityEventKind::BoardArchived, now))
+            .await
+            .expect("archive ops");
+    });
+}
+
+/// Overwrites the hash of event `seq` of `board`, behind the store's back.
+fn corrupt_event(data: &Path, board: &str, seq: i64) {
+    let db = rusqlite::Connection::open(data.join("stigmer.db")).expect("open db");
+    let changed = db
+        .execute(
+            "UPDATE events SET hash = printf('%064d', 0) WHERE board_id = ?1 AND seq = ?2",
+            (board, seq),
+        )
+        .expect("tamper");
+    assert_eq!(changed, 1);
+}
+
+fn assert_no_message_text(out: &Output) {
+    for text in [stdout(out), stderr(out)] {
+        assert!(!text.contains(SECRET_TEXT), "message text shown: {text}");
+    }
+}
+
+#[test]
+fn verify_chain_reports_every_board_valid_archived_ones_included() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().join("data");
+    two_boards_with_posts(&data);
+    let out = admin(&data, &["verify-chain"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "board main: valid, 3 events\nboard ops: valid, 2 events\n"
+    );
+    assert!(!stderr(&out).contains("failed"), "stderr: {}", stderr(&out));
+    assert_no_message_text(&out);
+}
+
+#[test]
+fn verify_chain_names_the_first_bad_event_and_exits_3() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().join("data");
+    two_boards_with_posts(&data);
+    corrupt_event(&data, "ops", 2);
+    let out = admin(&data, &["verify-chain"]);
+    assert_eq!(out.status.code(), Some(3), "stderr: {}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "board main: valid, 3 events\nboard ops: INVALID at event 2 after 2 events\n"
+    );
+    assert!(
+        stderr(&out).contains("1 of 2 boards failed the check"),
+        "stderr: {}",
+        stderr(&out)
+    );
+    assert_no_message_text(&out);
+}
+
+#[test]
+fn verify_chain_reports_a_head_that_disagrees_with_the_events() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().join("data");
+    two_boards_with_posts(&data);
+    let db = rusqlite::Connection::open(data.join("stigmer.db")).expect("open db");
+    let changed = db
+        .execute(
+            "UPDATE boards SET head_hash = printf('%064d', 0) WHERE id = 'main'",
+            [],
+        )
+        .expect("tamper");
+    assert_eq!(changed, 1);
+    drop(db);
+    let out = admin(&data, &["verify-chain", "--board", "main"]);
+    assert_eq!(out.status.code(), Some(3), "stderr: {}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "board main: INVALID at the board head after 3 events\n"
+    );
+    let json = admin(&data, &["verify-chain", "--board", "main", "--json"]);
+    assert_eq!(
+        stdout(&json),
+        "{\"boards\":[{\"board\":\"main\",\"valid\":false,\"checked\":3,\"first_bad_seq\":null}]}\n"
+    );
+}
+
+#[test]
+fn verify_chain_board_filter_checks_only_the_named_boards() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().join("data");
+    two_boards_with_posts(&data);
+    corrupt_event(&data, "ops", 1);
+
+    let main_only = admin(&data, &["verify-chain", "--board", "main"]);
+    assert_eq!(main_only.status.code(), Some(0), "{}", stderr(&main_only));
+    assert_eq!(stdout(&main_only), "board main: valid, 3 events\n");
+
+    let ops_only = admin(&data, &["verify-chain", "--board", "ops"]);
+    assert_eq!(ops_only.status.code(), Some(3), "{}", stderr(&ops_only));
+    assert_eq!(
+        stdout(&ops_only),
+        "board ops: INVALID at event 1 after 1 events\n"
+    );
+
+    // Given order, each board once.
+    let both = admin(
+        &data,
+        &[
+            "verify-chain",
+            "--board",
+            "ops",
+            "--board",
+            "main",
+            "--board",
+            "ops",
+        ],
+    );
+    assert_eq!(both.status.code(), Some(3), "{}", stderr(&both));
+    assert_eq!(
+        stdout(&both),
+        "board ops: INVALID at event 1 after 1 events\nboard main: valid, 3 events\n"
+    );
+}
+
+#[test]
+fn verify_chain_unknown_or_malformed_board_is_exit_2_and_checks_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().join("data");
+    two_boards_with_posts(&data);
+    for name in ["nope", "Not A Board"] {
+        let out = admin(&data, &["verify-chain", "--board", "main", "--board", name]);
+        assert_eq!(out.status.code(), Some(2), "{name}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains(&format!("no such board: {name}")),
+            "stderr: {}",
+            stderr(&out)
+        );
+        assert!(out.stdout.is_empty(), "stdout: {}", stdout(&out));
+    }
+}
+
+#[test]
+fn verify_chain_json_has_a_stable_shape() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().join("data");
+    two_boards_with_posts(&data);
+    corrupt_event(&data, "ops", 2);
+    let out = admin(&data, &["verify-chain", "--json"]);
+    assert_eq!(out.status.code(), Some(3), "stderr: {}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("json");
+    assert_eq!(
+        json,
+        serde_json::json!({"boards": [
+            {"board": "main", "valid": true, "checked": 3, "first_bad_seq": null},
+            {"board": "ops", "valid": false, "checked": 2, "first_bad_seq": 2},
+        ]})
+    );
+    assert_no_message_text(&out);
+}
+
 // ---- lock ----
 
 #[cfg(unix)]
@@ -1468,6 +1660,7 @@ fn admin_commands_fail_while_serve_holds_the_lock() {
         &["revoke-token", "0123456789abcdef"],
         &["map-local-principals", "--admin", "alice"],
         &["security-log"],
+        &["verify-chain"],
     ] {
         let out = admin(&data, args);
         assert_eq!(out.status.code(), Some(1), "{args:?}");
