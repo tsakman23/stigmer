@@ -368,14 +368,18 @@ async fn channel_list_defaults_and_clamps_to_the_core_limits() {
 async fn channel_list_with_bad_query_parameters_is_400() {
     let h = harness().await;
     for (query, field) in [
-        ("prefix=Bad//", "Bad//"),
+        // The answer names the field or lists the route's parameters, never the value sent.
+        ("prefix=Bad//", "channel"),
         ("prefix=", "channel"),
-        ("prefix=caf%C3%A9", "caf"),
-        ("prefix=eng%0Aops", "eng"),
+        ("prefix=caf%C3%A9", "channel"),
+        ("prefix=eng%0Aops", "channel"),
         ("limit=abc", "limit"),
         ("limit=-1", "limit"),
-        ("before=msg_0123456789abcdef01234567", "before"),
-        ("prefix=eng&bogus=1", "bogus"),
+        (
+            "before=msg_0123456789abcdef01234567",
+            "takes prefix and limit",
+        ),
+        ("prefix=eng&bogus=1", "takes prefix and limit"),
     ] {
         let uri = format!("/v1/boards/main/channel-list?{query}");
         let (status, body) = call_json(&h.app, get_req(&uri)).await;
@@ -1209,16 +1213,16 @@ async fn post_landing_between_scan_and_return_is_not_skipped() {
 #[tokio::test]
 async fn unknown_query_parameter_on_events_is_400() {
     let h = harness().await;
-    for (query, field) in [
-        ("?fromnow=true", "fromnow"),
-        ("?afte=ev_x", "afte"),
-        ("?bogus=1", "bogus"),
-    ] {
+    for query in ["?fromnow=true", "?afte=ev_x", "?bogus=1"] {
+        // The answer lists the parameters the route takes, never the unknown one sent.
         let (status, body) = events(&h.app, query).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
         assert_eq!(body["error"]["code"], "invalid_input", "{query}");
         let message = body["error"]["message"].as_str().unwrap();
-        assert!(message.contains(field), "{query}: {message}");
+        assert!(
+            message.contains("takes after, from_now"),
+            "{query}: {message}"
+        );
     }
 }
 
@@ -1233,7 +1237,11 @@ async fn unknown_query_parameter_on_channels_is_400() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"]["code"], "invalid_input");
     let message = body["error"]["message"].as_str().unwrap();
-    assert!(message.contains("bogus"), "{message}");
+    assert!(!message.contains("bogus"), "{message}");
+    assert!(
+        message.contains("takes prefix, limit and before"),
+        "{message}"
+    );
 }
 
 async fn assert_error_body(app: &Router, req: Request<Body>, status: StatusCode, code: &str) {
@@ -1356,4 +1364,220 @@ async fn healthz_also_enforces_host() {
         let req = with_host(get_req(path), "attacker.example");
         assert_error_body(&h.app, req, StatusCode::FORBIDDEN, "forbidden").await;
     }
+}
+
+/// An error answer never repeats what the client sent (AGENTS.md: message text is untrusted, and
+/// a server message shown by a client must not carry attacker text). Each bad value holds MARKER;
+/// the answer must name the field, never the value.
+#[tokio::test]
+async fn invalid_input_is_never_echoed() {
+    const MARKER: &str = "ZQMARKER7";
+    let h = harness().await;
+    let long = MARKER.repeat(30);
+    let unknown_id = "msg_00000000000000000badc0de";
+    let post = |as_: &str, key: Option<&str>, body: Value| post_req(Some(as_), key, body);
+    let raw_post = |body: &str| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/v1/boards/main/messages")
+            .header("content-type", "application/json")
+            .header("x-stigmer-as", "alice")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    };
+    let get = |q: &str| get_req(&format!("/v1/boards/main/{q}"));
+    let cases: Vec<(&str, Request<Body>, &str)> = vec![
+        (
+            "post bad channel",
+            post("alice", None, json!({"channel": MARKER, "text": "x"})),
+            "channel",
+        ),
+        (
+            "reply bad thread",
+            post("alice", None, json!({"thread": MARKER, "text": "x"})),
+            "thread",
+        ),
+        (
+            "reply unknown thread",
+            post("alice", None, json!({"thread": unknown_id, "text": "x"})),
+            "thread",
+        ),
+        (
+            "bad label key",
+            post(
+                "alice",
+                None,
+                json!({"channel": "eng", "text": "x", "labels": [{"key": MARKER, "value": "v"}]}),
+            ),
+            "label key",
+        ),
+        (
+            "long label value",
+            post(
+                "alice",
+                None,
+                json!({"channel": "eng", "text": "x", "labels": [{"key": "k", "value": long}]}),
+            ),
+            "label value",
+        ),
+        (
+            "labels of the wrong type",
+            post(
+                "alice",
+                None,
+                json!({"channel": "eng", "text": "x", "labels": MARKER}),
+            ),
+            "body",
+        ),
+        (
+            "unknown body field",
+            post(
+                "alice",
+                None,
+                json!({"channel": "eng", "text": "x", MARKER: 1}),
+            ),
+            "body",
+        ),
+        (
+            "broken json",
+            raw_post(&format!("{{\"channel\": \"{MARKER}")),
+            "body",
+        ),
+        (
+            "bad author header",
+            post(MARKER, None, json!({"channel": "eng", "text": "x"})),
+            "principal",
+        ),
+        (
+            "bad idempotency key",
+            post(
+                "alice",
+                Some(&format!("{MARKER}!")),
+                json!({"channel": "eng", "text": "x"}),
+            ),
+            "Idempotency-Key",
+        ),
+        (
+            "channels bad prefix",
+            get(&format!("channels?prefix={MARKER}")),
+            "channel",
+        ),
+        (
+            "channels bad before",
+            get(&format!("channels?prefix=eng&before={MARKER}")),
+            "before",
+        ),
+        (
+            "channels bad limit",
+            get(&format!("channels?prefix=eng&limit={MARKER}")),
+            "limit",
+        ),
+        (
+            "channels unknown parameter",
+            get(&format!("channels?prefix=eng&{MARKER}=1")),
+            "prefix, limit",
+        ),
+        (
+            "channel list bad prefix",
+            get(&format!("channel-list?prefix={MARKER}")),
+            "channel",
+        ),
+        (
+            "channel list bad limit",
+            get(&format!("channel-list?limit={MARKER}")),
+            "limit",
+        ),
+        (
+            "channel list unknown parameter",
+            get(&format!("channel-list?{MARKER}=1")),
+            "prefix",
+        ),
+        (
+            "thread bad id",
+            get(&format!("threads/{MARKER}")),
+            "thread id",
+        ),
+        (
+            "thread unknown id",
+            get(&format!("threads/{unknown_id}")),
+            "thread",
+        ),
+        (
+            "events bad cursor",
+            get(&format!("events?after={MARKER}")),
+            "cursor",
+        ),
+        (
+            "events bad v1 cursor",
+            get(&format!("events?after=ev_{MARKER}")),
+            "cursor",
+        ),
+        (
+            "events bad channel",
+            get(&format!("events?channel={MARKER}")),
+            "channel",
+        ),
+        (
+            "events bad thread",
+            get(&format!("events?thread={MARKER}")),
+            "thread",
+        ),
+        (
+            "events bad label key",
+            get(&format!("events?label={MARKER}=v")),
+            "label key",
+        ),
+        (
+            "events label without =",
+            get(&format!("events?label={MARKER}")),
+            "key=value",
+        ),
+        (
+            "events long label value",
+            get(&format!("events?label=k={long}")),
+            "label value",
+        ),
+        (
+            "events bad limit",
+            get(&format!("events?limit={MARKER}")),
+            "limit",
+        ),
+        (
+            "events bad timeout",
+            get(&format!("events?timeout_s={MARKER}")),
+            "timeout_s",
+        ),
+        (
+            "events bad from_now",
+            get(&format!("events?from_now={MARKER}")),
+            "from_now",
+        ),
+        (
+            "events unknown parameter",
+            get(&format!("events?{MARKER}=1")),
+            "after",
+        ),
+        (
+            "create board bad name",
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/boards")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"name": MARKER}).to_string()))
+                .unwrap(),
+            "board name",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (what, req, names) in cases {
+        let (status, body) = call(&h.app, req).await;
+        let message: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let message = message["error"]["message"].as_str().unwrap_or_default();
+        let echoed =
+            body.to_lowercase().contains(&MARKER.to_lowercase()) || body.contains(unknown_id);
+        if !status.is_client_error() || echoed || !message.contains(names) {
+            failures.push(format!("{what}: {status} {body} (should name {names:?})"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

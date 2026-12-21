@@ -2,6 +2,17 @@
 
 use thiserror::Error;
 
+/// Which part of a label broke the rules, so a caller can say so without quoting it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelPart {
+    /// The key is empty, too long or has a character outside `[a-z0-9._-]`.
+    Key,
+    /// The value is empty or too long.
+    Value,
+    /// A `key=value` string has no `=`.
+    Form,
+}
+
 /// A domain rule was violated while constructing a value.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CoreError {
@@ -11,8 +22,9 @@ pub enum CoreError {
     TooLong { max: usize },
     #[error("too many labels (max {max})")]
     TooManyLabels { max: usize },
-    #[error("invalid label: {0}")]
-    BadLabel(String),
+    /// The part of the label that broke the rules, and a description that may quote it.
+    #[error("invalid label: {1}")]
+    BadLabel(LabelPart, String),
     #[error("invalid channel path: {0}")]
     BadChannel(String),
     #[error("invalid principal: {0}")]

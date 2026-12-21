@@ -4,8 +4,13 @@ use axum::http::header::{RETRY_AFTER, WWW_AUTHENTICATE};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use serde_json::error::Category;
 use stigmer_core::task::TaskError;
-use stigmer_core::{CoreError, ErrorBody, ErrorCode, ErrorDetail};
+use stigmer_core::{
+    CoreError, ErrorBody, ErrorCode, ErrorDetail, LabelPart, MAX_BOARD_ID_CHARS, MAX_CHANNEL_BYTES,
+    MAX_CHANNEL_SEGMENTS, MAX_IDEMPOTENCY_KEY_CHARS, MAX_LABEL_KEY_CHARS, MAX_LABEL_VALUE_CHARS,
+    MAX_PRINCIPAL_CHARS,
+};
 use stigmer_store::{ConflictKind, Entity, StoreError};
 
 use crate::authz::Denied;
@@ -33,6 +38,25 @@ impl ApiError {
 
     pub(crate) fn not_found(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::NotFound, message)
+    }
+
+    /// A cursor that is not one the server gave out, or is past the board's head.
+    pub(crate) fn invalid_cursor() -> Self {
+        Self::new(ErrorCode::InvalidCursor, INVALID_CURSOR)
+    }
+
+    /// A JSON body that did not parse: where it went wrong, never what was sent (serde's own
+    /// messages quote the offending value or field name).
+    pub(crate) fn bad_json(e: &serde_json::Error) -> Self {
+        let what = match e.classify() {
+            Category::Data => "a field is missing, unknown or of the wrong type",
+            Category::Syntax | Category::Eof | Category::Io => "not valid JSON",
+        };
+        Self::invalid_input(format!(
+            "invalid body: {what} (line {}, column {})",
+            e.line(),
+            e.column()
+        ))
     }
 
     /// A failure of ours that the client cannot act on.
@@ -95,12 +119,10 @@ impl ApiError {
     }
 }
 
+/// Every `CoreError` reaches the client through `plain`: never with the value it refused.
 impl From<CoreError> for ApiError {
     fn from(err: CoreError) -> Self {
-        match err {
-            CoreError::TooLong { .. } => Self::new(ErrorCode::TooLarge, err.to_string()),
-            _ => Self::invalid_input(err.to_string()),
-        }
+        plain_core(&err)
     }
 }
 
@@ -112,8 +134,9 @@ impl From<StoreError> for ApiError {
                 entity: Entity::Task,
                 ..
             } => Self::not_found(NO_SUCH_TASK),
-            StoreError::NotFound { .. } => Self::not_found(err.to_string()),
-            StoreError::InvalidCursor => Self::new(ErrorCode::InvalidCursor, err.to_string()),
+            // The id came from the client: name only the kind of thing that is missing.
+            StoreError::NotFound { entity, .. } => Self::not_found(format!("no such {entity}")),
+            StoreError::InvalidCursor => Self::invalid_cursor(),
             StoreError::Conflict(ConflictKind::BoardArchived) => {
                 Self::new(ErrorCode::BoardArchived, err.to_string())
             }
@@ -127,6 +150,8 @@ impl From<StoreError> for ApiError {
         }
     }
 }
+
+const INVALID_CURSOR: &str = "invalid cursor: pass a cursor the server returned";
 
 /// The answer to an unknown task, whatever the reason (no such id, or not one of this board).
 pub(crate) const NO_SUCH_TASK: &str = "no such task";
@@ -163,18 +188,34 @@ impl From<TaskError> for ApiError {
 }
 
 /// A `CoreError`'s message without the rejected value: some variants quote what the client sent
-/// (a label key, a channel path), and task text and labels are never repeated in an answer.
+/// (a label key, a channel path), and no answer repeats client input (AGENTS.md: untrusted text
+/// must not come back in a message a client may show). It names the field and its rule.
 pub(crate) fn plain(err: &CoreError) -> String {
     match err {
-        CoreError::BadLabel(_) => {
-            "invalid label: a key is a-z, 0-9, '.', '_' or '-', and a value is not empty or too long"
-                .to_owned()
+        CoreError::BadLabel(LabelPart::Key, _) => format!(
+            "invalid label key: use 1 to {MAX_LABEL_KEY_CHARS} characters of a-z, 0-9, '.', '_' \
+             or '-'"
+        ),
+        CoreError::BadLabel(LabelPart::Value, _) => {
+            format!("invalid label value: use 1 to {MAX_LABEL_VALUE_CHARS} characters")
         }
-        CoreError::BadChannel(_) => "invalid channel path".to_owned(),
-        CoreError::BadPrincipal(_) => "invalid principal name".to_owned(),
+        CoreError::BadLabel(LabelPart::Form, _) => {
+            "invalid label: write it as key=value".to_owned()
+        }
+        CoreError::BadChannel(_) => format!(
+            "invalid channel path: 1 to {MAX_CHANNEL_SEGMENTS} segments of a-z, 0-9, '.', '_' or \
+             '-' joined by '/', at most {MAX_CHANNEL_BYTES} characters"
+        ),
+        CoreError::BadPrincipal(_) => format!(
+            "invalid principal name: use 1 to {MAX_PRINCIPAL_CHARS} characters of a-z, 0-9, '.', \
+             '_' or '-'"
+        ),
         CoreError::BadId(_) | CoreError::DotsOnlyBoard(_) => "invalid id".to_owned(),
-        CoreError::BadIdempotencyKey(_) => "invalid Idempotency-Key".to_owned(),
-        CoreError::BadCursor(_) => "invalid cursor".to_owned(),
+        CoreError::BadIdempotencyKey(_) => format!(
+            "invalid Idempotency-Key: use 1 to {MAX_IDEMPOTENCY_KEY_CHARS} characters of A-Z, \
+             a-z, 0-9, '.', '_', ':' or '-'"
+        ),
+        CoreError::BadCursor(_) => INVALID_CURSOR.to_owned(),
         CoreError::EmptyText
         | CoreError::TooLong { .. }
         | CoreError::TooManyLabels { .. }
@@ -182,6 +223,14 @@ pub(crate) fn plain(err: &CoreError) -> String {
         | CoreError::BadToken
         | CoreError::Entropy(_) => err.to_string(),
     }
+}
+
+/// The rule for a board name, for a refused one.
+pub(crate) fn board_name_rule() -> String {
+    format!(
+        "invalid board name: use 1 to {MAX_BOARD_ID_CHARS} characters of a-z, 0-9, '.', '_' or \
+         '-', not only dots"
+    )
 }
 
 /// A `CoreError` as `From<CoreError>` maps it, with the message from `plain`.
@@ -264,10 +313,60 @@ mod tests {
     }
 
     #[test]
+    fn each_label_refusal_names_its_part() {
+        use stigmer_core::{parse_labels, Label};
+        let message = |err: CoreError| plain_core(&err).message;
+        let key = message(Label::new("Bad", "v").unwrap_err());
+        let value = message(Label::new("k", "").unwrap_err());
+        let shape = message(parse_labels(&["no-equals".to_owned()]).unwrap_err());
+        assert!(key.starts_with("invalid label key"), "{key}");
+        assert!(value.starts_with("invalid label value"), "{value}");
+        assert!(shape.contains("key=value"), "{shape}");
+    }
+
+    /// Changing a rule in `stigmer-core` changes the message: each limit is the constant's value.
+    #[test]
+    fn rule_messages_quote_the_core_limits() {
+        let n = |v: usize| v.to_string();
+        let cases = [
+            (
+                CoreError::BadLabel(LabelPart::Key, String::new()),
+                vec![n(MAX_LABEL_KEY_CHARS)],
+            ),
+            (
+                CoreError::BadLabel(LabelPart::Value, String::new()),
+                vec![n(MAX_LABEL_VALUE_CHARS)],
+            ),
+            (
+                CoreError::BadChannel(String::new()),
+                vec![n(MAX_CHANNEL_SEGMENTS), n(MAX_CHANNEL_BYTES)],
+            ),
+            (
+                CoreError::BadPrincipal(String::new()),
+                vec![n(MAX_PRINCIPAL_CHARS)],
+            ),
+            (
+                CoreError::BadIdempotencyKey(String::new()),
+                vec![n(MAX_IDEMPOTENCY_KEY_CHARS)],
+            ),
+        ];
+        for (err, limits) in cases {
+            let message = plain(&err);
+            for limit in limits {
+                assert!(
+                    message.contains(&format!(" {limit} ")),
+                    "{limit}: {message}"
+                );
+            }
+        }
+        assert!(board_name_rule().contains(&format!(" {MAX_BOARD_ID_CHARS} ")));
+    }
+
+    #[test]
     fn refusals_never_repeat_what_the_client_sent() {
         let sneaky = "<b>\u{202e}evil";
         for err in [
-            CoreError::BadLabel(format!("invalid key {sneaky:?}")),
+            CoreError::BadLabel(LabelPart::Key, format!("invalid key {sneaky:?}")),
             CoreError::BadChannel(sneaky.to_owned()),
             CoreError::BadPrincipal(sneaky.to_owned()),
             CoreError::BadId(sneaky.to_owned()),

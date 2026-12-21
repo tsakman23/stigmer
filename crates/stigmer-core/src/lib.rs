@@ -21,13 +21,14 @@ pub use credentials::{
     parse_session_secret, secrets_match, sha256_hex, NewSecret, NewSessionSecret, SecretKind,
     SessionId, TokenId, INVITE_PREFIX, SESSION_PREFIX, TOKEN_PREFIX,
 };
-pub use error::CoreError;
+pub use error::{CoreError, LabelPart};
 pub use event::{event_hash, Cursor, Event, EventKind, HashInput, GENESIS_HASH, HASH_VERSION};
 pub use identity::{PrincipalKind, Role};
 pub use ids::{
-    BoardId, ChannelPath, MessageId, Principal, MAX_CHANNEL_SEGMENTS, MAX_PRINCIPAL_CHARS,
+    BoardId, ChannelPath, MessageId, Principal, MAX_BOARD_ID_CHARS, MAX_CHANNEL_BYTES,
+    MAX_CHANNEL_SEGMENTS, MAX_PRINCIPAL_CHARS,
 };
-pub use labels::{parse_labels, Label, MAX_LABELS};
+pub use labels::{parse_labels, Label, MAX_LABELS, MAX_LABEL_KEY_CHARS, MAX_LABEL_VALUE_CHARS};
 pub use loopback::is_loopback_host;
 pub use message::{
     check_text_and_labels, IdempotencyKey, NewMessage, Target, MAX_IDEMPOTENCY_KEY_CHARS,

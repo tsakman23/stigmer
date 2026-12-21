@@ -106,7 +106,7 @@ fn core_hint(err: &CoreError) -> String {
     match err {
         CoreError::EmptyText => "pass the message text as an argument".to_owned(),
         CoreError::TooLong { .. } => too_long_hint(),
-        CoreError::TooManyLabels { .. } | CoreError::BadLabel(_) => {
+        CoreError::TooManyLabels { .. } | CoreError::BadLabel(..) => {
             format!("pass at most {MAX_LABELS} labels as --label key=value")
         }
         CoreError::BadIdempotencyKey(_) => {
@@ -297,7 +297,7 @@ pub(crate) fn thread(ctx: &Ctx, id_arg: &str) -> Result<Exit, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stigmer_core::{MAX_CHANNEL_SEGMENTS, MAX_MESSAGE_CHARS, MAX_PRINCIPAL_CHARS};
+    use stigmer_core::{LabelPart, MAX_CHANNEL_SEGMENTS, MAX_MESSAGE_CHARS, MAX_PRINCIPAL_CHARS};
 
     #[test]
     fn hints_quote_the_core_limits() {
@@ -311,7 +311,10 @@ mod tests {
         let labels_hint = format!("pass at most {MAX_LABELS} labels as --label key=value");
         let too_many = CoreError::TooManyLabels { max: MAX_LABELS };
         assert_eq!(core_hint(&too_many), labels_hint);
-        assert_eq!(core_hint(&CoreError::BadLabel("x".into())), labels_hint);
+        assert_eq!(
+            core_hint(&CoreError::BadLabel(LabelPart::Key, "x".into())),
+            labels_hint
+        );
         assert_eq!(
             core_hint(&CoreError::BadIdempotencyKey("x".into())),
             format!("keys are 1 to {MAX_IDEMPOTENCY_KEY_CHARS} characters of [A-Za-z0-9._:-]")

@@ -17,17 +17,18 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
 use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use stigmer_core::{
-    generate_secret, BoardInfo, BoardSummary, BoardsResponse, CreateBoardRequest, ErrorCode,
-    InviteRequest, InviteResponse, MemberInfo, MembersResponse, Principal, PrincipalKind, Role,
-    SecretKind, TokenId, TokenInfo, TokensResponse,
+    generate_secret, BoardId, BoardInfo, BoardSummary, BoardsResponse, ErrorCode, InviteRequest,
+    InviteResponse, MemberInfo, MembersResponse, Principal, PrincipalKind, Role, SecretKind,
+    TokenId, TokenInfo, TokensResponse,
 };
 use stigmer_store::{CredentialScope, IdentityStore, Mode, NewInvite, Store};
 
 use crate::audit::Audit;
 use crate::auth::{client_source, PeerAddr};
 use crate::authz::{Action, Authenticated, Authorize, Scope};
-use crate::error::ApiError;
+use crate::error::{board_name_rule, ApiError};
 use crate::ratelimit::Source;
 use crate::routes::{
     authorize_board, board_scope, path_or_400, visible_board, visible_board_info, AppState,
@@ -94,8 +95,7 @@ pub(crate) fn json_body<T: DeserializeOwned>(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<T, ApiError> {
     let bytes = body_bytes(body)?;
-    serde_json::from_slice(&bytes)
-        .map_err(|e| ApiError::invalid_input(format!("invalid body: {e}")))
+    serde_json::from_slice(&bytes).map_err(|e| ApiError::bad_json(&e))
 }
 
 /// The request body, or the error for a body that could not be read (413 when too large).
@@ -104,7 +104,7 @@ pub(crate) fn body_bytes(body: Result<Bytes, BytesRejection>) -> Result<Bytes, A
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
             ApiError::new(ErrorCode::TooLarge, "request body too large")
         } else {
-            ApiError::invalid_input(e.body_text())
+            ApiError::invalid_input("could not read the request body")
         }
     })
 }
@@ -126,6 +126,13 @@ fn own_board_action(who: &Authenticated, board_credential: Action) -> Action {
     }
 }
 
+/// `CreateBoardRequest` with the name unchecked, so a bad one is refused without repeating it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewBoard {
+    name: String,
+}
+
 async fn create_board<S: Store + IdentityStore, A: Authorize>(
     State(state): State<AppState<S, A>>,
     Extension(who): Extension<Authenticated>,
@@ -136,7 +143,8 @@ async fn create_board<S: Store + IdentityStore, A: Authorize>(
         .authz
         .check(&who, Action::ManageBoards, &Scope::Instance)
         .await?;
-    let req: CreateBoardRequest = json_body(body)?;
+    let req: NewBoard = json_body(body)?;
+    let name = BoardId::new(&req.name).map_err(|_| ApiError::invalid_input(board_name_rule()))?;
     let audit = Audit {
         at_ms: now(&state),
         source,
@@ -144,11 +152,7 @@ async fn create_board<S: Store + IdentityStore, A: Authorize>(
     };
     let info = state
         .store
-        .create_board(
-            &req.name,
-            Some(&who.principal),
-            audit.board_created(&req.name),
-        )
+        .create_board(&name, Some(&who.principal), audit.board_created(&name))
         .await?;
     Ok((StatusCode::CREATED, Json(summary(&info))))
 }

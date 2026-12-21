@@ -34,6 +34,12 @@ macro_rules! string_newtype {
 /// Longest principal name, in characters.
 pub const MAX_PRINCIPAL_CHARS: usize = 64;
 
+/// Longest channel path, in bytes (the charset is ASCII, so also characters).
+pub const MAX_CHANNEL_BYTES: usize = 128;
+
+/// Longest board id, in characters.
+pub const MAX_BOARD_ID_CHARS: usize = 64;
+
 /// Most segments a channel path may have.
 pub const MAX_CHANNEL_SEGMENTS: usize = 8;
 
@@ -51,7 +57,9 @@ impl BoardId {
     /// Validates and wraps a board id (`[a-z0-9._-]{1,64}`, not only dots: `.` and `..` are
     /// path segments, not names).
     pub fn new(raw: &str) -> Result<Self, CoreError> {
-        if !(1..=64).contains(&raw.chars().count()) || !raw.chars().all(is_slug_char) {
+        if !(1..=MAX_BOARD_ID_CHARS).contains(&raw.chars().count())
+            || !raw.chars().all(is_slug_char)
+        {
             return Err(CoreError::BadId(raw.to_owned()));
         }
         if raw.chars().all(|c| c == '.') {
@@ -109,11 +117,9 @@ string_newtype!(MessageId);
 pub struct ChannelPath(String);
 
 impl ChannelPath {
-    const MAX_BYTES: usize = 128;
-
     /// Validates and wraps a channel path.
     pub fn new(raw: &str) -> Result<Self, CoreError> {
-        let valid = raw.len() <= Self::MAX_BYTES
+        let valid = raw.len() <= MAX_CHANNEL_BYTES
             && raw.split('/').count() <= MAX_CHANNEL_SEGMENTS
             && raw
                 .split('/')

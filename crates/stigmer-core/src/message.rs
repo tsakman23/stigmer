@@ -213,7 +213,7 @@ mod tests {
         };
         assert!(matches!(
             build("hi", vec![bad]),
-            Err(CoreError::BadLabel(_))
+            Err(CoreError::BadLabel(..))
         ));
     }
 
