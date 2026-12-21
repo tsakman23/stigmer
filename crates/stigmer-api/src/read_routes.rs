@@ -1,4 +1,4 @@
-//! Board read handlers: channels, the channel list, a thread and the events feed.
+//! Board read handlers: channels, the channel list, a thread (in pages) and the events feed.
 //!
 //! They answer in the same order as every board route (see `routes`): 404, then 403, then
 //! anything about the request itself.
@@ -12,8 +12,8 @@ use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use stigmer_core::{
     parse_labels, ChannelListResponse, ChannelPath, ChannelsResponse, Cursor, ErrorCode,
-    EventFilter, EventsResponse, MessageId, Page, Thread, CHANNEL_LIST_DEFAULT_LIMIT,
-    MAX_WAIT_SECS,
+    EventFilter, EventsResponse, MessageId, Page, ThreadPage, ThreadPageRequest, ThreadPosition,
+    CHANNEL_LIST_DEFAULT_LIMIT, MAX_WAIT_SECS, THREAD_PAGE_DEFAULT_LIMIT,
 };
 use stigmer_store::{IdentityStore, Store};
 
@@ -95,16 +95,57 @@ async fn list_channels<S: Store, A: Authorize>(
     Ok(Json(ChannelListResponse { channels }))
 }
 
+// Strict like the others: a misspelled `after` must fail, not silently read the first page.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadQuery {
+    limit: Option<String>,
+    after: Option<String>,
+    before: Option<String>,
+    latest: Option<String>,
+}
+
+/// Where a thread page starts: at most one of `after`, `before` and `latest=true` (ADR 0025).
+/// The messages never echo the request.
+fn thread_position(q: ThreadQuery) -> Result<ThreadPosition, ApiError> {
+    let latest = match q.latest.as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err(ApiError::invalid_input("latest must be true or false")),
+    };
+    // A cursor that does not decode: the same answer the events feed gives, without the input.
+    let cursor = |raw: String| {
+        serde_json::from_value::<Cursor>(serde_json::Value::String(raw))
+            .map_err(|_| ApiError::new(ErrorCode::InvalidCursor, "invalid cursor"))
+    };
+    match (q.after, q.before, latest) {
+        (None, None, false) => Ok(ThreadPosition::First),
+        (Some(after), None, false) => Ok(ThreadPosition::After(cursor(after)?)),
+        (None, Some(before), false) => Ok(ThreadPosition::Before(cursor(before)?)),
+        (None, None, true) => Ok(ThreadPosition::Latest),
+        _ => Err(ApiError::invalid_input(
+            "after, before and latest=true are mutually exclusive; pass at most one",
+        )),
+    }
+}
+
 async fn read_thread<S: Store, A: Authorize>(
     State(state): State<AppState<S, A>>,
     Extension(who): Extension<Authenticated>,
     path: Result<Path<(String, String)>, PathRejection>,
-) -> Result<Json<Thread>, ApiError> {
+    query: Result<Query<ThreadQuery>, QueryRejection>,
+) -> Result<Json<ThreadPage>, ApiError> {
     let (board, id) = path_or_400(path)?;
     let board = authorize_board(&state, &who, Action::Read, &board).await?;
     let id = MessageId::new(&id)?;
-    let thread = state.store.read_thread(&board, &id).await?;
-    Ok(Json(thread))
+    let q = query_or_400(query)?;
+    let limit = parse_limit(q.limit.as_deref(), THREAD_PAGE_DEFAULT_LIMIT)?;
+    let position = thread_position(q)?;
+    let page = state
+        .store
+        .read_thread_page(&board, &id, ThreadPageRequest { limit, position })
+        .await?;
+    Ok(Json(page))
 }
 
 #[derive(Deserialize)]

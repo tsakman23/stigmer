@@ -402,6 +402,164 @@ async fn thread_read_of_bad_or_unknown_id() {
     assert_eq!(body["error"]["code"], "invalid_input");
 }
 
+/// Posts a thread with `replies` replies on main; returns its id and the replies' seqs.
+async fn thread_with(h: &Harness, replies: usize) -> (String, Vec<u64>) {
+    let (_, root) = call_json(
+        &h.app,
+        post_req(Some("alice"), None, json!({"channel": "eng", "text": "q"})),
+    )
+    .await;
+    let id = root["message"]["id"].as_str().unwrap().to_owned();
+    let mut seqs = Vec::new();
+    for i in 0..replies {
+        let body =
+            json!({"thread": id, "text": format!("a{i}"), "labels": [{"key": "n", "value": "1"}]});
+        let (_, reply) = call_json(&h.app, post_req(Some("bob"), None, body)).await;
+        seqs.push(reply["message"]["seq"].as_u64().unwrap());
+    }
+    (id, seqs)
+}
+
+fn reply_seqs(page: &Value) -> Vec<u64> {
+    page["replies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["seq"].as_u64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_short_thread_reads_with_its_old_fields_and_no_more_either_way() {
+    let h = harness().await;
+    let (id, seqs) = thread_with(&h, 2).await;
+    let (status, page) = call_json(&h.app, get_req(&format!("/v1/boards/main/threads/{id}"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut keys: Vec<&str> = page
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "has_more_after",
+            "has_more_before",
+            "next_after",
+            "prev_before",
+            "replies",
+            "root"
+        ]
+    );
+    assert_eq!(page["root"]["text"], "q");
+    assert_eq!(page["replies"][0]["text"], "a0");
+    assert_eq!(
+        page["replies"][1]["labels"],
+        json!([{"key": "n", "value": "1"}])
+    );
+    assert_eq!(reply_seqs(&page), seqs);
+    assert_eq!(page["has_more_after"], false);
+    assert_eq!(page["has_more_before"], false);
+    assert_eq!(page["prev_before"], Cursor::from_seq(seqs[0]).as_str());
+    assert_eq!(page["next_after"], Cursor::from_seq(seqs[1]).as_str());
+
+    let (_, alone) = call_json(
+        &h.app,
+        post_req(
+            Some("alice"),
+            None,
+            json!({"channel": "eng", "text": "alone"}),
+        ),
+    )
+    .await;
+    let alone = alone["message"]["id"].as_str().unwrap();
+    let (_, page) = call_json(&h.app, get_req(&format!("/v1/boards/main/threads/{alone}"))).await;
+    assert_eq!(page["replies"], json!([]));
+    assert!(page.get("next_after").is_none() && page.get("prev_before").is_none());
+}
+
+#[tokio::test]
+async fn a_thread_reads_in_pages_after_before_and_from_the_end() {
+    let h = harness().await;
+    let (id, seqs) = thread_with(&h, 5).await;
+    let read = |query: String| {
+        let app = h.app.clone();
+        let uri = format!("/v1/boards/main/threads/{id}?{query}");
+        async move {
+            let (status, page) = call_json(&app, get_req(&uri)).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {page}");
+            page
+        }
+    };
+    // A page of exactly the limit: nothing more after it.
+    let whole = read("limit=5".into()).await;
+    assert_eq!(reply_seqs(&whole), seqs);
+    assert_eq!(
+        (&whole["has_more_before"], &whole["has_more_after"]),
+        (&json!(false), &json!(false))
+    );
+
+    let first = read("limit=2".into()).await;
+    assert_eq!(reply_seqs(&first), seqs[..2]);
+    assert_eq!(first["has_more_after"], true);
+    let next = first["next_after"].as_str().unwrap();
+    let second = read(format!("limit=2&after={next}")).await;
+    assert_eq!(reply_seqs(&second), seqs[2..4]);
+    assert_eq!(
+        (&second["has_more_before"], &second["has_more_after"]),
+        (&json!(true), &json!(true))
+    );
+
+    let latest = read("latest=true&limit=2".into()).await;
+    assert_eq!(reply_seqs(&latest), seqs[3..]);
+    assert_eq!(
+        (&latest["has_more_before"], &latest["has_more_after"]),
+        (&json!(true), &json!(false))
+    );
+    let prev = latest["prev_before"].as_str().unwrap();
+    let earlier = read(format!("before={prev}&limit=2")).await;
+    assert_eq!(reply_seqs(&earlier), seqs[1..3]);
+
+    // The limit is clamped as on every read route: 0 reads one reply.
+    let one = read("limit=0".into()).await;
+    assert_eq!(reply_seqs(&one), seqs[..1]);
+    let defaults = read("latest=false".into()).await;
+    assert_eq!(reply_seqs(&defaults), seqs);
+}
+
+#[tokio::test]
+async fn a_thread_read_refuses_a_bad_page_request_without_echoing_it() {
+    let h = harness().await;
+    let (id, seqs) = thread_with(&h, 1).await;
+    let cursor = Cursor::from_seq(seqs[0]);
+    let cursor = cursor.as_str();
+    let cases = [
+        (format!("after={cursor}&before={cursor}"), "invalid_input"),
+        (format!("after={cursor}&latest=true"), "invalid_input"),
+        (format!("before={cursor}&latest=true"), "invalid_input"),
+        ("latest=sneaky".to_owned(), "invalid_input"),
+        ("after=sneaky".to_owned(), "invalid_cursor"),
+        ("before=ev_sneaky".to_owned(), "invalid_cursor"),
+        ("limit=sneaky".to_owned(), "invalid_input"),
+        ("lmit=5".to_owned(), "invalid_input"),
+    ];
+    for (query, code) in cases {
+        let uri = format!("/v1/boards/main/threads/{id}?{query}");
+        let (status, body) = call_json(&h.app, get_req(&uri)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+        assert_eq!(body["error"]["code"], code, "{query}: {body}");
+        let message = body["error"]["message"].as_str().unwrap();
+        if query != "limit=sneaky" && query != "lmit=5" {
+            assert!(
+                !message.contains("sneaky") && !message.contains(cursor),
+                "{query}: the message echoes the request: {message}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn unknown_route_is_json_404() {
     let h = harness().await;
