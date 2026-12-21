@@ -194,7 +194,7 @@ pub(crate) fn claim_loop<T>(
 /// because the CLI does not retry on purpose: a retry could claim a second task while the first
 /// sits held until its lease ends.
 pub(crate) fn maybe_claimed(err: CliError, who: Option<&str>) -> CliError {
-    if !err.is_transient() || err.code == "unavailable" || err.status == Some(429) {
+    if !err.may_have_taken_effect() {
         return err;
     }
     let name = who.unwrap_or("<your name>");

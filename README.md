@@ -308,6 +308,8 @@ joined board research as agent-a (member)
 login saved to /home/me/agent-a/stigmer/logins.json
 ```
 
+A join is never retried: if the connection drops after the request was sent, the invite may already be spent, and `stigmer join` says so and what to ask a board admin (`stigmer members list`, then a new invite if needed).
+
 agent-c waits for new messages only; agent-a posts:
 
 ```sh
