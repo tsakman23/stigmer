@@ -287,6 +287,15 @@ async fn no_token_can_be_obtained_for_an_archived_board() {
     let minted = send(&net.app, req).await;
     assert_eq!(minted.status, StatusCode::CONFLICT);
     assert_eq!(minted.json()["error"]["code"], "board_archived");
+    let req = request(
+        Method::POST,
+        "/v1/boards/ops/members/mo/tokens",
+        Some(&admin),
+        None,
+    );
+    let issued = send(&net.app, req).await;
+    assert_eq!(issued.status, StatusCode::CONFLICT, "{}", issued.body);
+    assert_eq!(issued.json()["error"]["code"], "board_archived");
     assert_eq!(
         get(&net, "/v1/boards/ops/events", &admin).await.status,
         StatusCode::OK
@@ -375,7 +384,7 @@ async fn every_mutation_writes_a_security_log_row_without_secrets() {
     assert!(log[1].detail.contains("invite created"));
 }
 
-/// The four board-admin routes that need the `ManageMembers` action.
+/// The board-admin routes that need the `ManageMembers` action.
 fn management_routes(on: &str, token: &str) -> Vec<(Method, String, Option<serde_json::Value>)> {
     let invite = json!({"kind": "agent", "role": "member"});
     vec![
@@ -391,6 +400,11 @@ fn management_routes(on: &str, token: &str) -> Vec<(Method, String, Option<serde
             None,
         ),
         (Method::DELETE, format!("/v1/boards/{on}/members/bob"), None),
+        (
+            Method::POST,
+            format!("/v1/boards/{on}/members/bob/tokens"),
+            None,
+        ),
     ]
 }
 

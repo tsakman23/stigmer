@@ -252,6 +252,11 @@ impl CliError {
                 "needs_human",
                 "only a person can do this; ask one".into(),
             ),
+            ErrorCode::MemberTokenCap => (
+                Exit::Failure,
+                "member_token_cap",
+                "the member holds the most live tokens; revoke one first".into(),
+            ),
             ErrorCode::Unknown => (
                 Exit::Failure,
                 "unknown",
@@ -329,6 +334,8 @@ mod tests {
         assert_eq!(api(ErrorCode::WrongState).exit.code(), 1);
         assert_eq!(api(ErrorCode::NeedsHuman).exit.code(), 7);
         assert_eq!(api(ErrorCode::NeedsHuman).code, "needs_human");
+        assert_eq!(api(ErrorCode::MemberTokenCap).exit.code(), 1);
+        assert_eq!(api(ErrorCode::MemberTokenCap).code, "member_token_cap");
     }
 
     #[test]

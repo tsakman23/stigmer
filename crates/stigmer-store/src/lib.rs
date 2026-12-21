@@ -63,6 +63,8 @@ pub enum ConflictKind {
     AlreadyNetwork,
     /// The board may not be archived: `main` always exists and always takes posts.
     BoardProtected,
+    /// The member already holds the most live tokens allowed on the board.
+    TooManyTokens,
 }
 
 impl fmt::Display for ConflictKind {
@@ -74,6 +76,9 @@ impl fmt::Display for ConflictKind {
             ConflictKind::NameTaken => "principal name already taken on this board",
             ConflictKind::AlreadyNetwork => "already in network mode",
             ConflictKind::BoardProtected => "the main board cannot be archived",
+            ConflictKind::TooManyTokens => {
+                "the member already holds the most live tokens allowed; revoke one first"
+            }
         })
     }
 }

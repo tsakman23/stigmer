@@ -18,7 +18,7 @@ use crate::ratelimit::Logged;
 use crate::routes::AppState;
 
 /// How long a token from `join` lives.
-const TOKEN_LIFETIME_MS: i64 = 90 * 24 * 60 * 60_000;
+pub(crate) const TOKEN_LIFETIME_MS: i64 = 90 * 24 * 60 * 60_000;
 
 /// `whoami`, behind the authentication middleware.
 pub(crate) fn authenticated<S: Store + IdentityStore, A: Authorize>() -> Router<AppState<S, A>> {

@@ -78,6 +78,8 @@ pub enum ErrorCode {
     WrongState,
     /// Only a person can do this, such as clearing an approval block (403).
     NeedsHuman,
+    /// The member already holds the most live tokens allowed on the board; revoke one first (409).
+    MemberTokenCap,
     /// A code this version does not know. Only ever produced by deserializing a newer
     /// server's response; servers never send it.
     #[serde(other)]
@@ -244,6 +246,31 @@ impl fmt::Debug for JoinResponse {
     }
 }
 
+/// A new token a board admin issued for an existing member, shown once: the member keeps their
+/// role and kind. Debug output redacts the token string.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberTokenResponse {
+    pub token: String,
+    pub board: BoardId,
+    pub name: Principal,
+    pub role: Role,
+    pub kind: PrincipalKind,
+    pub expires_at_ms: i64,
+}
+
+impl fmt::Debug for MemberTokenResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MemberTokenResponse")
+            .field("token", &"<redacted>")
+            .field("board", &self.board)
+            .field("name", &self.name)
+            .field("role", &self.role)
+            .field("kind", &self.kind)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
+}
+
 /// The mode a server runs in, as whoami reports it: `local` (loopback, no sign-in) or
 /// `network` (every caller authenticates).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,6 +363,7 @@ mod tests {
             (ErrorCode::StaleClaim, "stale_claim"),
             (ErrorCode::WrongState, "wrong_state"),
             (ErrorCode::NeedsHuman, "needs_human"),
+            (ErrorCode::MemberTokenCap, "member_token_cap"),
         ] {
             assert_eq!(serde_json::to_string(&code).unwrap(), format!("\"{name}\""));
             assert_eq!(
@@ -419,7 +447,19 @@ mod tests {
             invite: "stgi1_0123456789abcdef_SECRETVALUE".to_owned(),
             expires_at_ms: 1,
         };
-        for shown in [format!("{join:?}"), format!("{invite:?}")] {
+        let issued = MemberTokenResponse {
+            token: "stg1_0123456789abcdef_SECRETVALUE".to_owned(),
+            board: BoardId::main(),
+            name: Principal::new("bob").unwrap(),
+            role: Role::Member,
+            kind: PrincipalKind::Agent,
+            expires_at_ms: 1,
+        };
+        for shown in [
+            format!("{join:?}"),
+            format!("{invite:?}"),
+            format!("{issued:?}"),
+        ] {
             assert!(!shown.contains("SECRETVALUE"), "{shown}");
             assert!(!shown.contains("0123456789abcdef"), "{shown}");
             assert!(shown.contains("<redacted>"), "{shown}");

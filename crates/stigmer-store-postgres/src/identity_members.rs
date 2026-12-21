@@ -84,6 +84,17 @@ pub(crate) async fn get(
     let mut client = pool::client(pool).await?;
     let tx = snapshot(&mut client).await?;
     require_board(&tx, board).await?;
+    let member = find(&tx, board, name).await?;
+    tx.commit().await.map_err(db)?;
+    Ok(member)
+}
+
+/// The member `name` of `board`, or `None`, inside the caller's transaction.
+pub(crate) async fn find(
+    tx: &Transaction<'_>,
+    board: &BoardId,
+    name: &Principal,
+) -> Result<Option<Member>, StoreError> {
     let row = tx
         .query_opt(
             &format!("{MEMBER_COLUMNS} WHERE board_id = $1 AND name = $2"),
@@ -91,9 +102,7 @@ pub(crate) async fn get(
         )
         .await
         .map_err(db)?;
-    let member = row.map(|row| member_from_row(board, &row)).transpose()?;
-    tx.commit().await.map_err(db)?;
-    Ok(member)
+    row.map(|row| member_from_row(board, &row)).transpose()
 }
 
 /// Every member of an existing board, by name.

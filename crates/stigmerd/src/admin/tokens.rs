@@ -214,7 +214,7 @@ pub(super) async fn issue_member_token<S: IdentityStore>(
         now,
         SecurityEventKind::MemberTokenIssued,
         Some(board.clone()),
-        &format!("credential {} for member {}", secret.id, member.name),
+        &format!("token={} member={}", secret.id, member.name),
     );
     store
         .create_credential(
