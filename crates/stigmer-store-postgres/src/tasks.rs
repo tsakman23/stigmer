@@ -58,10 +58,22 @@ impl TaskStore for PgStore {
         filter: &TaskFilter,
         lease_ms: i64,
         now_ms: i64,
+        key: Option<&IdempotencyKey>,
     ) -> impl Future<Output = Result<Option<Task>, StoreError>> + Send {
         let (pool, board) = (self.pool.clone(), board.clone());
-        let (actor, filter) = (actor.clone(), filter.clone());
-        async move { task_writes::claim_next(&pool, &board, &actor, &filter, lease_ms, now_ms).await }
+        let (actor, filter, key) = (actor.clone(), filter.clone(), key.cloned());
+        async move {
+            task_writes::claim_next(
+                &pool,
+                &board,
+                &actor,
+                &filter,
+                lease_ms,
+                now_ms,
+                key.as_ref(),
+            )
+            .await
+        }
     }
 
     fn act(

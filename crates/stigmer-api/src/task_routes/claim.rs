@@ -136,8 +136,14 @@ impl<S: TaskStore> Queue for StoreQueue<'_, S> {
 
     fn try_claim(&self) -> impl Future<Output = Result<Option<Task>, StoreError>> + Send {
         let now_ms = (self.clock)();
-        self.store
-            .claim_next(self.board, self.actor, self.filter, self.lease_ms, now_ms)
+        self.store.claim_next(
+            self.board,
+            self.actor,
+            self.filter,
+            self.lease_ms,
+            now_ms,
+            None,
+        )
     }
 
     fn wait_past(

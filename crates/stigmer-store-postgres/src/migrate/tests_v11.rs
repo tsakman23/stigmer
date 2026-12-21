@@ -6,7 +6,7 @@ use stigmer_core::{BoardId, ChannelPath, Principal, PrincipalKind, Role};
 use stigmer_store::TaskStore;
 
 use super::tests::{dump_tables, write_v8_schema};
-use crate::schema::MIGRATIONS;
+use crate::schema::{latest, MIGRATIONS};
 use crate::testing::{database_url, TestSchema};
 use crate::{MigrationReport, PgStore};
 
@@ -43,7 +43,13 @@ async fn v10_schema_migrates_to_v11_with_empty_task_tables_and_old_rows_untouche
         .unwrap();
 
     let report = store.migrate().await.unwrap();
-    assert_eq!(report, MigrationReport { from: 10, to: 11 });
+    assert_eq!(
+        report,
+        MigrationReport {
+            from: 10,
+            to: latest()
+        }
+    );
 
     let mut expected = before;
     for table in ["task_batches", "task_deps", "tasks"] {

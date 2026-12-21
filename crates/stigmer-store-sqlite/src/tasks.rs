@@ -59,12 +59,21 @@ impl TaskStore for SqliteStore {
         filter: &TaskFilter,
         lease_ms: i64,
         now_ms: i64,
+        key: Option<&IdempotencyKey>,
     ) -> impl Future<Output = Result<Option<Task>, StoreError>> + Send {
         let (board, actor, filter) = (board.clone(), actor.clone(), filter.clone());
+        let key = key.cloned();
         let notifier = Arc::clone(&self.notifier);
         self.run(move |conn| {
-            let (task, moved) =
-                task_writes::claim_next(conn, &board, &actor, &filter, lease_ms, now_ms)?;
+            let (task, moved) = task_writes::claim_next(
+                conn,
+                &board,
+                &actor,
+                &filter,
+                lease_ms,
+                now_ms,
+                key.as_ref(),
+            )?;
             wake(&notifier, moved);
             Ok(task)
         })

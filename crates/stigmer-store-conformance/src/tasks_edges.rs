@@ -115,7 +115,7 @@ pub(crate) async fn a_bridge_is_refused_before_the_queue_is_read<S: TaskStore>(s
     let none = TaskFilter::default();
     assert_eq!(
         store
-            .claim_next(&main, &bridge("relay"), &none, LEASE, NOW)
+            .claim_next(&main, &bridge("relay"), &none, LEASE, NOW, None)
             .await,
         refused,
         "{SCENARIO}: empty queue"
@@ -125,7 +125,7 @@ pub(crate) async fn a_bridge_is_refused_before_the_queue_is_read<S: TaskStore>(s
     let head = head_of(&store, &main, SCENARIO).await;
     assert_eq!(
         store
-            .claim_next(&main, &bridge("relay"), &none, LEASE, NOW + DEAD)
+            .claim_next(&main, &bridge("relay"), &none, LEASE, NOW + DEAD, None)
             .await,
         refused,
         "{SCENARIO}: overdue claim present"

@@ -152,6 +152,12 @@ pub trait TaskStore: Store {
     /// Such a look can only be stale in a way a waiter recovers from: anything
     /// that makes a task claimable records an event, which wakes a wait on the head read before
     /// the claim (ADR 0005).
+    ///
+    /// **With `key`** (audit item 9): if the actor holds a claim on the board taken with this
+    /// key whose lease is not dead (not past its end plus the grace), that task is returned as
+    /// stored, with no event, no new epoch and no longer lease, from the look without the lock.
+    /// Otherwise the claim goes on as above and the key is recorded on the task it claims. A
+    /// later claim of the task drops the key. Another actor's key never matches.
     fn claim_next(
         &self,
         board: &BoardId,
@@ -159,6 +165,7 @@ pub trait TaskStore: Store {
         filter: &TaskFilter,
         lease_ms: i64,
         now_ms: i64,
+        key: Option<&IdempotencyKey>,
     ) -> impl Future<Output = Result<Option<Task>, StoreError>> + Send;
 
     /// Applies `change.action` by `actor` to task `id`, in one transaction: an overdue claim on

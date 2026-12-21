@@ -63,6 +63,12 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     // request and the ids it made, space-separated in one text column: portable, and only ever
     // read whole) so a retry replays it. No backfill. Postgres (T3) uses BIGINT for the ms columns.
     include_str!("../migrations/0011_tasks.sql"),
+    // 12: the idempotency key of a task's current claim (audit item 9, ADR 0023), so a worker
+    // whose claim answer was lost can ask again and get the same claim back. NULL when the claim
+    // had no key; any later claim of the task overwrites or clears it. Store-internal: never in
+    // the task's JSON. No index: the replay looks up the board's claimed tasks through
+    // `tasks_state` (board_id, state, ...), at most the board's open tasks. No backfill.
+    include_str!("../migrations/0012_claim_key.sql"),
 ];
 
 /// Brings the database up to the latest schema and makes sure board `main` exists.

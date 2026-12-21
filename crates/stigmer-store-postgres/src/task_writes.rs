@@ -8,7 +8,7 @@ use stigmer_core::task::{
     check_claimer, dependent_move, expire, transition, Actor, Task, TaskAction, TaskId, TaskState,
     Transition,
 };
-use stigmer_core::{BoardId, EventKind, MessageId, NewMessage, Principal, Target};
+use stigmer_core::{BoardId, EventKind, IdempotencyKey, MessageId, NewMessage, Principal, Target};
 use stigmer_store::{ConflictKind, Mode, StoreError, TaskChange, TaskFilter};
 use tokio_postgres::Transaction;
 
@@ -147,6 +147,7 @@ pub(crate) async fn claim_next(
     filter: &TaskFilter,
     lease_ms: i64,
     now_ms: i64,
+    key: Option<&IdempotencyKey>,
 ) -> Result<Option<Task>, StoreError> {
     let mut client = pool::client(pool).await?;
     let ready = TaskFilter {
@@ -163,6 +164,10 @@ pub(crate) async fn claim_next(
         // The same refusals, in the same order, as under the lock below.
         check_writable(&look, board).await?;
         check_claimer(actor).map_err(StoreError::Task)?;
+        if let Some(live) = replay(&look, board, actor, now_ms, key).await? {
+            look.commit().await.map_err(db)?;
+            return Ok(Some(live));
+        }
         let worth_locking = task_rows::any_dead_lease(&look, board, now_ms).await?
             || !task_rows::matching(&look, board, &ready, &first)
                 .await?
@@ -177,18 +182,39 @@ pub(crate) async fn claim_next(
     // Before the scan: a bridge learns nothing about the queue, and no expiry is rolled back.
     check_claimer(actor).map_err(StoreError::Task)?;
     w.expire_overdue().await?;
-    let candidate = task_rows::matching(&tx, board, &ready, &first).await?.pop();
-    let claimed = match candidate {
-        Some(task) => {
-            let t = transition(&task, TaskAction::Claim { lease_ms }, actor, now_ms)
-                .map_err(StoreError::Task)?;
-            Some(w.record(&task, t, &actor.principal).await?)
-        }
-        None => None,
+    // Again under the lock: the same key may have claimed since the look.
+    let claimed = match replay(&tx, board, actor, now_ms, key).await? {
+        Some(live) => Some(live),
+        None => match task_rows::matching(&tx, board, &ready, &first).await?.pop() {
+            Some(task) => {
+                let t = transition(&task, TaskAction::Claim { lease_ms }, actor, now_ms)
+                    .map_err(StoreError::Task)?;
+                let claimed = w.record(&task, t, &actor.principal).await?;
+                if let Some(key) = key {
+                    task_rows::set_claim_key(&tx, &claimed.id, key).await?;
+                }
+                Some(claimed)
+            }
+            None => None,
+        },
     };
     w.notify().await?;
     tx.commit().await.map_err(db)?;
     Ok(claimed)
+}
+
+/// The live claim `actor` took with `key`, returned as it is: a keyed claim asked again.
+async fn replay(
+    tx: &Transaction<'_>,
+    board: &BoardId,
+    actor: &Actor,
+    now_ms: i64,
+    key: Option<&IdempotencyKey>,
+) -> Result<Option<Task>, StoreError> {
+    match key {
+        Some(key) => task_rows::live_claim(tx, board, &actor.principal, key, now_ms).await,
+        None => Ok(None),
+    }
 }
 
 /// See `TaskStore::act`.
@@ -393,7 +419,7 @@ mod tests {
         let (w, x) = (agent("w"), agent("x"));
         let anything = TaskFilter::default();
         for _ in 0..n {
-            let claim = store.claim_next(&main, &w, &anything, MIN_LEASE_MS, NOW);
+            let claim = store.claim_next(&main, &w, &anything, MIN_LEASE_MS, NOW, None);
             claim.await.unwrap().unwrap();
         }
         let mut client = schema.client().await.unwrap();
@@ -433,7 +459,7 @@ mod tests {
             .create_tasks(&board, &lead, batch, None, NOW)
             .await
             .unwrap();
-        let dep = store.claim_next(&board, &w, &anything, MIN_LEASE_MS, NOW);
+        let dep = store.claim_next(&board, &w, &anything, MIN_LEASE_MS, NOW, None);
         let dep = dep.await.unwrap().unwrap();
         let tx = client.transaction().await.unwrap();
         tx.execute(
