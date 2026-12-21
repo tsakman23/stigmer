@@ -22,6 +22,19 @@ import { messageItem } from "./message";
 
 export { MESSAGE_PAGE };
 
+const NUMBER = new Intl.NumberFormat("en-US");
+
+/**
+ * The conversation's reply count: `loaded` replies, or, when earlier ones are on the server
+ * only, the thread's size (`total`, from the thread list, when known) and how many are shown.
+ */
+export function replyLine(loaded: number, more: boolean, total: number | undefined): string {
+  const n = (k: number): string => `${NUMBER.format(k)} ${k === 1 ? "reply" : "replies"}`;
+  if (!more) return n(loaded);
+  const size = total !== undefined && total > loaded ? n(total) : `more than ${n(loaded)}`;
+  return `${size} · showing the newest ${NUMBER.format(loaded)}`;
+}
+
 /** A thread as the conversation gets it: `has_more_before` when earlier replies are on the server only. */
 type Held = Thread & { has_more_before?: boolean };
 
@@ -58,7 +71,7 @@ const newMessages = (n: number): string => `${n} new ${n === 1 ? "message" : "me
 
 /**
  * The view of `thread`. `scroller` is the element that scrolls it (kept in place when earlier
- * messages are added above); `heading` takes the focus when a focused button goes away;
+ * messages are added above); `heading` takes the focus when the new-messages button is used;
  * `loadEarlier` reads the page before the held replies, which then arrives through update().
  */
 export function conversationView(
@@ -111,20 +124,29 @@ export function conversationView(
     const n = Math.min(MESSAGE_PAGE, start - first());
     if (n === 0) return;
     const before = scroller.scrollHeight;
-    list.prepend(...messages.slice(start - n, start).map(messageItem));
+    const added = messages.slice(start - n, start).map(messageItem);
+    list.prepend(...added);
     start -= n;
     mark();
     // Keep the messages that were on screen where they were.
     if (typeof before === "number" && typeof scroller.scrollHeight === "number") scroller.scrollTop += scroller.scrollHeight - before;
-    // The button is gone: focus its pane's heading without scrolling away from the place kept.
-    if (start === 0) heading.focus({ preventScroll: true });
+    // The button is gone: focus the first message it brought, without scrolling away from the place kept.
+    if (start === 0 && added[0] !== undefined) {
+      setAttr(added[0], "tabindex", "-1");
+      added[0].focus({ preventScroll: true });
+    }
   };
 
+  /** A page read is under way: the button stays enabled (disabling it would drop its focus), and a click waits for it. */
+  let loading = false;
   earlier.addEventListener("click", () => {
     if (start > first()) return reveal();
-    earlier.disabled = true;
+    if (loading) return;
+    loading = true;
+    setAttr(earlier, "aria-busy", "true");
     void loadEarlier().finally(() => {
-      earlier.disabled = false;
+      loading = false;
+      setAttr(earlier, "aria-busy", "false");
       reveal();
     });
   });

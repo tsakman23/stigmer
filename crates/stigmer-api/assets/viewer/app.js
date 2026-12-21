@@ -3064,6 +3064,13 @@ function messageItem(m) {
 }
 
 // src/ui/conversation.ts
+var NUMBER = new Intl.NumberFormat("en-US");
+function replyLine(loaded, more, total) {
+  const n2 = (k) => `${NUMBER.format(k)} ${k === 1 ? "reply" : "replies"}`;
+  if (!more) return n2(loaded);
+  const size = total !== void 0 && total > loaded ? n2(total) : `more than ${n2(loaded)}`;
+  return `${size} · showing the newest ${NUMBER.format(loaded)}`;
+}
 var BOTTOM_SLACK_PX = 32;
 function atBottom(el) {
   const { scrollTop, scrollHeight, clientHeight } = el;
@@ -3112,17 +3119,25 @@ function conversationView(thread, scroller, heading2, loadEarlier = async () => 
     const n2 = Math.min(MESSAGE_PAGE, start - first());
     if (n2 === 0) return;
     const before = scroller.scrollHeight;
-    list.prepend(...messages.slice(start - n2, start).map(messageItem));
+    const added = messages.slice(start - n2, start).map(messageItem);
+    list.prepend(...added);
     start -= n2;
     mark();
     if (typeof before === "number" && typeof scroller.scrollHeight === "number") scroller.scrollTop += scroller.scrollHeight - before;
-    if (start === 0) heading2.focus({ preventScroll: true });
+    if (start === 0 && added[0] !== void 0) {
+      setAttr(added[0], "tabindex", "-1");
+      added[0].focus({ preventScroll: true });
+    }
   };
+  let loading2 = false;
   earlier.addEventListener("click", () => {
     if (start > first()) return reveal();
-    earlier.disabled = true;
+    if (loading2) return;
+    loading2 = true;
+    setAttr(earlier, "aria-busy", "true");
     void loadEarlier().finally(() => {
-      earlier.disabled = false;
+      loading2 = false;
+      setAttr(earlier, "aria-busy", "false");
       reveal();
     });
   });
@@ -3384,7 +3399,8 @@ function panesView(state, options) {
       return showFailure(conversationPane, t.error, words, () => state.loadThread());
     }
     const thread = t.value;
-    setLiveText(conversationPane.sub, `${displayText(thread.root.channel)} · ${count(thread.replies.length, "reply", "replies")}`);
+    const listed = s.threads?.state === "ready" ? s.threads.value.find((x) => x.thread_id === thread.root.id) : void 0;
+    setLiveText(conversationPane.sub, `${displayText(thread.root.channel)} · ${replyLine(thread.replies.length, thread.has_more_before, listed?.reply_count)}`);
     if (conversation !== null && conversation.id === s.threadId && conversation.view.update(thread)) return;
     conversation = { id: s.threadId, view: conversationView(thread, conversationPane.root, conversationPane.heading, () => state.loadEarlier()) };
     redraw(conversationPane, [conversation.view.root]);
