@@ -168,7 +168,7 @@ async fn read_events_route<S: Store + IdentityStore, A: Authorize>(
         })?,
     };
     let timeout = Duration::from_secs(timeout_s.min(MAX_WAIT_SECS));
-    let _slot = acquire_wait_slot(&state.waits, timeout)?;
+    let _slot = acquire_wait_slot(&state.waits, &who, timeout)?;
     // `from_now` is `after=<head>`, with the head read once here; on an empty board it is no
     // cursor at all, since nothing existed to skip.
     let after = if from_now {
