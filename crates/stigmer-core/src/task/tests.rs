@@ -405,3 +405,12 @@ fn only_bridges_are_refused_as_claimers() {
         assert_eq!(check_claimer(&bridge), Err(TaskError::BridgeCannotClaim));
     }
 }
+
+#[test]
+fn the_holder_is_who_held_the_claim_else_the_creator() {
+    let never_claimed = ready();
+    assert_eq!(never_claimed.holder(), &p("lead"));
+    let mut held = ready();
+    held.claimed_by = Some(p("worker"));
+    assert_eq!(held.holder(), &p("worker"));
+}

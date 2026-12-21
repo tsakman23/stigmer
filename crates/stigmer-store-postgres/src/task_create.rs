@@ -1,4 +1,7 @@
 //! Creating a batch of tasks (`TaskStore::create_tasks`).
+//!
+//! Keep in step with its SQLite twin, `crates/stigmer-store-sqlite/src/task_create.rs`:
+//! the same steps, written once per backend because transaction and lock calls differ.
 
 use std::collections::HashMap;
 

@@ -1,5 +1,8 @@
 //! Task writes: each runs in one `BEGIN IMMEDIATE` transaction (the board lock), asks the core
 //! rules what happens and records the result with its events (ADR 0023).
+//!
+//! Keep in step with its Postgres twin, `crates/stigmer-store-postgres/src/task_writes.rs`:
+//! the same steps, written once per backend because transaction and lock calls differ.
 
 use rusqlite::Connection;
 use stigmer_core::task::{
@@ -86,7 +89,7 @@ impl<'a> Writer<'a> {
         // The core applies the grace; the query only narrows the candidates.
         for task in task_rows::overdue(self.tx, &self.board, self.now_ms)? {
             if let Some(t) = expire(&task, self.now_ms) {
-                self.record(&task, t, &holder(&task))?;
+                self.record(&task, t, task.holder())?;
                 expired.push(task.id);
             }
         }
@@ -228,7 +231,7 @@ pub(crate) fn act(
     let mut w = Writer::open(&tx, board, now_ms)?;
     let found = task_rows::require(&tx, board, id)?;
     let (task, expired) = match expire(&found, now_ms) {
-        Some(t) => (w.record(&found, t, &holder(&found))?, true),
+        Some(t) => (w.record(&found, t, found.holder())?, true),
         None => (found, false),
     };
     let t = match decide(&tx, board, &task, change.action, actor, now_ms) {
@@ -368,13 +371,6 @@ fn expire_board(
     let moved = w.moved();
     tx.commit().map_err(backend)?;
     Ok((ids, moved))
-}
-
-/// The principal an expiry names: the holder whose lease ran out.
-fn holder(task: &Task) -> Principal {
-    task.claimed_by
-        .clone()
-        .unwrap_or_else(|| task.creator.clone())
 }
 
 #[cfg(test)]

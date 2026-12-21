@@ -6,7 +6,7 @@
 
 use std::future::Future;
 
-use stigmer_core::task::{Actor, NewTaskSpec, Task, TaskAction, TaskId, TaskState};
+use stigmer_core::task::{Actor, BlockReason, NewTaskSpec, Task, TaskAction, TaskId, TaskState};
 use stigmer_core::Principal;
 use stigmer_core::{check_text_and_labels, BoardId, ChannelPath, CoreError, IdempotencyKey, Label};
 
@@ -30,6 +30,24 @@ pub struct TaskFilter {
     pub after: Option<TaskId>,
     /// `list_tasks` only: clamped to 1..=[`TASK_LIST_MAX_LIMIT`].
     pub limit: u32,
+}
+
+/// The task state a backend stored as `raw`; an unknown name is a `Backend` error.
+pub fn parse_task_state(raw: &str) -> Result<TaskState, StoreError> {
+    TaskState::ALL
+        .iter()
+        .copied()
+        .find(|s| s.as_str() == raw)
+        .ok_or_else(|| StoreError::Backend(format!("unknown task state {raw:?}")))
+}
+
+/// The block reason a backend stored as `raw`; an unknown name is a `Backend` error.
+pub fn parse_block_reason(raw: &str) -> Result<BlockReason, StoreError> {
+    BlockReason::ALL
+        .iter()
+        .copied()
+        .find(|r| r.as_str() == raw)
+        .ok_or_else(|| StoreError::Backend(format!("unknown block reason {raw:?}")))
 }
 
 /// A note posted with an action: a reply by the actor in the task's thread, with the limits of a
@@ -201,6 +219,24 @@ pub trait TaskStore: Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_states_and_reasons_parse_back_and_unknown_ones_are_backend_errors() {
+        for state in TaskState::ALL {
+            assert_eq!(parse_task_state(state.as_str()), Ok(*state));
+        }
+        for reason in BlockReason::ALL {
+            assert_eq!(parse_block_reason(reason.as_str()), Ok(*reason));
+        }
+        assert_eq!(
+            parse_task_state("Ready"),
+            Err(StoreError::Backend("unknown task state \"Ready\"".into()))
+        );
+        assert_eq!(
+            parse_block_reason("later"),
+            Err(StoreError::Backend("unknown block reason \"later\"".into()))
+        );
+    }
 
     #[test]
     fn a_note_follows_the_message_rules() {

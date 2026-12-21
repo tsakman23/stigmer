@@ -2,6 +2,9 @@
 //! UPDATE`, the lock every write on the board takes), asks the core rules what happens and
 //! records the result with its events (ADR 0023). The NOTIFY that wakes other replicas is the
 //! last statement before the commit, as in a post.
+//!
+//! Keep in step with its SQLite twin, `crates/stigmer-store-sqlite/src/task_writes.rs`:
+//! the same steps, written once per backend because transaction and lock calls differ.
 
 use deadpool_postgres::Pool;
 use stigmer_core::task::{
@@ -92,7 +95,7 @@ impl<'a> Writer<'a> {
         // The core applies the grace; the query only narrows the candidates.
         for task in task_rows::overdue(self.tx, &self.board, self.now_ms).await? {
             if let Some(t) = expire(&task, self.now_ms) {
-                self.record(&task, t, &holder(&task)).await?;
+                self.record(&task, t, task.holder()).await?;
                 expired.push(task.id);
             }
         }
@@ -231,7 +234,7 @@ pub(crate) async fn act(
     let mut w = Writer::open(&tx, board, now_ms).await?;
     let found = task_rows::require(&tx, board, id).await?;
     let (task, expired) = match expire(&found, now_ms) {
-        Some(t) => (w.record(&found, t, &holder(&found)).await?, true),
+        Some(t) => (w.record(&found, t, found.holder()).await?, true),
         None => (found, false),
     };
     let t = match decide(&tx, board, &task, change.action, actor, now_ms).await {
@@ -353,13 +356,6 @@ async fn expire_board(
     w.notify().await?;
     tx.commit().await.map_err(db)?;
     Ok(ids)
-}
-
-/// The principal an expiry names: the holder whose lease ran out.
-fn holder(task: &Task) -> Principal {
-    task.claimed_by
-        .clone()
-        .unwrap_or_else(|| task.creator.clone())
 }
 
 #[cfg(test)]
