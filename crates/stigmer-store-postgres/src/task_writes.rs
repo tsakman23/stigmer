@@ -204,25 +204,21 @@ pub(crate) async fn act(
     let tx = client.transaction().await.map_err(db)?;
     let mut w = Writer::open(&tx, board, now_ms).await?;
     let found = task_rows::require(&tx, board, id).await?;
-    let task = match expire(&found, now_ms) {
-        Some(t) => w.record(&found, t, &holder(&found)).await?,
-        None => found,
+    let (task, expired) = match expire(&found, now_ms) {
+        Some(t) => (w.record(&found, t, &holder(&found)).await?, true),
+        None => (found, false),
     };
-    let action = match change.action {
-        TaskAction::Unblock { .. } => TaskAction::Unblock {
-            dependencies: dep_states(&tx, board, &task).await?,
-        },
-        other => other,
+    let t = match decide(&tx, board, &task, change.action, actor, now_ms).await {
+        Ok(t) => t,
+        // A refusal keeps the expiry this call recorded (ADR 0023): commit it, then refuse.
+        Err(refused @ StoreError::Task(_)) if expired => {
+            w.notify().await?;
+            tx.commit().await.map_err(db)?;
+            return Err(refused);
+        }
+        Err(e) => return Err(e),
     };
-    let assign_to = match &action {
-        TaskAction::Assign { to: Some(who) } => Some(who.clone()),
-        _ => None,
-    };
-    let t = transition(&task, action, actor, now_ms).map_err(StoreError::Task)?;
     let recorded = t.event.is_some();
-    if let (true, Some(who)) = (recorded, &assign_to) {
-        check_assignee(&tx, board, who, mode_in(&tx).await? == Mode::Network).await?;
-    }
     let next = w.record(&task, t, &actor.principal).await?;
     if recorded {
         if let Some(note) = change.note {
@@ -246,6 +242,32 @@ pub(crate) async fn act(
     w.notify().await?;
     tx.commit().await.map_err(db)?;
     Ok(next)
+}
+
+/// What `action` does to `task`, or why it is refused; it writes nothing.
+async fn decide(
+    tx: &Transaction<'_>,
+    board: &BoardId,
+    task: &Task,
+    action: TaskAction,
+    actor: &Actor,
+    now_ms: i64,
+) -> Result<Transition, StoreError> {
+    let action = match action {
+        TaskAction::Unblock { .. } => TaskAction::Unblock {
+            dependencies: dep_states(tx, board, task).await?,
+        },
+        other => other,
+    };
+    let assign_to = match &action {
+        TaskAction::Assign { to: Some(who) } => Some(who.clone()),
+        _ => None,
+    };
+    let t = transition(task, action, actor, now_ms).map_err(StoreError::Task)?;
+    if let (Some(_), Some(who)) = (&t.event, &assign_to) {
+        check_assignee(tx, board, who, mode_in(tx).await? == Mode::Network).await?;
+    }
+    Ok(t)
 }
 
 /// See `TaskStore::expire_overdue`. Each board in its own transaction, so one board that fails

@@ -10,6 +10,7 @@
 
 mod archive;
 mod boards;
+mod chain_batches;
 mod channels;
 mod cross_instance;
 mod cross_instance_identity;
@@ -42,6 +43,7 @@ mod tasks_create;
 mod tasks_cross;
 mod tasks_edges;
 mod tasks_flow;
+mod tasks_late;
 mod tasks_list;
 mod tasks_support;
 mod wait;
@@ -61,6 +63,8 @@ where
 {
     let factory = || fixture.fresh();
     run_store_suite(factory).await;
+    chain_batches::a_long_chain_verifies_in_batches(fixture).await;
+    chain_batches::chain_edges_verify_at_tiny_batch_sizes(fixture).await;
     identity::run_identity_suite(factory).await;
     cross_instance::run_cross_instance_suite(fixture).await;
     cross_instance::run_cross_instance_identity_suite(fixture).await;
@@ -110,6 +114,10 @@ where
     tasks_board::waits_wake_on_task_events(fresh().await).await;
     tasks_claim_wait::a_waiting_claim_never_misses_a_task(fresh().await).await;
     tasks_claim_wait::a_lease_is_dead_only_past_its_grace(fresh().await).await;
+    tasks_late::a_refused_late_call_keeps_the_expiry(fresh().await).await;
+    tasks_late::a_refused_late_call_writes_nothing_of_its_own(fresh().await).await;
+    tasks_late::a_refused_late_call_wakes_waiters_only_with_an_expiry(fixture).await;
+    tasks_late::a_late_call_and_a_takeover_record_one_expiry(fixture).await;
 }
 
 /// Runs every `Store` scenario, each against a fresh store from `factory`.

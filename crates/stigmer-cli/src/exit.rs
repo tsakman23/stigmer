@@ -71,6 +71,8 @@ pub(crate) struct CliError {
     pub(crate) retry_after: Option<Duration>,
     /// The HTTP status of the answer this error came from; None when there was no answer.
     pub(crate) status: Option<u16>,
+    /// False when the request failed before it was written (see `not_sent`).
+    sent: bool,
 }
 
 /// Whether sending the same request again may succeed.
@@ -99,7 +101,15 @@ impl CliError {
             fields: Vec::new(),
             retry_after: None,
             status: None,
+            sent: true,
         }
+    }
+
+    /// Marks a failure that happened before the request was written (resolving or connecting),
+    /// so the server cannot have acted on it.
+    pub(crate) fn not_sent(mut self) -> Self {
+        self.sent = false;
+        self
     }
 
     /// Adds a top-level field to the JSON report.
@@ -131,6 +141,14 @@ impl CliError {
     /// A failure that may pass if the request is sent again (see `retry`).
     pub(crate) fn is_transient(&self) -> bool {
         self.retry() != Retry::Never
+    }
+
+    /// A transient failure after the request was written, so the server may have done its work:
+    /// a lost connection or timeout once sent, or a 5xx. Not one before sending (DNS, a refused
+    /// or unreachable connection), and not a 429, a refusal before any work. A 408 counts: the
+    /// server gave up on the request, but whether it had acted is unknown, so this errs safe.
+    pub(crate) fn may_have_taken_effect(&self) -> bool {
+        self.sent && self.is_transient() && self.status != Some(429)
     }
 
     pub(crate) fn usage(message: impl Into<String>, next: impl Into<String>) -> Self {
@@ -359,6 +377,41 @@ mod tests {
         ] {
             assert_eq!(err.retry(), expected, "{:?} {}", err.status, err.code);
             assert_eq!(err.is_transient(), expected != Retry::Never);
+        }
+    }
+
+    #[test]
+    fn may_have_taken_effect_once_sent_unless_refused_before_work() {
+        let answered = |status: u16, code: &'static str| CliError {
+            status: Some(status),
+            ..CliError::new(Exit::Failure, code, "m", "n")
+        };
+        let unanswered = |code: &'static str| CliError::new(Exit::Failure, code, "m", "n");
+        for (err, expected) in [
+            (unanswered("network"), true),
+            (unanswered("request_timeout"), true),
+            (unanswered("network").not_sent(), false),
+            (unanswered("unavailable").not_sent(), false),
+            (unanswered("tls"), false),
+            // The server gave up on the request; whether it acted first is unknown.
+            (answered(408, "request_timeout"), true),
+            (answered(429, "rate_limited"), false),
+            (answered(500, "internal"), true),
+            (answered(502, "internal"), true),
+            (answered(503, "internal"), true),
+            (answered(500, "conflict"), false),
+            (answered(400, "invalid_input"), false),
+            (answered(401, "unauthorized"), false),
+            (answered(404, "not_found"), false),
+        ] {
+            assert_eq!(
+                err.may_have_taken_effect(),
+                expected,
+                "{:?} {} sent={}",
+                err.status,
+                err.code,
+                err.sent
+            );
         }
     }
 
