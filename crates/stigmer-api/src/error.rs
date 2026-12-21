@@ -7,7 +7,8 @@ use axum::Json;
 use serde_json::error::Category;
 use stigmer_core::task::TaskError;
 use stigmer_core::{
-    CoreError, ErrorBody, ErrorCode, ErrorDetail, MAX_CHANNEL_SEGMENTS, MAX_IDEMPOTENCY_KEY_CHARS,
+    CoreError, ErrorBody, ErrorCode, ErrorDetail, LabelPart, MAX_BOARD_ID_CHARS, MAX_CHANNEL_BYTES,
+    MAX_CHANNEL_SEGMENTS, MAX_IDEMPOTENCY_KEY_CHARS, MAX_LABEL_KEY_CHARS, MAX_LABEL_VALUE_CHARS,
     MAX_PRINCIPAL_CHARS,
 };
 use stigmer_store::{ConflictKind, Entity, StoreError};
@@ -191,20 +192,19 @@ impl From<TaskError> for ApiError {
 /// must not come back in a message a client may show). It names the field and its rule.
 pub(crate) fn plain(err: &CoreError) -> String {
     match err {
-        // `BadLabel` carries only text; its fixed opening (from `stigmer_core::labels`) says which
-        // part was wrong. A test below pins each opening.
-        CoreError::BadLabel(why) if why.starts_with("value") => {
-            "invalid label value: use 1 to 256 characters".to_owned()
+        CoreError::BadLabel(LabelPart::Key, _) => format!(
+            "invalid label key: use 1 to {MAX_LABEL_KEY_CHARS} characters of a-z, 0-9, '.', '_' \
+             or '-'"
+        ),
+        CoreError::BadLabel(LabelPart::Value, _) => {
+            format!("invalid label value: use 1 to {MAX_LABEL_VALUE_CHARS} characters")
         }
-        CoreError::BadLabel(why) if why.starts_with("expected") => {
+        CoreError::BadLabel(LabelPart::Form, _) => {
             "invalid label: write it as key=value".to_owned()
-        }
-        CoreError::BadLabel(_) => {
-            "invalid label key: use 1 to 64 characters of a-z, 0-9, '.', '_' or '-'".to_owned()
         }
         CoreError::BadChannel(_) => format!(
             "invalid channel path: 1 to {MAX_CHANNEL_SEGMENTS} segments of a-z, 0-9, '.', '_' or \
-             '-' joined by '/', at most 128 characters"
+             '-' joined by '/', at most {MAX_CHANNEL_BYTES} characters"
         ),
         CoreError::BadPrincipal(_) => format!(
             "invalid principal name: use 1 to {MAX_PRINCIPAL_CHARS} characters of a-z, 0-9, '.', \
@@ -223,6 +223,14 @@ pub(crate) fn plain(err: &CoreError) -> String {
         | CoreError::BadToken
         | CoreError::Entropy(_) => err.to_string(),
     }
+}
+
+/// The rule for a board name, for a refused one.
+pub(crate) fn board_name_rule() -> String {
+    format!(
+        "invalid board name: use 1 to {MAX_BOARD_ID_CHARS} characters of a-z, 0-9, '.', '_' or \
+         '-', not only dots"
+    )
 }
 
 /// A `CoreError` as `From<CoreError>` maps it, with the message from `plain`.
@@ -316,11 +324,49 @@ mod tests {
         assert!(shape.contains("key=value"), "{shape}");
     }
 
+    /// Changing a rule in `stigmer-core` changes the message: each limit is the constant's value.
+    #[test]
+    fn rule_messages_quote_the_core_limits() {
+        let n = |v: usize| v.to_string();
+        let cases = [
+            (
+                CoreError::BadLabel(LabelPart::Key, String::new()),
+                vec![n(MAX_LABEL_KEY_CHARS)],
+            ),
+            (
+                CoreError::BadLabel(LabelPart::Value, String::new()),
+                vec![n(MAX_LABEL_VALUE_CHARS)],
+            ),
+            (
+                CoreError::BadChannel(String::new()),
+                vec![n(MAX_CHANNEL_SEGMENTS), n(MAX_CHANNEL_BYTES)],
+            ),
+            (
+                CoreError::BadPrincipal(String::new()),
+                vec![n(MAX_PRINCIPAL_CHARS)],
+            ),
+            (
+                CoreError::BadIdempotencyKey(String::new()),
+                vec![n(MAX_IDEMPOTENCY_KEY_CHARS)],
+            ),
+        ];
+        for (err, limits) in cases {
+            let message = plain(&err);
+            for limit in limits {
+                assert!(
+                    message.contains(&format!(" {limit} ")),
+                    "{limit}: {message}"
+                );
+            }
+        }
+        assert!(board_name_rule().contains(&format!(" {MAX_BOARD_ID_CHARS} ")));
+    }
+
     #[test]
     fn refusals_never_repeat_what_the_client_sent() {
         let sneaky = "<b>\u{202e}evil";
         for err in [
-            CoreError::BadLabel(format!("invalid key {sneaky:?}")),
+            CoreError::BadLabel(LabelPart::Key, format!("invalid key {sneaky:?}")),
             CoreError::BadChannel(sneaky.to_owned()),
             CoreError::BadPrincipal(sneaky.to_owned()),
             CoreError::BadId(sneaky.to_owned()),

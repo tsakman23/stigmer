@@ -3,12 +3,14 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids::is_slug_char;
-use crate::CoreError;
+use crate::{CoreError, LabelPart};
 
 /// Maximum number of labels on one message.
 pub const MAX_LABELS: usize = 32;
-const MAX_KEY_CHARS: usize = 64;
-const MAX_VALUE_CHARS: usize = 256;
+/// Longest label key, in characters.
+pub const MAX_LABEL_KEY_CHARS: usize = 64;
+/// Longest label value, in characters.
+pub const MAX_LABEL_VALUE_CHARS: usize = 256;
 
 /// A `key=value` label. Keys are `[a-z0-9._-]{1,64}`; values are 1 to 256 chars, none of them
 /// NUL.
@@ -44,15 +46,19 @@ impl Label {
         if value.contains('\0') {
             return Err(CoreError::NulCharacter("label value"));
         }
-        let key_ok =
-            (1..=MAX_KEY_CHARS).contains(&key.chars().count()) && key.chars().all(is_slug_char);
+        let key_ok = (1..=MAX_LABEL_KEY_CHARS).contains(&key.chars().count())
+            && key.chars().all(is_slug_char);
         if !key_ok {
-            return Err(CoreError::BadLabel(format!("invalid key {key:?}")));
+            return Err(CoreError::BadLabel(
+                LabelPart::Key,
+                format!("invalid key {key:?}"),
+            ));
         }
-        if !(1..=MAX_VALUE_CHARS).contains(&value.chars().count()) {
-            return Err(CoreError::BadLabel(format!(
-                "value for {key:?} must be 1 to {MAX_VALUE_CHARS} characters"
-            )));
+        if !(1..=MAX_LABEL_VALUE_CHARS).contains(&value.chars().count()) {
+            return Err(CoreError::BadLabel(
+                LabelPart::Value,
+                format!("value for {key:?} must be 1 to {MAX_LABEL_VALUE_CHARS} characters"),
+            ));
         }
         Ok(Self {
             key: key.to_owned(),
@@ -68,9 +74,9 @@ pub fn parse_labels(raw: &[String]) -> Result<Vec<Label>, CoreError> {
     }
     raw.iter()
         .map(|item| {
-            let (key, value) = item
-                .split_once('=')
-                .ok_or_else(|| CoreError::BadLabel(format!("expected key=value, got {item:?}")))?;
+            let (key, value) = item.split_once('=').ok_or_else(|| {
+                CoreError::BadLabel(LabelPart::Form, format!("expected key=value, got {item:?}"))
+            })?;
             Label::new(key, value)
         })
         .collect()
@@ -118,7 +124,7 @@ mod tests {
     fn parse_labels_rejects_missing_equals_and_empty_parts() {
         for bad in ["novalue", "=v", "k=", "", "UPPER=v", "k k=v"] {
             assert!(
-                matches!(parse_labels(&raw(&[bad])), Err(CoreError::BadLabel(_))),
+                matches!(parse_labels(&raw(&[bad])), Err(CoreError::BadLabel(..))),
                 "{bad}"
             );
         }
@@ -144,7 +150,7 @@ mod tests {
         assert!(Label::new("k", &"x".repeat(256)).is_ok());
         assert!(matches!(
             Label::new("k", &"x".repeat(257)),
-            Err(CoreError::BadLabel(_))
+            Err(CoreError::BadLabel(..))
         ));
         assert!(Label::new("k", &"🙂".repeat(256)).is_ok());
     }

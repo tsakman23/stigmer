@@ -28,7 +28,7 @@ use stigmer_store::{CredentialScope, IdentityStore, Mode, NewInvite, Store};
 use crate::audit::Audit;
 use crate::auth::{client_source, PeerAddr};
 use crate::authz::{Action, Authenticated, Authorize, Scope};
-use crate::error::ApiError;
+use crate::error::{board_name_rule, ApiError};
 use crate::ratelimit::Source;
 use crate::routes::{
     authorize_board, board_scope, path_or_400, visible_board, visible_board_info, AppState,
@@ -133,9 +133,6 @@ struct NewBoard {
     name: String,
 }
 
-const BOARD_NAME_RULE: &str =
-    "invalid board name: use 1 to 64 characters of a-z, 0-9, '.', '_' or '-', not only dots";
-
 async fn create_board<S: Store + IdentityStore, A: Authorize>(
     State(state): State<AppState<S, A>>,
     Extension(who): Extension<Authenticated>,
@@ -147,7 +144,7 @@ async fn create_board<S: Store + IdentityStore, A: Authorize>(
         .check(&who, Action::ManageBoards, &Scope::Instance)
         .await?;
     let req: NewBoard = json_body(body)?;
-    let name = BoardId::new(&req.name).map_err(|_| ApiError::invalid_input(BOARD_NAME_RULE))?;
+    let name = BoardId::new(&req.name).map_err(|_| ApiError::invalid_input(board_name_rule()))?;
     let audit = Audit {
         at_ms: now(&state),
         source,
