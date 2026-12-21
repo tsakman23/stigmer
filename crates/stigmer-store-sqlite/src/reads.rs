@@ -145,7 +145,7 @@ pub(crate) fn list_channels(
 
 /// Reads one page of a thread (ADR 0025) in one read transaction: the root, the page's replies,
 /// whether replies lie beyond the page on the side it started from, and every label of the page
-/// in one statement. Four statements however long the page.
+/// in one statement. Four reads however long the page, plus the transaction's begin and end.
 pub(crate) fn read_thread_page(
     conn: &mut Connection,
     board: &BoardId,

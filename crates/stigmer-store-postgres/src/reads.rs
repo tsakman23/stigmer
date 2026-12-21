@@ -175,7 +175,7 @@ const MESSAGE_COLUMNS: &str =
 
 /// Reads one page of a thread (ADR 0025) in one short snapshot: the root, the page's replies,
 /// whether replies lie beyond the page on the side it started from, and every label of the page
-/// in one statement. Four reads however long the page; anything but a thread root on `board` (an
+/// in one statement. Four reads, in one snapshot, however long the page; anything but a thread root on `board` (an
 /// unknown id, a reply, an unknown board) is `NotFound` with `Entity::Thread`.
 pub(crate) async fn read_thread_page(
     pool: &Pool,
