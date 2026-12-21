@@ -90,7 +90,7 @@ pub(super) async fn claim<S: Store + IdentityStore + TaskStore, A: Authorize>(
     };
     let lease_ms = lease_ms(req.lease_seconds)?;
     let timeout = Duration::from_secs(req.wait_seconds.unwrap_or(0).min(MAX_WAIT_SECS));
-    let _slot = acquire_wait_slot(&state.waits, timeout)?;
+    let _slot = acquire_wait_slot(&state.waits, &who, timeout)?;
     let (store, config, caller) = (&*state.store, &*state.config, &who);
     let session = session.as_ref().map(|Extension(s)| &s.id);
     let queue = StoreQueue {

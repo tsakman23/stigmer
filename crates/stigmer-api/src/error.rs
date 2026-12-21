@@ -61,6 +61,18 @@ impl ApiError {
         }
     }
 
+    /// The caller's credential already holds its share of the open-wait slots. Shaped like the
+    /// global cap's refusal; says nothing about how many slots others hold.
+    pub(crate) fn too_many_waits() -> Self {
+        Self {
+            retry_after: Some(1),
+            ..Self::new(
+                ErrorCode::RateLimited,
+                "too many open waits for this credential; retry later",
+            )
+        }
+    }
+
     fn status(&self) -> StatusCode {
         match self.code {
             ErrorCode::InvalidInput | ErrorCode::InvalidCursor => StatusCode::BAD_REQUEST,

@@ -39,7 +39,8 @@ struct Joined<'a> {
     login_file: String,
 }
 
-/// `join <invite> --as <name>`: redeems the invite and saves the token for its board.
+/// `join <invite> --as <name>`: redeems the invite and saves the token for its board. Never
+/// retried: a join cut off after sending may have spent the invite, and the error says so.
 pub(crate) fn join(ctx: &Ctx, invite: &str) -> Result<Exit, CliError> {
     let raw_name = ctx.who.as_deref().ok_or_else(|| {
         CliError::usage(
@@ -68,6 +69,22 @@ pub(crate) fn join(ctx: &Ctx, invite: &str) -> Result<Exit, CliError> {
         .map_err(|err| match err.code {
             "conflict" => err.with_next(
                 "choose another --as name (instance-admin is reserved); the invite is still valid",
+            ),
+            _ if err.may_have_taken_effect() => CliError::new(
+                err.exit,
+                err.code,
+                format!(
+                    "{}; the invite may have been used, and no login was saved",
+                    err.message()
+                ),
+                format!(
+                    "do not just retry with the same invite. Ask a board admin to run: stigmer \
+                     members list --board <board>. If {name} is not listed, joining again is safe. \
+                     If it is, the invite is spent: the admin issues a new one (stigmer invite \
+                     create --kind <kind> --role <role> --board <board>), and you join with it \
+                     under another --as name, or after the admin runs: stigmer members remove \
+                     {name} --board <board>"
+                ),
             ),
             _ => err,
         })?;
