@@ -19,15 +19,16 @@ use axum::{Extension, Json, Router};
 use serde::de::DeserializeOwned;
 use stigmer_core::{
     generate_secret, BoardInfo, BoardSummary, BoardsResponse, CreateBoardRequest, ErrorCode,
-    InviteRequest, InviteResponse, MemberInfo, MembersResponse, Principal, PrincipalKind, Role,
-    SecretKind, TokenId, TokenInfo, TokensResponse,
+    InviteRequest, InviteResponse, MemberInfo, MemberTokenResponse, MembersResponse, Principal,
+    PrincipalKind, Role, SecretKind, TokenId, TokenInfo, TokensResponse, MAX_LIVE_MEMBER_TOKENS,
 };
-use stigmer_store::{CredentialScope, IdentityStore, Mode, NewInvite, Store};
+use stigmer_store::{CredentialScope, IdentityStore, Mode, NewCredential, NewInvite, Store};
 
 use crate::audit::Audit;
 use crate::auth::{client_source, PeerAddr};
 use crate::authz::{Action, Authenticated, Authorize, Scope};
 use crate::error::ApiError;
+use crate::join_routes::TOKEN_LIFETIME_MS;
 use crate::ratelimit::Source;
 use crate::routes::{
     authorize_board, board_scope, path_or_400, visible_board, visible_board_info, AppState,
@@ -51,6 +52,10 @@ pub(crate) fn authenticated<S: Store + IdentityStore, A: Authorize>() -> Router<
         .route(
             "/v1/boards/{board}/members/{name}",
             delete(remove_member::<S, A>),
+        )
+        .route(
+            "/v1/boards/{board}/members/{name}/tokens",
+            post(issue_member_token::<S, A>),
         )
         .route("/v1/boards/{board}/invites", post(create_invite::<S, A>))
         .route("/v1/boards/{board}/tokens", get(list_tokens::<S, A>))
@@ -270,6 +275,53 @@ async fn remove_member<S: Store + IdentityStore, A: Authorize>(
     let row = audit.member_removed(&board, &name);
     state.store.remove_member(&board, &name, row).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A new token for an existing member, shown once (ADR 0026): for a member whose join answer
+/// was lost, since only the hash of a token is kept. The token carries the member's own role and
+/// kind (roles live on memberships, not tokens); the member's other tokens stay as they are.
+/// The store checks the member and the live-token cap and writes the row in one transaction.
+async fn issue_member_token<S: Store + IdentityStore, A: Authorize>(
+    State(state): State<AppState<S, A>>,
+    Extension(who): Extension<Authenticated>,
+    ClientSource(source): ClientSource,
+    path: Result<Path<(String, String)>, PathRejection>,
+) -> Result<(StatusCode, Json<MemberTokenResponse>), ApiError> {
+    require_network(&state)?;
+    let (board, name) = path_or_400(path)?;
+    let board = authorize_board(&state, &who, Action::ManageMembers, &board).await?;
+    let name = Principal::new(&name).map_err(|_| ApiError::not_found("no such member"))?;
+    let at_ms = now(&state);
+    let expires_at_ms = at_ms.saturating_add(TOKEN_LIFETIME_MS);
+    let secret = generate_secret(SecretKind::Token).map_err(|_| ApiError::internal())?;
+    let audit = Audit {
+        at_ms,
+        source,
+        by: &who.principal,
+    };
+    let row = audit.member_token_issued(&board, &secret.id, &name);
+    let credential = NewCredential {
+        id: secret.id,
+        secret_hash: secret.hash,
+        scope: CredentialScope::Board(board.clone()),
+        principal: name,
+        expires_at_ms,
+    };
+    let member = state
+        .store
+        .issue_member_credential(credential, MAX_LIVE_MEMBER_TOKENS, row)
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(MemberTokenResponse {
+            token: secret.full,
+            board,
+            name: member.name,
+            role: member.role,
+            kind: member.kind,
+            expires_at_ms,
+        }),
+    ))
 }
 
 async fn create_invite<S: Store + IdentityStore, A: Authorize>(

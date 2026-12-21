@@ -1,11 +1,18 @@
-//! Credentials: storing, finding, touching and revoking them.
+//! Credentials: storing, finding, touching and revoking them, and issuing members new ones.
+
+use std::sync::Arc;
 
 use stigmer_core::{BoardId, PrincipalKind, Role};
-use stigmer_store::{Credential, CredentialScope, Entity, IdentityStore, NewCredential, Store};
+use stigmer_store::{
+    ConflictKind, Credential, CredentialScope, Entity, IdentityStore, NewCredential, Store,
+    StoreError,
+};
 
 use crate::identity::{credential, not_found, token_id, NOW};
 use crate::support::{board, ok, principal};
-use crate::support::{board_created, instance_token_issued, token_issued, token_revoked};
+use crate::support::{
+    board_archived, board_created, instance_token_issued, token_issued, token_revoked,
+};
 
 /// The credential `new` as freshly stored: never revoked or seen.
 pub(crate) fn stored(new: &NewCredential) -> Credential {
@@ -346,4 +353,244 @@ pub(crate) async fn replace_instance_credential_stores_the_new_one_and_revokes_t
     );
     let found = ok(store.find_credential(&token_id(6)).await, SCENARIO);
     assert_eq!(found.and_then(|c| c.revoked_at_ms), None, "{SCENARIO}");
+}
+
+/// How many rows the security log holds.
+async fn log_len<S: IdentityStore>(store: &S, scenario: &str) -> usize {
+    ok(store.security_log(1_000).await, scenario).len()
+}
+
+/// How many live credentials the issue scenarios let a member hold.
+const CAP: u32 = 3;
+
+pub(crate) async fn issue_member_credential_keeps_the_member_and_stops_at_the_cap<
+    S: Store + IdentityStore,
+>(
+    store: S,
+) {
+    const SCENARIO: &str = "issue_member_credential_keeps_the_member_and_stops_at_the_cap";
+    let main = BoardId::main();
+    let bob = ok(
+        store
+            .add_member(
+                &main,
+                &principal("bob"),
+                PrincipalKind::Agent,
+                Role::Member,
+                NOW,
+            )
+            .await,
+        SCENARIO,
+    );
+    let on_main = |n: u8| credential(n, CredentialScope::Board(main.clone()), "bob");
+    // An expired credential does not count towards the cap.
+    let mut expired = on_main(1);
+    expired.expires_at_ms = NOW;
+    assert_eq!(
+        store
+            .issue_member_credential(expired, CAP, token_issued(NOW - 1))
+            .await,
+        Ok(bob.clone()),
+        "{SCENARIO}: issued"
+    );
+    for n in 2..=4 {
+        assert_eq!(
+            store
+                .issue_member_credential(on_main(n), CAP, token_issued(NOW))
+                .await,
+            Ok(bob.clone()),
+            "{SCENARIO}: credential {n}, the member as stored"
+        );
+        let stored_at = ok(store.find_credential(&token_id(n)).await, SCENARIO);
+        assert_eq!(
+            stored_at,
+            Some(stored(&on_main(n))),
+            "{SCENARIO}: {n} stored"
+        );
+    }
+    let before = log_len(&store, SCENARIO).await;
+    assert_eq!(
+        store
+            .issue_member_credential(on_main(5), CAP, token_issued(NOW))
+            .await,
+        Err(StoreError::Conflict(ConflictKind::TooManyTokens)),
+        "{SCENARIO}: a fourth live credential"
+    );
+    assert_eq!(
+        store.find_credential(&token_id(5)).await,
+        Ok(None),
+        "{SCENARIO}: the refused credential is not stored"
+    );
+    assert_eq!(
+        log_len(&store, SCENARIO).await,
+        before,
+        "{SCENARIO}: no row for a refusal"
+    );
+    // A revoked credential frees its place; the others stay as they were.
+    ok(
+        store
+            .revoke_credential(&token_id(2), token_revoked(NOW))
+            .await,
+        SCENARIO,
+    );
+    assert_eq!(
+        store
+            .issue_member_credential(on_main(5), CAP, token_issued(NOW))
+            .await,
+        Ok(bob.clone()),
+        "{SCENARIO}: after a revocation"
+    );
+    assert_eq!(
+        log_len(&store, SCENARIO).await,
+        before + 2,
+        "{SCENARIO}: revoke and issue rows"
+    );
+    let revoked = ok(store.find_credential(&token_id(2)).await, SCENARIO);
+    assert_eq!(
+        revoked.and_then(|c| c.revoked_at_ms),
+        Some(NOW),
+        "{SCENARIO}: the revoked credential stays revoked"
+    );
+    let live = ok(store.list_credentials(&main).await, SCENARIO)
+        .into_iter()
+        .filter(|c| c.revoked_at_ms.is_none() && c.expires_at_ms > NOW)
+        .count();
+    assert_eq!(
+        live, CAP as usize,
+        "{SCENARIO}: live credentials at the cap"
+    );
+}
+
+pub(crate) async fn issue_member_credential_refuses_what_is_not_a_live_member<
+    S: Store + IdentityStore,
+>(
+    store: S,
+) {
+    const SCENARIO: &str = "issue_member_credential_refuses_what_is_not_a_live_member";
+    let (main, ops, gone) = (BoardId::main(), board("ops"), board("gone"));
+    ok(
+        store
+            .create_board(&ops, None, board_created(&ops, NOW))
+            .await,
+        SCENARIO,
+    );
+    for on in [&main, &ops] {
+        ok(
+            store
+                .add_member(
+                    on,
+                    &principal("ann"),
+                    PrincipalKind::Human,
+                    Role::Admin,
+                    NOW,
+                )
+                .await,
+            SCENARIO,
+        );
+    }
+    ok(
+        store.archive_board(&ops, board_archived(&ops, NOW)).await,
+        SCENARIO,
+    );
+    let before = log_len(&store, SCENARIO).await;
+    let cases = [
+        (
+            credential(1, CredentialScope::Board(main.clone()), "bob"),
+            not_found(Entity::Member, "bob"),
+            "not a member",
+        ),
+        (
+            credential(2, CredentialScope::Board(gone.clone()), "ann"),
+            not_found(Entity::Board, &gone),
+            "unknown board",
+        ),
+        (
+            credential(3, CredentialScope::Board(ops.clone()), "ann"),
+            StoreError::Conflict(ConflictKind::BoardArchived),
+            "archived board",
+        ),
+    ];
+    for (new, want, what) in cases {
+        let id = new.id.clone();
+        assert_eq!(
+            store
+                .issue_member_credential(new, CAP, token_issued(NOW))
+                .await,
+            Err(want),
+            "{SCENARIO}: {what}"
+        );
+        assert_eq!(
+            store.find_credential(&id).await,
+            Ok(None),
+            "{SCENARIO}: {what}"
+        );
+    }
+    let instance = credential(4, CredentialScope::Instance, "ann");
+    assert!(
+        matches!(
+            store
+                .issue_member_credential(instance, CAP, token_issued(NOW))
+                .await,
+            Err(StoreError::Backend(_))
+        ),
+        "{SCENARIO}: the instance scope"
+    );
+    assert_eq!(
+        store.find_credential(&token_id(4)).await,
+        Ok(None),
+        "{SCENARIO}"
+    );
+    assert_eq!(
+        log_len(&store, SCENARIO).await,
+        before,
+        "{SCENARIO}: no row for any refusal"
+    );
+}
+
+pub(crate) async fn concurrent_issues_never_pass_the_cap<S: Store + IdentityStore>(store: S) {
+    const SCENARIO: &str = "concurrent_issues_never_pass_the_cap";
+    const TASKS: u8 = 20;
+    let main = BoardId::main();
+    ok(
+        store
+            .add_member(
+                &main,
+                &principal("bob"),
+                PrincipalKind::Agent,
+                Role::Member,
+                NOW,
+            )
+            .await,
+        SCENARIO,
+    );
+    let store = Arc::new(store);
+    let handles: Vec<_> = (1..=TASKS)
+        .map(|n| {
+            let store = Arc::clone(&store);
+            let new = credential(n, CredentialScope::Board(main.clone()), "bob");
+            tokio::spawn(async move {
+                store
+                    .issue_member_credential(new, CAP, token_issued(NOW))
+                    .await
+            })
+        })
+        .collect();
+    let mut issued = 0;
+    for handle in handles {
+        match ok(handle.await, format_args!("{SCENARIO}: task failed")) {
+            Ok(_) => issued += 1,
+            Err(e) => assert_eq!(
+                e,
+                StoreError::Conflict(ConflictKind::TooManyTokens),
+                "{SCENARIO}: a refused issue"
+            ),
+        }
+    }
+    assert_eq!(issued, CAP, "{SCENARIO}: exactly the cap is issued");
+    let stored = ok(store.list_credentials(&main).await, SCENARIO);
+    assert_eq!(
+        stored.len(),
+        CAP as usize,
+        "{SCENARIO}: exactly the cap is stored"
+    );
 }

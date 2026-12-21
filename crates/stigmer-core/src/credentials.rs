@@ -19,6 +19,9 @@ pub const TOKEN_PREFIX: &str = "stg1_";
 pub const INVITE_PREFIX: &str = "stgi1_";
 /// What every browser session secret starts with.
 pub const SESSION_PREFIX: &str = "stgs1_";
+/// How many live (neither revoked nor expired) tokens one member may hold on a board: a board
+/// admin issuing one more is refused (ADR 0026).
+pub const MAX_LIVE_MEMBER_TOKENS: u32 = 10;
 
 const ID_BYTES: usize = 8;
 const SECRET_BYTES: usize = 32;

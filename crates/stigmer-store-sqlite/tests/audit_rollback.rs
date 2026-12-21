@@ -149,6 +149,19 @@ async fn a_failing_audit_write_rolls_back_every_audited_mutation() {
     );
     assert_eq!(store.find_credential(&id(4)).await, Ok(None), "not stored");
 
+    let member_token = credential(8, CredentialScope::Board(ops.clone()), "bob");
+    is_backend(
+        store
+            .issue_member_credential(
+                member_token,
+                10,
+                audit(SecurityEventKind::MemberTokenIssued),
+            )
+            .await,
+        "issue_member_credential",
+    );
+    assert_eq!(store.find_credential(&id(8)).await, Ok(None), "not issued");
+
     is_backend(
         store
             .revoke_credential(&id(2), audit(SecurityEventKind::TokenRevoked))

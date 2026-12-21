@@ -259,6 +259,19 @@ impl IdentityStore for LogFailingStore {
             .await
     }
 
+    async fn issue_member_credential(
+        &self,
+        credential: NewCredential,
+        max_live: u32,
+        audit: SecurityEvent,
+    ) -> Result<Member, StoreError> {
+        self.mutate(
+            self.inner
+                .issue_member_credential(credential, max_live, audit),
+        )
+        .await
+    }
+
     fn find_credential(
         &self,
         id: &TokenId,

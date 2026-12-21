@@ -99,6 +99,15 @@ impl IdentityStore for SqliteStore {
         self.run(move |conn| credentials::create(conn, credential, &audit))
     }
 
+    fn issue_member_credential(
+        &self,
+        credential: NewCredential,
+        max_live: u32,
+        audit: SecurityEvent,
+    ) -> impl Future<Output = Result<Member, StoreError>> + Send {
+        self.run(move |conn| credentials::issue_member(conn, &credential, max_live, &audit))
+    }
+
     fn find_credential(
         &self,
         id: &TokenId,

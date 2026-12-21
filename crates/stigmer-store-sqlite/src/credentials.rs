@@ -4,12 +4,12 @@
 use rusqlite::{Connection, OptionalExtension, Row, Transaction};
 use stigmer_core::{BoardId, Principal, Role, TokenId};
 use stigmer_store::{
-    Credential, CredentialScope, Entity, NewCredential, SecurityEvent, SecurityEventKind,
-    StoreError,
+    ConflictKind, Credential, CredentialScope, Entity, Member, NewCredential, SecurityEvent,
+    SecurityEventKind, StoreError,
 };
 
 use crate::boards::{require, require_writable};
-use crate::members::immediate;
+use crate::members::{self, immediate};
 use crate::{backend, not_found};
 
 const CREDENTIAL_COLUMNS: &str = "SELECT id, secret_hash, board_id, principal, expires_at_ms,
@@ -34,6 +34,46 @@ pub(crate) fn create(
     insert_credential(&tx, &credential, board, now_ms)?;
     log_in_tx(&tx, audit)?;
     tx.commit().map_err(backend)
+}
+
+/// Stores a credential for an existing member of a writable board unless they already hold
+/// `max_live` live ones there, and writes its audit row. The immediate transaction makes the
+/// count and the insert one step, so two issues cannot both pass the cap.
+pub(crate) fn issue_member(
+    conn: &mut Connection,
+    credential: &NewCredential,
+    max_live: u32,
+    audit: &SecurityEvent,
+) -> Result<Member, StoreError> {
+    let board = require_board_scope(credential)?;
+    let tx = immediate(conn)?;
+    require_writable(&tx, board)?;
+    let name = &credential.principal;
+    let member = members::find(&tx, board, name)?.ok_or_else(|| not_found(Entity::Member, name))?;
+    let live: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM credentials
+             WHERE board_id = ?1 AND principal = ?2
+               AND revoked_at_ms IS NULL AND expires_at_ms > ?3",
+            (board.as_str(), name.as_str(), audit.at_ms),
+            |row| row.get(0),
+        )
+        .map_err(backend)?;
+    if live >= i64::from(max_live) {
+        return Err(StoreError::Conflict(ConflictKind::TooManyTokens));
+    }
+    insert_credential(&tx, credential, Some(board), audit.at_ms)?;
+    log_in_tx(&tx, audit)?;
+    tx.commit().map_err(backend)?;
+    Ok(member)
+}
+
+/// The board of a credential that must be a member's; the instance scope is refused.
+fn require_board_scope(credential: &NewCredential) -> Result<&BoardId, StoreError> {
+    credential
+        .scope
+        .board()
+        .ok_or_else(|| StoreError::Backend("a member credential must have a board scope".into()))
 }
 
 /// Inserts a credential row inside the caller's transaction.

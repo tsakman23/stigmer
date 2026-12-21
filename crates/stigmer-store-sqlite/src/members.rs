@@ -271,7 +271,7 @@ pub(crate) fn immediate(conn: &mut Connection) -> Result<Transaction<'_>, StoreE
         .map_err(backend)
 }
 
-fn find(
+pub(crate) fn find(
     tx: &Transaction<'_>,
     board: &BoardId,
     name: &Principal,

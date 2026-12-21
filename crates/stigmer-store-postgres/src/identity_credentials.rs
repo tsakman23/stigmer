@@ -9,14 +9,15 @@
 use deadpool_postgres::Pool;
 use stigmer_core::{BoardId, Principal, Role, TokenId};
 use stigmer_store::{
-    Credential, CredentialScope, Entity, NewCredential, SecurityEvent, SecurityEventKind,
-    StoreError,
+    ConflictKind, Credential, CredentialScope, Entity, Member, NewCredential, SecurityEvent,
+    SecurityEventKind, StoreError,
 };
 use tokio_postgres::{Row, Transaction};
 
 use crate::audit::log_in_tx;
 use crate::boards::{lock_board, lock_writable};
 use crate::error::{backend, db, not_found};
+use crate::identity_members as members;
 use crate::pool;
 use crate::reads::{require_board, snapshot};
 
@@ -42,6 +43,46 @@ pub(crate) async fn create(
     insert_credential(&tx, credential, board, audit.at_ms).await?;
     log_in_tx(&tx, audit).await?;
     tx.commit().await.map_err(db)
+}
+
+/// Stores a credential for an existing member of a writable board unless they already hold
+/// `max_live` live ones there, and writes its audit row. The board's row lock, taken first,
+/// serialises issues on the board, so two cannot both pass the cap.
+pub(crate) async fn issue_member(
+    pool: &Pool,
+    credential: &NewCredential,
+    max_live: u32,
+    audit: &SecurityEvent,
+) -> Result<Member, StoreError> {
+    let board = credential
+        .scope
+        .board()
+        .ok_or_else(|| StoreError::Backend("a member credential must have a board scope".into()))?;
+    let mut client = pool::client(pool).await?;
+    let tx = client.transaction().await.map_err(db)?;
+    lock_writable(&tx, board).await?;
+    let name = &credential.principal;
+    let member = members::find(&tx, board, name)
+        .await?
+        .ok_or_else(|| not_found(Entity::Member, name))?;
+    let live: i64 = tx
+        .query_one(
+            "SELECT COUNT(*) FROM credentials
+             WHERE board_id = $1 AND principal = $2
+               AND revoked_at_ms IS NULL AND expires_at_ms > $3",
+            &[&board.as_str(), &name.as_str(), &audit.at_ms],
+        )
+        .await
+        .map_err(db)?
+        .try_get(0)
+        .map_err(db)?;
+    if live >= i64::from(max_live) {
+        return Err(StoreError::Conflict(ConflictKind::TooManyTokens));
+    }
+    insert_credential(&tx, credential, Some(board), audit.at_ms).await?;
+    log_in_tx(&tx, audit).await?;
+    tx.commit().await.map_err(db)?;
+    Ok(member)
 }
 
 /// Inserts a credential row inside the caller's transaction.

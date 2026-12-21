@@ -1019,6 +1019,16 @@ impl IdentityStore for RacingStore {
         self.inner.create_credential(credential, audit)
     }
 
+    fn issue_member_credential(
+        &self,
+        credential: NewCredential,
+        max_live: u32,
+        audit: SecurityEvent,
+    ) -> impl Future<Output = Result<Member, StoreError>> + Send {
+        self.inner
+            .issue_member_credential(credential, max_live, audit)
+    }
+
     fn find_credential(
         &self,
         id: &TokenId,

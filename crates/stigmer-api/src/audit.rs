@@ -52,6 +52,20 @@ impl Audit<'_> {
         self.event(SecurityEventKind::InviteCreated, board, what)
     }
 
+    /// A new token for an existing member: its public id and the member, never the secret.
+    pub(crate) fn member_token_issued(
+        &self,
+        board: &BoardId,
+        token: &TokenId,
+        member: &Principal,
+    ) -> SecurityEvent {
+        self.event(
+            SecurityEventKind::MemberTokenIssued,
+            board,
+            format!("token={token} member={member}"),
+        )
+    }
+
     pub(crate) fn token_revoked(
         &self,
         board: &BoardId,

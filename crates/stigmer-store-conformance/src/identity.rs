@@ -55,6 +55,15 @@ where
         factory().await,
     )
     .await;
+    identity_credentials::issue_member_credential_keeps_the_member_and_stops_at_the_cap(
+        factory().await,
+    )
+    .await;
+    identity_credentials::issue_member_credential_refuses_what_is_not_a_live_member(
+        factory().await,
+    )
+    .await;
+    identity_credentials::concurrent_issues_never_pass_the_cap(factory().await).await;
     identity_sessions::session_roundtrip_writes_one_row_and_find_unknown_is_none(factory().await)
         .await;
     identity_sessions::create_session_for_an_unknown_credential_is_not_found_and_stores_nothing(

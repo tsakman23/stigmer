@@ -73,7 +73,7 @@ impl Rig {
         send(&self.app, request(method, uri, Some(token), body.as_ref())).await
     }
 
-    /// The five audited admin mutations, each as the request and the status it gets on success.
+    /// The six audited admin mutations, each as the request and the status it gets on success.
     async fn mutations(&self) -> Vec<(&'static str, Reply, StatusCode)> {
         let revoke = format!("/v1/boards/ops/tokens/{}", token_id(&self.bob));
         let invite = json!({"kind": "agent", "role": "member"});
@@ -96,6 +96,17 @@ impl Rig {
                     "/v1/boards/ops/invites",
                     &self.admin,
                     Some(invite),
+                )
+                .await,
+                StatusCode::CREATED,
+            ),
+            (
+                "member token issue",
+                self.call(
+                    Method::POST,
+                    "/v1/boards/ops/members/bob/tokens",
+                    &self.admin,
+                    None,
                 )
                 .await,
                 StatusCode::CREATED,
@@ -146,9 +157,10 @@ fn new_kinds(before: &[SecurityEvent], after: &[SecurityEvent]) -> Vec<String> {
         .collect()
 }
 
-const MUTATION_KINDS: [&str; 5] = [
+const MUTATION_KINDS: [&str; 6] = [
     "board_created",
     "invite_created",
+    "member_token_issued",
     "token_revoked",
     "member_removed",
     "board_archived",

@@ -106,6 +106,16 @@ impl IdentityStore for PgStore {
         async move { credentials::create(&pool, &credential, &audit).await }
     }
 
+    fn issue_member_credential(
+        &self,
+        credential: NewCredential,
+        max_live: u32,
+        audit: SecurityEvent,
+    ) -> impl Future<Output = Result<Member, StoreError>> + Send {
+        let pool = self.pool.clone();
+        async move { credentials::issue_member(&pool, &credential, max_live, &audit).await }
+    }
+
     fn find_credential(
         &self,
         id: &TokenId,

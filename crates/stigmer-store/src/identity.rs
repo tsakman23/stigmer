@@ -432,6 +432,21 @@ pub trait IdentityStore: Send + Sync + 'static {
         audit: SecurityEvent,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
+    /// In one transaction: checks the board of `credential` (unknown is `NotFound` with
+    /// `Entity::Board`, archived is `Conflict(ConflictKind::BoardArchived)`) and that its principal
+    /// is a member there (else `NotFound` with `Entity::Member`); refuses with
+    /// `Conflict(ConflictKind::TooManyTokens)` when the member already holds `max_live`
+    /// credentials on the board that are neither revoked nor expired at `audit.at_ms`; otherwise
+    /// stores `credential` created at `audit.at_ms`, writes `audit` and returns the member, whose
+    /// role and kind the credential carries. The instance scope is `StoreError::Backend`. Every
+    /// refusal writes nothing, and two calls racing at the limit cannot both pass it.
+    fn issue_member_credential(
+        &self,
+        credential: NewCredential,
+        max_live: u32,
+        audit: SecurityEvent,
+    ) -> impl Future<Output = Result<Member, StoreError>> + Send;
+
     /// The credential `id`, or `None`, whatever its expiry or revocation.
     fn find_credential(
         &self,
