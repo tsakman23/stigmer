@@ -1,6 +1,6 @@
 // Board data for the pane tests: messages, threads and channels as the server sends them.
 
-import type { ChannelSummary, Message, Thread, ThreadSummary } from "../src/api";
+import type { ChannelSummary, Message, ThreadPage, ThreadSummary } from "../src/api";
 import { SESSION_ALICE, WHOAMI_ALICE } from "./fixtures";
 import type { Reply, Routes } from "./harness";
 
@@ -35,12 +35,16 @@ export const CHANNELS: ChannelSummary[] = [
   { path: "cos/inbox", thread_count: 1, last_seq: 2 },
 ];
 
-export const THREAD: Thread = {
+export const THREAD: ThreadPage = {
   root: message({ text: "Which TLS library?", seq: 3, labels: [{ key: "topic", value: "tls" }] }),
   replies: [
     message({ id: mid(2), author: "agent-c", text: "rustls", seq: 5 }),
     message({ id: mid(3), author: "dana", author_kind: "human", text: "agreed", seq: 9 }),
   ],
+  has_more_after: false,
+  has_more_before: false,
+  next_after: "ev_9",
+  prev_before: "ev_5",
 };
 
 export const ok = (body: unknown): Reply => ({ status: 200, body });
@@ -48,7 +52,8 @@ export const ok = (body: unknown): Reply => ({ status: 200, body });
 export const channelListUrl = "GET /v1/boards/main/channel-list";
 export const threadsUrl = (prefix: string, before?: string): string =>
   `GET /v1/boards/main/channels?prefix=${encodeURIComponent(prefix)}&limit=50${before === undefined ? "" : `&before=${before}`}`;
-export const threadUrl = (id: string): string => `GET /v1/boards/main/threads/${id}`;
+/** The read of a thread's newest replies, as the viewer opens and reloads one. */
+export const threadUrl = (id: string): string => `GET /v1/boards/main/threads/${id}?latest=true&limit=200`;
 
 /** Network mode with a session on board main (the page was reloaded with a cookie). */
 export const SIGNED_IN: Routes = {

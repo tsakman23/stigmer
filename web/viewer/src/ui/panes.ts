@@ -17,8 +17,7 @@ import { MESSAGES } from "../messages";
 import { displayText } from "../text";
 import { channelList } from "./channels";
 import { composerView, type ComposeDeps } from "./composer";
-import { conversationView, type ConversationView } from "./conversation";
-import { count } from "./format";
+import { conversationView, replyLine, type ConversationView } from "./conversation";
 import type { ItemList } from "./list";
 import { button, readError } from "./parts";
 import { threadList } from "./threads";
@@ -290,10 +289,11 @@ export function panesView(state: BoardState, options: PanesOptions): { root: HTM
       return showFailure(conversationPane, t.error, words, () => state.loadThread());
     }
     const thread = t.value;
-    setLiveText(conversationPane.sub, `${displayText(thread.root.channel)} · ${count(thread.replies.length, "reply", "replies")}`);
+    const listed = s.threads?.state === "ready" ? s.threads.value.find((x) => x.thread_id === thread.root.id) : undefined;
+    setLiveText(conversationPane.sub, `${displayText(thread.root.channel)} · ${replyLine(thread.replies.length, thread.has_more_before, listed?.reply_count)}`);
     // The same thread with only new replies: append them, keeping everything drawn and the place.
     if (conversation !== null && conversation.id === s.threadId && conversation.view.update(thread)) return;
-    conversation = { id: s.threadId, view: conversationView(thread, conversationPane.root, conversationPane.heading) };
+    conversation = { id: s.threadId, view: conversationView(thread, conversationPane.root, conversationPane.heading, () => state.loadEarlier()) };
     redraw(conversationPane, [conversation.view.root]);
   };
 

@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use stigmer_core::{
-    parse_labels, BoardId, Cursor, Event, EventFilter, Message, MessageId, Thread, MAX_WAIT_SECS,
+    parse_labels, BoardId, Cursor, Event, EventFilter, Message, MessageId, Thread, ThreadPosition,
+    MAX_WAIT_SECS,
 };
 
 use crate::client::Client;
@@ -79,14 +80,10 @@ impl FeedArgs {
         let after = self
             .after
             .map(|raw| {
-                serde_json::from_value::<Cursor>(serde_json::Value::String(raw)).map_err(|e| {
-                    CliError::new(
-                        Exit::Invalid,
-                        "invalid_cursor",
-                        e.to_string(),
-                        "pass a cursor printed by wait or tail, or drop --after",
-                    )
-                })
+                parse_cursor(
+                    raw,
+                    "pass a cursor printed by wait or tail, or drop --after",
+                )
             })
             .transpose()?;
         let start = match (after, self.from_now) {
@@ -96,6 +93,12 @@ impl FeedArgs {
         };
         Ok((filter, start))
     }
+}
+
+/// A cursor as typed, checked before any request; `hint` says where good ones come from.
+pub(crate) fn parse_cursor(raw: String, hint: &str) -> Result<Cursor, CliError> {
+    serde_json::from_value::<Cursor>(serde_json::Value::String(raw))
+        .map_err(|e| CliError::new(Exit::Invalid, "invalid_cursor", e.to_string(), hint))
 }
 
 /// Seconds to ask the server to wait with `remaining` left: rounded up, at most
@@ -175,6 +178,10 @@ fn shell_word(value: &str) -> String {
 
 /// The most threads `tail` keeps for message text; it runs for days, so the cache is bounded.
 const THREAD_CACHE: usize = 256;
+/// Replies one lookup reads from just before its event: the event's own reply comes first, and
+/// the rest serve the next events of a batch, so a cached page stays small (at most 256 pages
+/// of 51 messages).
+const LOOKUP_REPLIES: u32 = 50;
 /// How long past its deadline a wait may still retry fetching the text of events it already has.
 const MESSAGE_GRACE: Duration = Duration::from_secs(30);
 
@@ -188,7 +195,8 @@ fn message_deadline(deadline: Option<Instant>, now: Instant) -> Option<Instant> 
     })
 }
 
-/// Threads already fetched for message text, oldest fetch first, at most `THREAD_CACHE`.
+/// Thread pages already fetched for message text, oldest fetch first, at most `THREAD_CACHE`
+/// of at most one page each.
 /// Only saves requests: a message missing from it is fetched again.
 #[derive(Default)]
 struct Threads(VecDeque<(MessageId, Thread)>);
@@ -251,14 +259,22 @@ impl Feed {
         }
     }
 
-    /// The message an event refers to. Events carry no text, so its thread is fetched,
-    /// once per thread, and again only if a newer reply is missing from the cached copy.
+    /// The message an event refers to. Events carry no text, so its thread is read from just
+    /// before the event: the page holds the root, and the event's reply first (a reply's seq is
+    /// its event's), then the replies after it, which later events of a batch find in the
+    /// cache. Read again only when a message is missing from the cached page.
     fn message(&mut self, event: &Event) -> Result<Message, CliError> {
         if let Some(found) = self.threads.message(event) {
             return Ok(found);
         }
-        let thread = self.client.thread(&event.thread_id)?;
-        self.threads.insert(event.thread_id.clone(), thread);
+        let from = match just_before(event) {
+            Start::After(cursor) => ThreadPosition::After(cursor),
+            Start::Beginning | Start::Now => ThreadPosition::First,
+        };
+        let page = self
+            .client
+            .thread_page(&event.thread_id, &from, Some(LOOKUP_REPLIES))?;
+        self.threads.insert(event.thread_id.clone(), page.thread);
         self.threads.message(event).ok_or_else(|| {
             CliError::new(
                 Exit::Failure,

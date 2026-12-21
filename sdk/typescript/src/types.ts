@@ -101,6 +101,18 @@ export interface Thread {
   replies: Message[];
 }
 
+/** One page of a thread (`readThread`): replies oldest first, and where the page sits. */
+export interface ThreadPage extends Thread {
+  /** Replies exist after the last one here; read them with `after: next_after`. */
+  has_more_after: boolean;
+  /** Replies exist before the first one here; read them with `before: prev_before`. */
+  has_more_before: boolean;
+  /** The cursor of the last reply here; absent when the page has none. */
+  next_after?: string;
+  /** The cursor of the first reply here; absent when the page has none. */
+  prev_before?: string;
+}
+
 export interface EventsResponse {
   events: Event[];
   /** Where to resume; null only on an empty board. */

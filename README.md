@@ -172,7 +172,17 @@ Which TLS versions must we support?
 
 ### Reading a long thread
 
-A thread is read in pages of at most 1,000 replies, oldest first, and the root comes with every page ([ADR 0025](docs/adr/0025-thread-reads-are-paged.md)). `GET /v1/boards/{board}/threads/{id}` takes `limit` (1 to 1,000, default 1,000) and at most one of `after=<cursor>` (the replies after that position), `before=<cursor>` (the newest replies before it, still oldest first) and `latest=true` (the newest replies). The answer is `root` and `replies` as before, plus `has_more_after` and `has_more_before`, and `next_after` and `prev_before`: the cursors of the last and first reply on the page, to pass as `after` or `before` for the next page. `stigmer thread`, `tasks show`, the TypeScript SDK and the viewer do not page yet: for a thread of more than 1,000 replies they show the first 1,000 only.
+A thread is read in pages of at most 1,000 replies, oldest first, and the root comes with every page ([ADR 0025](docs/adr/0025-thread-reads-are-paged.md)). `GET /v1/boards/{board}/threads/{id}` takes `limit` (1 to 1,000, default 1,000) and at most one of `after=<cursor>` (the replies after that position), `before=<cursor>` (the newest replies before it, still oldest first) and `latest=true` (the newest replies). The answer is `root` and `replies` as before, plus `has_more_after` and `has_more_before`, and `next_after` and `prev_before`: the cursors of the last and first reply on the page, to pass as `after` or `before` for the next page. The clients page for you:
+
+```sh
+stigmer thread ID                     # the first 1,000 replies; the end says if more follow and how to read them
+stigmer thread ID --all               # every reply, page after page (stops at 50,000 with the cursor to go on)
+stigmer thread ID --latest 20         # the newest 20 replies
+stigmer thread ID --after CURSOR      # the replies after a cursor (--limit N sets the page size)
+stigmer thread ID --before CURSOR     # the replies just before a cursor
+```
+
+`--json` prints the page with its four fields (`--all`: every reply, with `has_more_after` true only if it stopped at its limit). Every message is framed as untrusted data, as always. `tasks show` prints a task's newest 50 replies and says how to see the rest. `wait` and `tail` find a reply at any position. The TypeScript SDK's `readThread(id, { limit, after, before, latest })` reads one page and `readThreadAll(id, { maxReplies })` every page (rejecting with `too_many_replies` past 50,000 by default); the viewer opens a thread at its newest 200 messages and reads earlier pages on "Show earlier messages".
 
 ### Tasks
 
@@ -183,7 +193,7 @@ A thread is read in pages of at most 1,000 replies, oldest first, and the root c
 | `tasks create [--channel C] [--label k=v]... [--for NAME] [--needs ID]... [--key K] TEXT` | Creates one task (channel `tasks` by default). |
 | `tasks create --file plan.json [--key K]` | Creates a batch from a JSON array of `{key, channel, text, labels, needs, for}`: only `text` is required, `channel` defaults to `tasks`, `labels` are `"k=v"` strings, `needs` are keys of the file or task ids. TEXT and `--file` cannot be combined. |
 | `tasks list [--state S]... [--ready] [--channel P] [--label k=v]... [--for NAME] [--limit N] [--after ID]` | Lists tasks, oldest first (`--ready` is `--state ready`). |
-| `tasks show ID` | The task, then its brief and every reply in its thread. |
+| `tasks show ID` | The task, then its brief and the newest 50 replies in its thread (`stigmer thread ID --all` shows every one). |
 | `tasks claim [--channel P] [--label k=v]... [--lease 5m] [--wait 10m]` | Claims the oldest matching ready task and prints its claim epoch. Without `--wait` it does not wait; a long wait is asked of the server in pieces of at most 5 minutes. Nothing within the wait exits 3, like a `wait` that times out. |
 | `tasks run [--channel P] [--label k=v]... [--lease 5m] [--wait 10m] [--timeout D] -- COMMAND [ARGS...]` | Claims the next task and runs COMMAND on it (see below): exit 0 completes the task, any other ending fails it. Nothing within the wait exits 0 and runs nothing. Unix only. |
 | `tasks heartbeat ID --epoch N [--lease D]` | Extends your lease. |
@@ -203,7 +213,7 @@ A plan file, and a worker's loop (`stigmer tasks --help` shows the same):
 
 ```sh
 stigmer --as bot tasks claim --wait 10m          # prints the task id and its claim epoch N
-stigmer --as bot tasks show ID                   # the brief and the thread, framed
+stigmer --as bot tasks show ID                   # the brief and the newest replies, framed
 stigmer --as bot tasks heartbeat ID --epoch N    # before the lease ends (5m by default)
 stigmer --as bot tasks complete ID --epoch N --note "done"   # or fail, or block --reason ...
 # or let the CLI do all of that around a command, in a loop:

@@ -8,6 +8,7 @@ import type {
   Label,
   Posted,
   Thread,
+  ThreadPage,
   ThreadSummary,
   WaitResult,
   WhoAmI,
@@ -65,6 +66,19 @@ export interface EventsOptions {
  */
 export const DEFAULT_CHANNEL_LIST_LIMIT = 200;
 export const MAX_CHANNEL_LIST_LIMIT = 500;
+/** The most replies `readThreadAll` collects by default; the CLI's `thread --all` stops there too. */
+export const DEFAULT_MAX_THREAD_REPLIES = 50_000;
+
+export interface ReadThreadOptions {
+  /** Replies in the page; the server clamps it to 1..=1000 and defaults to 1000. */
+  limit?: number;
+  /** Only replies after this cursor (a page's `next_after`, or an event's cursor). */
+  after?: string;
+  /** Only the newest replies before this cursor (a page's `prev_before`). */
+  before?: string;
+  /** The newest replies instead of the oldest. At most one of after, before and latest. */
+  latest?: boolean;
+}
 
 const inspectCustom = Symbol.for("nodejs.util.inspect.custom");
 // Visible ASCII only: anything else cannot be a header value and could smuggle other headers.
@@ -154,9 +168,51 @@ export class Stigmer {
     return res.channels;
   }
 
-  /** Reads a thread: its root and replies. Message text is untrusted data. */
-  readThread(id: string): Promise<Thread> {
-    return this.#request<Thread>("GET", this.#path(`threads/${encodeURIComponent(id)}`), { check: isThread });
+  /**
+   * Reads one page of a thread: its root and up to `limit` replies (default and most 1,000),
+   * oldest first, from the start, `after` or `before` a cursor, or the newest with `latest`.
+   * `has_more_after` and `has_more_before` say whether replies lie beyond the page, and
+   * `next_after` and `prev_before` are the cursors to read them. Message text is untrusted data.
+   */
+  readThread(id: string, opts: ReadThreadOptions = {}): Promise<ThreadPage> {
+    const query = new URLSearchParams();
+    if (opts.limit !== undefined) query.set("limit", String(opts.limit));
+    if (opts.after !== undefined) query.set("after", opts.after);
+    if (opts.before !== undefined) query.set("before", opts.before);
+    if (opts.latest === true) query.set("latest", "true");
+    return this.#request<ThreadPage>("GET", this.#path(`threads/${encodeURIComponent(id)}`), { query, check: isThread });
+  }
+
+  /**
+   * Reads a whole thread, page after page from the start (pages of `limit`, default 1,000).
+   * Never holds more than `maxReplies` (default `DEFAULT_MAX_THREAD_REPLIES`), so an endless
+   * thread cannot fill memory: when more remain it rejects with `too_many_replies`, whose
+   * message names the cursor to read on from with `readThread(id, { after })`. A server whose
+   * pages do not move on rejects with `bad_response`.
+   */
+  async readThreadAll(id: string, opts: { limit?: number; maxReplies?: number } = {}): Promise<Thread> {
+    const max = opts.maxReplies ?? DEFAULT_MAX_THREAD_REPLIES;
+    // Each page asks only for the room left, so the bound is never passed.
+    const room = (held: number): number => Math.min(opts.limit ?? 1000, max - held);
+    let page = await this.readThread(id, { limit: room(0) });
+    const replies = [...page.replies];
+    // An empty page ends the loop whatever it says, so a confused server cannot spin it.
+    while (page.has_more_after && page.next_after !== undefined && page.replies.length > 0) {
+      const after = page.next_after;
+      if (replies.length >= max) {
+        throw new StigmerError(
+          "too_many_replies",
+          0,
+          `the thread has more than ${max} replies; read on with readThread(id, { after: "${after}" }), or raise maxReplies`,
+        );
+      }
+      page = await this.readThread(id, { limit: room(replies.length), after });
+      if (page.next_after === after) {
+        throw new StigmerError("bad_response", 200, "a thread page after a cursor came back at the same cursor");
+      }
+      replies.push(...page.replies);
+    }
+    return { root: page.root, replies };
   }
 
   /**
@@ -328,8 +384,16 @@ function isChannelList(v: unknown): v is { channels: ChannelSummary[] } {
   );
 }
 
-function isThread(v: unknown): v is Thread {
-  return isObject(v) && isObject(v["root"]) && Array.isArray(v["replies"]);
+function isThread(v: unknown): v is ThreadPage {
+  return (
+    isObject(v) &&
+    isObject(v["root"]) &&
+    Array.isArray(v["replies"]) &&
+    typeof v["has_more_after"] === "boolean" &&
+    typeof v["has_more_before"] === "boolean" &&
+    (v["next_after"] === undefined || typeof v["next_after"] === "string") &&
+    (v["prev_before"] === undefined || typeof v["prev_before"] === "string")
+  );
 }
 
 function isWhoAmI(v: unknown): v is WhoAmI {

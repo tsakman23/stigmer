@@ -3,7 +3,9 @@
 //! Every brief, note and label is untrusted data: text output prints them only through the
 //! neutraliser inside an untrusted-data frame, and `--json` marks every task and message
 //! `"untrusted": true`. Outputs with `--json`: `create` and `list` print
-//! `{"tasks": [Task]}`, `show` prints `{"task": Task, "root": Message, "replies": [Message]}`,
+//! `{"tasks": [Task]}`, `show` prints `{"task": Task, "root": Message, "replies": [Message],
+//! "has_more_before": bool, "prev_before": cursor}` (the newest 50 replies; `has_more_before`
+//! says older ones exist, and `prev_before`, absent with no replies, reads them),
 //! `claim` and every action print `{"task": Task}`, where Task is the server's task JSON. A claim
 //! that gets nothing exits 3 and prints no JSON on stdout (the error report goes to stderr).
 
@@ -40,7 +42,7 @@ pub(crate) enum TasksCommand {
     Create(CreateArgs),
     /// List tasks, oldest first.
     List(ListArgs),
-    /// Show a task: its state, then its brief and the replies in its thread, framed.
+    /// Show a task: its state, then its brief and the newest 50 replies in its thread, framed.
     #[command(after_help = help::SHOW)]
     Show {
         /// Task id (msg_...).

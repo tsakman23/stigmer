@@ -113,8 +113,9 @@ var isLabel = (v) => isObject(v) && typeof v.key === "string" && typeof v.value 
 function isMessage(v) {
   return isObject(v) && typeof v.id === "string" && typeof v.board === "string" && typeof v.channel === "string" && typeof v.thread_id === "string" && typeof v.author === "string" && (v.author_kind === void 0 || isKind(v.author_kind)) && typeof v.text === "string" && Array.isArray(v.labels) && v.labels.every(isLabel) && typeof v.at_ms === "number" && typeof v.seq === "number";
 }
+var isCursorField = (v) => v === void 0 || typeof v === "string";
 function isThread(v) {
-  return isObject(v) && isMessage(v.root) && Array.isArray(v.replies) && v.replies.every(isMessage);
+  return isObject(v) && isMessage(v.root) && Array.isArray(v.replies) && v.replies.every(isMessage) && typeof v.has_more_after === "boolean" && typeof v.has_more_before === "boolean" && isCursorField(v.next_after) && isCursorField(v.prev_before);
 }
 function isThreadSummary(v) {
   return isObject(v) && typeof v.thread_id === "string" && typeof v.channel === "string" && typeof v.root_text_preview === "string" && typeof v.reply_count === "number" && typeof v.last_at_ms === "number";
@@ -242,9 +243,13 @@ var Api = class {
     const path = `${boardPath(board)}/channels${query({ prefix, limit: options.limit, before: options.before })}`;
     return (await this.#call("GET", path, isChannelsBody)).threads;
   }
-  /** One thread: its root and its replies in log order. */
-  async thread(board, id) {
-    return this.#call("GET", `${boardPath(board)}/threads/${encodeURIComponent(id)}`, isThread);
+  /**
+   * One page of a thread (ADR 0025): its root and up to `limit` replies in log order, the newest
+   * with `latest`, or the newest before the cursor `before`, and whether replies lie beyond it.
+   */
+  async thread(board, id, page = {}) {
+    const q = query({ latest: page.latest === true ? "true" : void 0, before: page.before, limit: page.limit });
+    return this.#call("GET", `${boardPath(board)}/threads/${encodeURIComponent(id)}${q}`, isThread);
   }
   /** The board itself: whether it is archived (it then takes no posts; reads still work). */
   async board(board) {
@@ -1175,6 +1180,12 @@ function failed(now, error, keep = false) {
 var nothingPending = () => ({ channels: false, threads: false, thread: false });
 var ready = (value) => ({ state: "ready", value, refreshing: false });
 var isUnder = (channel, path) => channel === path || channel.startsWith(`${path}/`);
+function withLatest(held, page) {
+  const last = held.replies.at(-1);
+  const i = last === void 0 || held.root.id !== page.root.id ? -1 : page.replies.findIndex((m) => m.id === last.id);
+  if (i < 0) return page;
+  return { ...held, replies: [...held.replies, ...page.replies.slice(i + 1)], has_more_after: page.has_more_after, next_after: page.next_after };
+}
 function mergeThreads(listed, page) {
   const fresh = new Map(page.map((t) => [t.thread_id, t]));
   const merged = listed.map((t) => fresh.get(t.thread_id) ?? t);
@@ -1191,6 +1202,7 @@ function mergeThreads(listed, page) {
 // src/board.ts
 var KNOWN_POSTS = 1e3;
 var THREAD_PAGE = 50;
+var MESSAGE_PAGE = 200;
 var MESSAGE_KINDS = /* @__PURE__ */ new Set(["thread.created", "message.replied"]);
 var COALESCE_MS = 200;
 var BoardState = class {
@@ -1324,17 +1336,43 @@ var BoardState = class {
     this.#set({ threadId: id, threadChannel: channel, thread: null });
     await this.loadThread();
   }
-  /** Loads the open thread (`keep`: showing the old one meanwhile). */
+  /**
+   * Loads the open thread's newest MESSAGE_PAGE replies (`keep`: showing the old one meanwhile,
+   * and keeping the earlier replies it holds when the new page reaches back to them).
+   */
   async loadThread(keep = false) {
     const id = this.#s.threadId;
     if (id === null) return;
     const gen = ++this.#threadGen;
     this.#set({ thread: begin(this.#s.thread, keep) });
     try {
-      const thread = await this.api.thread(this.board, id);
-      if (gen === this.#threadGen) this.#set({ thread: ready(thread), threadChannel: thread.root.channel });
+      const page = await this.api.thread(this.board, id, { latest: true, limit: MESSAGE_PAGE });
+      if (gen !== this.#threadGen) return;
+      const now = this.#s.thread;
+      const thread = now?.state === "ready" ? withLatest(now.value, page) : page;
+      this.#set({ thread: ready(thread), threadChannel: thread.root.channel });
     } catch (error) {
       if (gen === this.#threadGen) this.#set({ thread: failed(this.#s.thread, error, keep) });
+    }
+  }
+  /**
+   * Reads the MESSAGE_PAGE replies before the earliest one the open thread holds and puts them
+   * first. Never throws; a failure shows on the conversation like a failed refresh.
+   */
+  async loadEarlier() {
+    const t = this.#s.thread;
+    if (t?.state !== "ready" || !t.value.has_more_before || t.value.prev_before === void 0) return;
+    const { root: root2, prev_before: before } = t.value;
+    const same = (now) => !this.#disposed && now?.state === "ready" && now.value.root.id === root2.id && now.value.prev_before === before;
+    try {
+      const page = await this.api.thread(this.board, root2.id, { before, limit: MESSAGE_PAGE });
+      const now = this.#s.thread;
+      if (!same(now)) return;
+      const replies = [...page.replies, ...now.value.replies];
+      this.#set({ thread: ready({ ...now.value, replies, has_more_before: page.has_more_before, prev_before: page.prev_before }) });
+    } catch (error) {
+      const now = this.#s.thread;
+      if (same(now)) this.#set({ thread: failed(now, error, true) });
     }
   }
   /** Reads whether the board is archived. Never throws: when unknown, posting stays open and the server decides. */
@@ -1368,7 +1406,7 @@ var BoardState = class {
       const all = [t.value.root, ...t.value.replies];
       if (!all.some((m) => m.id === message.id)) {
         const replies = [...t.value.replies, message].sort((x, y) => x.seq - y.seq);
-        this.#set({ thread: ready({ root: t.value.root, replies }) });
+        this.#set({ thread: ready({ ...t.value, replies }) });
       }
     }
     const channel = this.#s.channel;
@@ -1382,7 +1420,7 @@ var BoardState = class {
   async postedThread(message) {
     this.#remember(message.id);
     this.#threadGen++;
-    this.#set({ threadId: message.id, threadChannel: message.channel, thread: ready({ root: message, replies: [] }) });
+    this.#set({ threadId: message.id, threadChannel: message.channel, thread: ready({ root: message, replies: [], has_more_after: false, has_more_before: false }) });
     const { channels, channel } = this.#s;
     const listed = channels.state === "ready" && channels.value.some((c) => c.path === message.channel);
     const work = [];
@@ -3026,7 +3064,13 @@ function messageItem(m) {
 }
 
 // src/ui/conversation.ts
-var MESSAGE_PAGE = 200;
+var NUMBER = new Intl.NumberFormat("en-US");
+function replyLine(loaded, more, total) {
+  const n2 = (k) => `${NUMBER.format(k)} ${k === 1 ? "reply" : "replies"}`;
+  if (!more) return n2(loaded);
+  const size = total !== void 0 && total > loaded ? n2(total) : `more than ${n2(loaded)}`;
+  return `${size} · showing the newest ${NUMBER.format(loaded)}`;
+}
 var BOTTOM_SLACK_PX = 32;
 function atBottom(el) {
   const { scrollTop, scrollHeight, clientHeight } = el;
@@ -3037,10 +3081,13 @@ function toBottom(el) {
   if (typeof el.scrollHeight === "number") el.scrollTop = el.scrollHeight;
 }
 var newMessages = (n2) => `${n2} new ${n2 === 1 ? "message" : "messages"}`;
-function conversationView(thread, scroller, heading2) {
+function conversationView(thread, scroller, heading2, loadEarlier = async () => {
+}) {
   const pane = scroller;
   let messages = [thread.root, ...thread.replies];
-  let start = Math.max(0, messages.length - MESSAGE_PAGE);
+  let more = thread.has_more_before === true;
+  const first = () => more ? 1 : 0;
+  let start = Math.max(first(), messages.length - MESSAGE_PAGE);
   let unseen = 0;
   let following = false;
   const list = h("ol", { class: "messages" }, ...messages.slice(start).map(messageItem));
@@ -3053,7 +3100,7 @@ function conversationView(thread, scroller, heading2) {
   const mark = () => {
     setAttr(list, "class", start > 0 ? "messages has-earlier" : "messages");
     if (start > 0) {
-      setAttr(earlier, "aria-label", `Show earlier messages (${start} not shown)`);
+      setAttr(earlier, "aria-label", more ? "Show earlier messages" : `Show earlier messages (${start} not shown)`);
       if (top.childNodes.length === 0) top.append(earlier);
     } else {
       top.replaceChildren();
@@ -3068,14 +3115,31 @@ function conversationView(thread, scroller, heading2) {
     jump.textContent = newMessages(unseen);
     if (bottom.childNodes.length === 0) bottom.append(jump);
   };
-  earlier.addEventListener("click", () => {
-    const n2 = Math.min(MESSAGE_PAGE, start);
+  const reveal = () => {
+    const n2 = Math.min(MESSAGE_PAGE, start - first());
+    if (n2 === 0) return;
     const before = scroller.scrollHeight;
-    list.prepend(...messages.slice(start - n2, start).map(messageItem));
+    const added = messages.slice(start - n2, start).map(messageItem);
+    list.prepend(...added);
     start -= n2;
     mark();
     if (typeof before === "number" && typeof scroller.scrollHeight === "number") scroller.scrollTop += scroller.scrollHeight - before;
-    if (start === 0) heading2.focus({ preventScroll: true });
+    if (start === 0 && added[0] !== void 0) {
+      setAttr(added[0], "tabindex", "-1");
+      added[0].focus({ preventScroll: true });
+    }
+  };
+  let loading2 = false;
+  earlier.addEventListener("click", () => {
+    if (start > first()) return reveal();
+    if (loading2) return;
+    loading2 = true;
+    setAttr(earlier, "aria-busy", "true");
+    void loadEarlier().finally(() => {
+      loading2 = false;
+      setAttr(earlier, "aria-busy", "false");
+      reveal();
+    });
   });
   jump.addEventListener("click", () => {
     unseen = 0;
@@ -3088,13 +3152,22 @@ function conversationView(thread, scroller, heading2) {
     root: root2,
     update(next) {
       const all = [next.root, ...next.replies];
-      if (all.length < messages.length || messages.some((m, i) => all[i]?.id !== m.id)) return false;
-      const added = all.length - messages.length;
-      if (added === 0) return true;
+      const k = messages.length > 1 ? all.findIndex((m) => m.id === messages[1]?.id) : 1;
+      if (all[0]?.id !== messages[0]?.id || k < 1 || messages.slice(1).some((m, i) => all[k + i]?.id !== m.id)) return false;
+      start += k - 1;
+      more = next.has_more_before === true;
+      const held = messages.length + k - 1;
+      const added = all.length - held;
+      if (added === 0) {
+        messages = all;
+        mark();
+        return true;
+      }
       const toEnd = following || atBottom(pane);
       following = false;
-      list.append(...all.slice(messages.length).map(messageItem));
+      list.append(...all.slice(held).map(messageItem));
       messages = all;
+      mark();
       if (toEnd) {
         unseen = 0;
         markUnseen();
@@ -3326,9 +3399,10 @@ function panesView(state, options) {
       return showFailure(conversationPane, t.error, words, () => state.loadThread());
     }
     const thread = t.value;
-    setLiveText(conversationPane.sub, `${displayText(thread.root.channel)} · ${count(thread.replies.length, "reply", "replies")}`);
+    const listed = s.threads?.state === "ready" ? s.threads.value.find((x) => x.thread_id === thread.root.id) : void 0;
+    setLiveText(conversationPane.sub, `${displayText(thread.root.channel)} · ${replyLine(thread.replies.length, thread.has_more_before, listed?.reply_count)}`);
     if (conversation !== null && conversation.id === s.threadId && conversation.view.update(thread)) return;
-    conversation = { id: s.threadId, view: conversationView(thread, conversationPane.root, conversationPane.heading) };
+    conversation = { id: s.threadId, view: conversationView(thread, conversationPane.root, conversationPane.heading, () => state.loadEarlier()) };
     redraw(conversationPane, [conversation.view.root]);
   };
   const draw = (s) => {

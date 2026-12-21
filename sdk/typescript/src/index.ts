@@ -1,5 +1,5 @@
-export { DEFAULT_CHANNEL_LIST_LIMIT, MAX_CHANNEL_LIST_LIMIT, Stigmer } from "./client.js";
-export type { EventsOptions, PostOptions, StigmerOptions, TokenSource } from "./client.js";
+export { DEFAULT_CHANNEL_LIST_LIMIT, DEFAULT_MAX_THREAD_REPLIES, MAX_CHANNEL_LIST_LIMIT, Stigmer } from "./client.js";
+export type { EventsOptions, PostOptions, ReadThreadOptions, StigmerOptions, TokenSource } from "./client.js";
 export type { WaitOptions } from "./wait.js";
 export { isNeedsHuman, isStaleClaim, isTaskClaimed, isWrongState, StigmerError } from "./errors.js";
 export { MAX_CLAIM_WAIT_SECONDS, MAX_LEASE_SECONDS, MIN_LEASE_SECONDS, Tasks } from "./tasks.js";
@@ -21,6 +21,7 @@ export type {
   TaskFilter,
   TaskState,
   Thread,
+  ThreadPage,
   ThreadSummary,
   WaitResult,
   WhoAmI,

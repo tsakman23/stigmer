@@ -29,17 +29,23 @@
 // unless the person wrote it or its channel is under the selected one while the threads or the
 // conversation are in view. Selecting a channel clears the counts of the channels under it.
 
-import type { Api, ChannelSummary, Message, Thread, ThreadSummary, ViewerEvent } from "./api";
-import { begin, failed, isUnder, loading, mergeThreads, nothingPending, ready, type Keep, type Loadable } from "./board-load";
+import type { Api, ChannelSummary, Message, ThreadPage, ThreadSummary, ViewerEvent } from "./api";
+import { begin, failed, isUnder, loading, mergeThreads, nothingPending, ready, withLatest, type Keep, type Loadable } from "./board-load";
 import { realTimers, type Timers } from "./env";
 
-export { isUnder, mergeThreads, type Keep, type Loadable } from "./board-load";
+export { isUnder, mergeThreads, withLatest, type Keep, type Loadable } from "./board-load";
 
 /** How many of this page's own posts are remembered so their live events reload nothing. */
 export const KNOWN_POSTS = 1_000;
 
 /** How many threads one page asks for. */
 export const THREAD_PAGE = 50;
+
+/**
+ * How many replies one thread read asks for (the newest first, then each "Show earlier
+ * messages" before them), and how many messages the conversation draws at a time.
+ */
+export const MESSAGE_PAGE = 200;
 
 /** The event kinds that are messages; every other kind (tasks, M3) is ignored. */
 const MESSAGE_KINDS: ReadonlySet<string> = new Set(["thread.created", "message.replied"]);
@@ -60,7 +66,7 @@ export type BoardSnapshot = {
   /** The open thread's id and channel, or null. */
   threadId: string | null;
   threadChannel: string | null;
-  thread: Loadable<Thread> | null;
+  thread: Loadable<ThreadPage> | null;
   /** Unread events per channel path, seen live on this page; channels with none are absent. */
   unread: Readonly<Record<string, number>>;
   /** True once the server says the board is archived: it takes no posts, reads still work. */
@@ -209,17 +215,46 @@ export class BoardState {
     await this.loadThread();
   }
 
-  /** Loads the open thread (`keep`: showing the old one meanwhile). */
+  /**
+   * Loads the open thread's newest MESSAGE_PAGE replies (`keep`: showing the old one meanwhile,
+   * and keeping the earlier replies it holds when the new page reaches back to them).
+   */
   async loadThread(keep: Keep = false): Promise<void> {
     const id = this.#s.threadId;
     if (id === null) return;
     const gen = ++this.#threadGen;
     this.#set({ thread: begin(this.#s.thread, keep) });
     try {
-      const thread = await this.api.thread(this.board, id);
-      if (gen === this.#threadGen) this.#set({ thread: ready(thread), threadChannel: thread.root.channel });
+      const page = await this.api.thread(this.board, id, { latest: true, limit: MESSAGE_PAGE });
+      if (gen !== this.#threadGen) return;
+      const now = this.#s.thread;
+      const thread = now?.state === "ready" ? withLatest(now.value, page) : page;
+      this.#set({ thread: ready(thread), threadChannel: thread.root.channel });
     } catch (error) {
       if (gen === this.#threadGen) this.#set({ thread: failed(this.#s.thread, error, keep) });
+    }
+  }
+
+  /**
+   * Reads the MESSAGE_PAGE replies before the earliest one the open thread holds and puts them
+   * first. Never throws; a failure shows on the conversation like a failed refresh.
+   */
+  async loadEarlier(): Promise<void> {
+    const t = this.#s.thread;
+    if (t?.state !== "ready" || !t.value.has_more_before || t.value.prev_before === undefined) return;
+    const { root, prev_before: before } = t.value;
+    // Only onto what it was read for: a thread opened or drawn anew since takes nothing.
+    const same = (now: Loadable<ThreadPage> | null): now is Loadable<ThreadPage> & { state: "ready" } =>
+      !this.#disposed && now?.state === "ready" && now.value.root.id === root.id && now.value.prev_before === before;
+    try {
+      const page = await this.api.thread(this.board, root.id, { before, limit: MESSAGE_PAGE });
+      const now = this.#s.thread;
+      if (!same(now)) return;
+      const replies = [...page.replies, ...now.value.replies];
+      this.#set({ thread: ready({ ...now.value, replies, has_more_before: page.has_more_before, prev_before: page.prev_before }) });
+    } catch (error) {
+      const now = this.#s.thread;
+      if (same(now)) this.#set({ thread: failed(now, error, true) });
     }
   }
 
@@ -258,7 +293,7 @@ export class BoardState {
       const all = [t.value.root, ...t.value.replies];
       if (!all.some((m) => m.id === message.id)) {
         const replies = [...t.value.replies, message].sort((x, y) => x.seq - y.seq);
-        this.#set({ thread: ready({ root: t.value.root, replies }) });
+        this.#set({ thread: ready({ ...t.value, replies }) });
       }
     }
     const channel = this.#s.channel;
@@ -273,7 +308,7 @@ export class BoardState {
   async postedThread(message: Message): Promise<void> {
     this.#remember(message.id);
     this.#threadGen++;
-    this.#set({ threadId: message.id, threadChannel: message.channel, thread: ready({ root: message, replies: [] }) });
+    this.#set({ threadId: message.id, threadChannel: message.channel, thread: ready({ root: message, replies: [], has_more_after: false, has_more_before: false }) });
     const { channels, channel } = this.#s;
     const listed = channels.state === "ready" && channels.value.some((c) => c.path === message.channel);
     const work: Promise<void>[] = [];

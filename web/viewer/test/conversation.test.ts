@@ -78,10 +78,12 @@ describe("a long conversation", () => {
     expect(seqs(root)[0]).toBe("#1");
     expect(() => root!.button("Show earlier messages")).toThrow();
     expect(list.getAttribute("class")).toBe("messages");
-    // With the button gone, focus goes to the conversation heading, not the page, without
+    // With the button gone, focus goes to the first message it brought, not the page, without
     // scrolling the pane back to the top.
-    expect(doc.activeElement).toBe(heading);
-    expect(heading.focusOptions).toEqual({ preventScroll: true });
+    const top = messagesIn(root)[0]!;
+    expect(doc.activeElement).toBe(top);
+    expect(top.getAttribute("tabindex")).toBe("-1");
+    expect(top.focusOptions).toEqual({ preventScroll: true });
   });
 
   it("shows no button for a short thread", () => {
@@ -100,5 +102,54 @@ describe("a long conversation", () => {
     const other = longThread(5);
     other.replies[0] = message({ id: mid(999), seq: 99 });
     expect(view.update(other)).toBe(false);
+  });
+
+  it("keeps the focus on Show earlier messages while a page loads, and ignores a second click", async () => {
+    const held3 = { ...longThread(6), replies: longThread(6).replies.slice(3), has_more_before: true };
+    let calls = 0;
+    let finish = (): void => {};
+    let view: ReturnType<typeof conversationView> | null = null;
+    view = conversationView(held3, h("div"), h("h2"), () => {
+      calls++;
+      return new Promise<void>((resolve) => {
+        finish = () => {
+          view!.update({ ...longThread(6), has_more_before: true });
+          resolve();
+        };
+      });
+    });
+    const root = view.root as unknown as FakeElement;
+    expect(seqs(root)).toEqual(["#5", "#6", "#7"]);
+    const button = root.button("Show earlier messages");
+    button.focus();
+    button.click();
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    button.click();
+    expect(calls).toBe(1);
+    finish();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(seqs(root)).toEqual(["#2", "#3", "#4", "#5", "#6", "#7"]);
+    expect(button.getAttribute("aria-busy")).toBe("false");
+    // Earlier replies are still on the server: the button stays, focused.
+    expect(doc.activeElement).toBe(button);
+  });
+
+  it("moves the focus to the first message loaded when the last page removes the button", async () => {
+    const held3 = { ...longThread(6), replies: longThread(6).replies.slice(3), has_more_before: true };
+    let view: ReturnType<typeof conversationView> | null = null;
+    view = conversationView(held3, h("div"), h("h2"), async () => {
+      view!.update({ ...longThread(6), has_more_before: false });
+    });
+    const root = view.root as unknown as FakeElement;
+    const button = root.button("Show earlier messages");
+    button.focus();
+    button.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(seqs(root)).toEqual(["#1", "#2", "#3", "#4", "#5", "#6", "#7"]);
+    expect(() => root.button("Show earlier messages")).toThrow();
+    expect(doc.activeElement).toBe(messagesIn(root)[0]);
   });
 });

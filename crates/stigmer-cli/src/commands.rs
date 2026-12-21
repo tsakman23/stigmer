@@ -3,15 +3,16 @@
 use std::io::Write;
 
 use stigmer_core::{
-    BoardId, ChannelPath, ChannelSummary, CoreError, MessageId, NewMessage, PostRequest, Posted,
-    Principal, Target, ThreadSummary, MAX_CHANNEL_SEGMENTS, MAX_IDEMPOTENCY_KEY_CHARS, MAX_LABELS,
-    MAX_PRINCIPAL_CHARS,
+    BoardId, ChannelPath, ChannelSummary, CoreError, Cursor, MessageId, NewMessage, PostRequest,
+    Posted, Principal, Target, ThreadPage, ThreadPosition, ThreadSummary, MAX_CHANNEL_SEGMENTS,
+    MAX_IDEMPOTENCY_KEY_CHARS, MAX_LABELS, MAX_PRINCIPAL_CHARS, THREAD_PAGE_DEFAULT_LIMIT,
 };
 
 use crate::client::Client;
 use crate::ctx::Ctx;
 use crate::exit::{too_long_hint, CliError, Exit};
 use crate::render::{render_message, render_preview};
+use crate::wait::parse_cursor;
 
 /// Characters of a thread's root text shown by `read`.
 const PREVIEW_CHARS: usize = 80;
@@ -274,15 +275,50 @@ fn summary_lines(summary: &ThreadSummary) -> String {
     )
 }
 
-/// `thread <id>`: every message framed, oldest first.
-pub(crate) fn thread(ctx: &Ctx, id_arg: &str) -> Result<Exit, CliError> {
+/// The most replies `thread --all` collects: once it holds this many it stops and says where
+/// to go on, so one command cannot fill memory with an endless thread.
+pub(crate) const ALL_REPLIES_MAX: usize = 50_000;
+
+/// Which part of a thread `thread` shows, as typed; clap rejects the combinations that make
+/// no sense (`--after` with `--before`, `--latest` with either or with `--limit`).
+pub(crate) struct ThreadArgs {
+    pub(crate) all: bool,
+    pub(crate) limit: Option<u32>,
+    pub(crate) after: Option<String>,
+    pub(crate) before: Option<String>,
+    pub(crate) latest: Option<u32>,
+}
+
+/// `thread <id>`: one page of the thread (ADR 0025), or every page with `--all`, every message
+/// framed, oldest first, then where more replies are when there are.
+pub(crate) fn thread(ctx: &Ctx, id_arg: &str, args: ThreadArgs) -> Result<Exit, CliError> {
     let id = message_id(id_arg)?;
-    let thread = ctx.client()?.thread(&id)?;
+    let cursor = |raw: Option<String>| {
+        raw.map(|raw| parse_cursor(raw, "pass a cursor printed by stigmer thread or wait"))
+            .transpose()
+    };
+    let (position, limit) = match (cursor(args.after)?, cursor(args.before)?, args.latest) {
+        (Some(after), _, _) => (ThreadPosition::After(after), args.limit),
+        (_, Some(before), _) => (ThreadPosition::Before(before), args.limit),
+        (_, _, Some(n)) => (ThreadPosition::Latest, Some(n)),
+        _ => (ThreadPosition::First, args.limit),
+    };
+    let client = ctx.client()?;
+    let mut page = client.thread_page(&id, &position, limit)?;
+    if args.all {
+        let limit = limit.unwrap_or(THREAD_PAGE_DEFAULT_LIMIT);
+        page = read_all(page, limit, ALL_REPLIES_MAX, |after, room| {
+            client.thread_page(&id, &ThreadPosition::After(after.clone()), Some(room))
+        })?;
+    }
+    let thread = &page.thread;
     let replies = u64::try_from(thread.replies.len()).unwrap_or(u64::MAX);
+    let partial = page.has_more_after || page.has_more_before;
     let mut text = format!(
-        "thread {} in {} ({})\n",
+        "thread {} in {} ({}{})\n",
         thread.root.id,
         thread.root.channel,
+        if partial { "showing " } else { "" },
         reply_count(replies)
     );
     for message in std::iter::once(&thread.root).chain(&thread.replies) {
@@ -290,14 +326,158 @@ pub(crate) fn thread(ctx: &Ctx, id_arg: &str) -> Result<Exit, CliError> {
         text.push_str(&render_message(message));
         text.push('\n');
     }
-    ctx.emit(&thread, &text)?;
+    text.push_str(&page_notes(&id, &page, args.all));
+    ctx.emit(&page, &text)?;
     Ok(Exit::Ok)
+}
+
+/// What `thread` prints after the messages: where the replies not shown are, if any.
+fn page_notes(id: &MessageId, page: &ThreadPage, all: bool) -> String {
+    let mut text = String::new();
+    if let (true, Some(before)) = (page.has_more_before, &page.prev_before) {
+        text.push_str(&format!(
+            "\nearlier replies exist: run stigmer thread {id} --before {before}\n"
+        ));
+    }
+    if let (true, Some(after)) = (page.has_more_after, &page.next_after) {
+        text.push_str(&if all {
+            format!(
+                "\nstopped at {ALL_REPLIES_MAX} replies, the most --all shows; go on with: \
+                 stigmer thread {id} --all --after {after}\n"
+            )
+        } else {
+            format!("\nmore replies follow: run stigmer thread {id} --all, or --after {after}\n")
+        });
+    }
+    text
+}
+
+/// `page` with the pages after it, read by `next(after, limit)` in pages of at most `limit`
+/// replies, until the thread ends or `max` replies are held: a page never asks for more than
+/// the room left, so the result holds at most `max` and its `next_after` is where to go on.
+/// A server that makes no progress (a page saying more follow that is empty, or that starts at
+/// or before a reply already held) is an error, never a loop.
+fn read_all(
+    mut page: ThreadPage,
+    limit: u32,
+    max: usize,
+    mut next: impl FnMut(&Cursor, u32) -> Result<ThreadPage, CliError>,
+) -> Result<ThreadPage, CliError> {
+    while page.has_more_after && page.thread.replies.len() < max {
+        let Some(after) = page.next_after.clone() else {
+            break;
+        };
+        let room = u32::try_from(max - page.thread.replies.len()).unwrap_or(u32::MAX);
+        let more = next(&after, room.min(limit))?;
+        let last = page.thread.replies.last().map_or(0, |m| m.seq);
+        if more.thread.replies.first().is_none_or(|m| m.seq <= last) {
+            return Err(CliError::new(
+                Exit::Failure,
+                "internal",
+                format!("the server returned no new replies after {after}"),
+                "retry; if it persists, report this as a bug",
+            ));
+        }
+        page.has_more_after = more.has_more_after;
+        page.next_after = more.next_after;
+        page.thread.replies.extend(more.thread.replies);
+    }
+    Ok(page)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use stigmer_core::{MAX_CHANNEL_SEGMENTS, MAX_MESSAGE_CHARS, MAX_PRINCIPAL_CHARS};
+
+    /// A page of a thread whose replies have seqs 2..=`last`, holding `seqs`.
+    fn page(seqs: std::ops::RangeInclusive<u64>, last: u64) -> ThreadPage {
+        let message = |seq: u64| {
+            let id = format!("msg_{seq:024x}");
+            serde_json::json!({"id": id, "board": "main", "channel": "eng", "thread_id":
+                "msg_000000000000000000000001", "author": "a", "text": "t", "labels": [],
+                "at_ms": 0, "seq": seq})
+        };
+        let (first, end) = (*seqs.start(), *seqs.end());
+        let replies: Vec<_> = seqs.map(message).collect();
+        let mut json = serde_json::json!({"root": message(1), "replies": replies,
+            "has_more_after": end < last, "has_more_before": first > 2});
+        if !replies_empty(&json) {
+            json["next_after"] = Cursor::from_seq(end).to_string().into();
+            json["prev_before"] = Cursor::from_seq(first).to_string().into();
+        }
+        serde_json::from_value(json).unwrap()
+    }
+
+    fn replies_empty(json: &serde_json::Value) -> bool {
+        json["replies"].as_array().is_none_or(Vec::is_empty)
+    }
+
+    fn seqs(page: &ThreadPage) -> Vec<u64> {
+        page.thread.replies.iter().map(|m| m.seq).collect()
+    }
+
+    #[test]
+    fn read_all_pages_after_each_next_after_and_never_holds_more_than_max() {
+        let mut asked = Vec::new();
+        let whole = read_all(page(2..=4, 10), 3, 100, |after, limit| {
+            asked.push((after.seq().unwrap(), limit));
+            let from = after.seq().unwrap() + 1;
+            Ok(page(from..=(from + u64::from(limit) - 1).min(10), 10))
+        })
+        .unwrap();
+        assert_eq!(seqs(&whole), (2..=10).collect::<Vec<_>>());
+        assert_eq!(asked, [(4, 3), (7, 3)]);
+        assert!(!whole.has_more_after);
+
+        // At the bound: the last page asks only for the room left, and the notes say where to go on.
+        let mut asked = Vec::new();
+        let capped = read_all(page(2..=4, 10), 3, 5, |after, limit| {
+            asked.push((after.seq().unwrap(), limit));
+            let from = after.seq().unwrap() + 1;
+            Ok(page(from..=from + u64::from(limit) - 1, 10))
+        })
+        .unwrap();
+        assert_eq!(asked, [(4, 2)]);
+        assert_eq!(seqs(&capped), [2, 3, 4, 5, 6]);
+        assert!(capped.has_more_after);
+        let id = MessageId::new("msg_000000000000000000000001").unwrap();
+        let resume = Cursor::from_seq(6);
+        assert_eq!(capped.next_after, Some(resume.clone()));
+        assert_eq!(
+            page_notes(&id, &capped, true),
+            format!(
+                "\nstopped at 50000 replies, the most --all shows; go on with: stigmer thread \
+                 {id} --all --after {resume}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn read_all_refuses_a_server_that_makes_no_progress() {
+        let stuck = |answer: ThreadPage| {
+            let mut calls = 0;
+            let got = read_all(page(2..=3, 10), 2, 100, |_, _| {
+                calls += 1;
+                Ok(answer.clone())
+            });
+            (got.map(|p| seqs(&p)), calls)
+        };
+        let mut empty = page(4..=4, 10);
+        empty.thread.replies.clear();
+        (empty.next_after, empty.prev_before) = (None, None);
+        let (got, calls) = stuck(empty);
+        assert_eq!(calls, 1);
+        let err = got.unwrap_err();
+        assert_eq!(err.code, "internal");
+        assert!(err.message().contains("no new replies after"), "{err:?}");
+        // The same page again (the cursor not moving on) is no progress either.
+        let (got, calls) = stuck(page(2..=3, 10));
+        assert!(got.is_err());
+        assert_eq!(calls, 1);
+        let (got, _) = stuck(page(3..=4, 10));
+        assert!(got.is_err(), "a page overlapping what is held");
+    }
 
     #[test]
     fn hints_quote_the_core_limits() {

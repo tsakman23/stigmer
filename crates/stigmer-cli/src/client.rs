@@ -5,7 +5,8 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use stigmer_core::{
     BoardId, ChannelListResponse, ChannelPath, ChannelsResponse, ErrorBody, EventFilter,
-    EventsResponse, MessageId, PostRequest, Posted, Principal, SecretKind, Thread,
+    EventsResponse, MessageId, PostRequest, Posted, Principal, SecretKind, ThreadPage,
+    ThreadPosition,
 };
 use ureq::http::Response;
 use ureq::tls::TlsConfig;
@@ -221,9 +222,24 @@ impl Client {
         self.finish(request.call())
     }
 
-    /// A thread root and its replies.
-    pub(crate) fn thread(&self, id: &MessageId) -> Result<Thread, CliError> {
-        let request = self.identify(self.agent.get(self.url(&format!("threads/{id}"))));
+    /// One page of a thread (ADR 0025): its root and up to `limit` replies (the server's
+    /// default when None) from `position`.
+    pub(crate) fn thread_page(
+        &self,
+        id: &MessageId,
+        position: &ThreadPosition,
+        limit: Option<u32>,
+    ) -> Result<ThreadPage, CliError> {
+        let mut request = self.identify(self.agent.get(self.url(&format!("threads/{id}"))));
+        match position {
+            ThreadPosition::First => {}
+            ThreadPosition::After(cursor) => request = request.query("after", cursor.as_str()),
+            ThreadPosition::Before(cursor) => request = request.query("before", cursor.as_str()),
+            ThreadPosition::Latest => request = request.query("latest", "true"),
+        }
+        if let Some(limit) = limit {
+            request = request.query("limit", limit.to_string());
+        }
         self.finish(request.call())
     }
 

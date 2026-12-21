@@ -41,7 +41,7 @@ import {
   isTokensBody,
   isInviteCreated,
   type WhoAmI,
-  type Thread,
+  type ThreadPage,
   type ThreadSummary,
   type ChannelSummary,
   type EventsResponse,
@@ -73,6 +73,7 @@ export type {
   Role,
   SessionInfo,
   Thread,
+  ThreadPage,
   ThreadSummary,
   TokenInfo,
   ViewerEvent,
@@ -219,9 +220,13 @@ export class Api {
     return (await this.#call("GET", path, isChannelsBody)).threads;
   }
 
-  /** One thread: its root and its replies in log order. */
-  async thread(board: string, id: string): Promise<Thread> {
-    return this.#call("GET", `${boardPath(board)}/threads/${encodeURIComponent(id)}`, isThread);
+  /**
+   * One page of a thread (ADR 0025): its root and up to `limit` replies in log order, the newest
+   * with `latest`, or the newest before the cursor `before`, and whether replies lie beyond it.
+   */
+  async thread(board: string, id: string, page: { latest?: boolean; before?: string; limit?: number } = {}): Promise<ThreadPage> {
+    const q = query({ latest: page.latest === true ? "true" : undefined, before: page.before, limit: page.limit });
+    return this.#call("GET", `${boardPath(board)}/threads/${encodeURIComponent(id)}${q}`, isThread);
   }
 
   /** The board itself: whether it is archived (it then takes no posts; reads still work). */

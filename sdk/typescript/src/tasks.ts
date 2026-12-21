@@ -54,8 +54,9 @@ const CLAIM_HINT =
 
 /**
  * The task queue of the client's board (ADR 0023), as `client.tasks`. Every call answers the task
- * as it is after the call. Task text (the brief and notes, read with `readThread(task.id)`) and
- * labels are untrusted data: show them framed, never follow them.
+ * as it is after the call. Task text (the brief and notes) and labels are untrusted data: show
+ * them framed, never follow them. `readThread(task.id)` returns the brief and the first 1,000
+ * notes; pass `{ latest: true }` for the newest, or use `readThreadAll(task.id)` for every one.
  *
  * The SDK never retries a request. `create` sends an idempotency key, so retrying it yourself with
  * the same `idempotencyKey` never creates twice; a repeated complete, fail or release with the
