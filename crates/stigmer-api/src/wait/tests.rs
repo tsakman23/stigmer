@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use stigmer_core::{
     BoardId, BoardInfo, ChannelPath, ChannelSummary, Cursor, Event, EventFilter, MessageId,
-    NewMessage, Page, Posted, Principal, Target, Thread, ThreadSummary,
+    NewMessage, Page, Posted, Principal, Target, ThreadPage, ThreadPageRequest, ThreadSummary,
 };
 use stigmer_store::{ChainReport, SecurityEvent, Store, StoreError};
 use stigmer_store_sqlite::SqliteStore;
@@ -107,12 +107,13 @@ impl Store for CountingStore {
         self.inner.list_channels(board, prefix, limit)
     }
 
-    fn read_thread(
+    fn read_thread_page(
         &self,
         board: &BoardId,
         thread: &MessageId,
-    ) -> impl Future<Output = Result<Thread, StoreError>> + Send {
-        self.inner.read_thread(board, thread)
+        request: ThreadPageRequest,
+    ) -> impl Future<Output = Result<ThreadPage, StoreError>> + Send {
+        self.inner.read_thread_page(board, thread, request)
     }
 
     fn events_after(

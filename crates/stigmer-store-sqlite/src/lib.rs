@@ -31,7 +31,7 @@ use rusqlite::Connection;
 use stigmer_core::{BoardId, ChannelPath, Cursor, Event, MessageId, NewMessage, Principal};
 use stigmer_store::{
     BoardInfo, ChainReport, ChannelSummary, Entity, EventFilter, Page, Posted, SecurityEvent,
-    Store, StoreError, Thread, ThreadSummary,
+    Store, StoreError, ThreadPage, ThreadPageRequest, ThreadSummary,
 };
 
 /// A `Store` backed by one SQLite database.
@@ -222,13 +222,14 @@ impl Store for SqliteStore {
         self.run(move |conn| reads::list_channels(conn, &board, prefix.as_ref(), limit))
     }
 
-    fn read_thread(
+    fn read_thread_page(
         &self,
         board: &BoardId,
         thread: &MessageId,
-    ) -> impl Future<Output = Result<Thread, StoreError>> + Send {
+        request: ThreadPageRequest,
+    ) -> impl Future<Output = Result<ThreadPage, StoreError>> + Send {
         let (board, thread) = (board.clone(), thread.clone());
-        self.run(move |conn| reads::read_thread(conn, &board, &thread))
+        self.run(move |conn| reads::read_thread_page(conn, &board, &thread, &request))
     }
 
     fn events_after(

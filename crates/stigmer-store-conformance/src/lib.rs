@@ -33,6 +33,7 @@ mod message_author_kind;
 mod message_seq;
 mod posts;
 mod reads;
+mod reads_thread_pages;
 mod reads_threads;
 mod support;
 mod tasks_actions;
@@ -159,6 +160,12 @@ where
     reads::read_thread_returns_root_and_replies_in_order(factory().await).await;
     reads::read_thread_of_unknown_id_reply_or_other_board_is_not_found(factory().await).await;
     reads::ordering_never_depends_on_wall_clock_time_at_the_store_level(factory().await).await;
+    reads_thread_pages::a_long_thread_pages_forward_backward_and_from_the_end(factory().await)
+        .await;
+    reads_thread_pages::a_thread_without_replies_reads_an_empty_page(factory().await).await;
+    reads_thread_pages::replies_posted_between_pages_follow_the_cursor(factory().await).await;
+    reads_thread_pages::a_paged_read_of_anything_but_a_thread_root_is_not_found(factory().await)
+        .await;
     reads_threads::read_channel_orders_by_last_event_sequence_not_wall_clock(factory().await).await;
     reads_threads::reply_moves_its_thread_to_the_top_and_updates_count_and_preview_stays_the_root(
         factory().await,

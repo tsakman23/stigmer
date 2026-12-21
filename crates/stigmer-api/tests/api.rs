@@ -13,8 +13,9 @@ use stigmer_api::{router, Action, AllowAll, ApiConfig, Authenticated, Authorize,
 use stigmer_core::task::{Actor, NewTaskSpec, Task, TaskId};
 use stigmer_core::{
     BoardId, BoardInfo, ChannelPath, ChannelSummary, Cursor, Event, EventFilter, IdempotencyKey,
-    MessageId, NewMessage, Page, Posted, Principal, PrincipalKind, Role, SessionId, Target, Thread,
-    ThreadSummary, TokenId, CHANNEL_LIST_DEFAULT_LIMIT, CHANNEL_LIST_MAX_LIMIT,
+    MessageId, NewMessage, Page, Posted, Principal, PrincipalKind, Role, SessionId, Target,
+    ThreadPage, ThreadPageRequest, ThreadSummary, TokenId, CHANNEL_LIST_DEFAULT_LIMIT,
+    CHANNEL_LIST_MAX_LIMIT,
 };
 use stigmer_store::{
     Adoption, ChainReport, Consumed, Credential, EnableAudits, IdentityStore, Member, Mode,
@@ -834,12 +835,13 @@ impl Store for RacingStore {
         self.inner.list_channels(board, prefix, limit)
     }
 
-    fn read_thread(
+    fn read_thread_page(
         &self,
         board: &BoardId,
         thread: &MessageId,
-    ) -> impl Future<Output = Result<Thread, StoreError>> + Send {
-        self.inner.read_thread(board, thread)
+        request: ThreadPageRequest,
+    ) -> impl Future<Output = Result<ThreadPage, StoreError>> + Send {
+        self.inner.read_thread_page(board, thread, request)
     }
 
     fn events_after(

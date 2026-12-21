@@ -15,8 +15,8 @@ use std::time::Duration;
 use stigmer_core::task::{Actor, NewTaskSpec, Task, TaskId};
 use stigmer_core::{
     BoardId, BoardInfo, ChannelPath, ChannelSummary, Cursor, Event, EventFilter, IdempotencyKey,
-    MessageId, NewMessage, Page, Posted, Principal, PrincipalKind, Role, SessionId, Thread,
-    ThreadSummary, TokenId,
+    MessageId, NewMessage, Page, Posted, Principal, PrincipalKind, Role, SessionId, ThreadPage,
+    ThreadPageRequest, ThreadSummary, TokenId,
 };
 use stigmer_store::{
     Adoption, ChainReport, Consumed, Credential, EnableAudits, Entity, IdentityStore, Member, Mode,
@@ -144,12 +144,13 @@ impl Store for LogFailingStore {
         self.inner.list_channels(board, prefix, limit)
     }
 
-    fn read_thread(
+    fn read_thread_page(
         &self,
         board: &BoardId,
         thread: &MessageId,
-    ) -> impl Future<Output = Result<Thread, StoreError>> + Send {
-        self.inner.read_thread(board, thread)
+        request: ThreadPageRequest,
+    ) -> impl Future<Output = Result<ThreadPage, StoreError>> + Send {
+        self.inner.read_thread_page(board, thread, request)
     }
 
     fn events_after(
