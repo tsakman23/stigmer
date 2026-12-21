@@ -12,7 +12,7 @@ use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use stigmer_core::{
     parse_labels, ChannelListResponse, ChannelPath, ChannelsResponse, Cursor, EventFilter,
-    EventsResponse, MessageId, Page, Thread, CHANNEL_LIST_DEFAULT_LIMIT, MAX_WAIT_SECS,
+    EventsResponse, Page, Thread, CHANNEL_LIST_DEFAULT_LIMIT, MAX_WAIT_SECS,
 };
 use stigmer_store::{IdentityStore, Store};
 
@@ -26,6 +26,12 @@ use crate::wait::{acquire_wait_slot, read_events, Read, WaitRequest};
 
 const DEFAULT_CHANNEL_LIMIT: u32 = 50;
 const DEFAULT_EVENTS_LIMIT: u32 = 100;
+
+// The parameters each read route takes, as a refusal lists them; a test keeps each in step with
+// its query struct.
+const CHANNELS_TAKES: &str = "prefix, limit and before";
+const CHANNEL_LIST_TAKES: &str = "prefix and limit";
+const EVENTS_TAKES: &str = "after, from_now, channel, thread, label, timeout_s and limit";
 
 /// Routes behind the authentication middleware.
 pub(crate) fn authenticated<S: Store + IdentityStore, A: Authorize>() -> Router<AppState<S, A>> {
@@ -56,7 +62,7 @@ async fn read_channels<S: Store, A: Authorize>(
     query: Result<Query<ChannelsQuery>, QueryRejection>,
 ) -> Result<Json<ChannelsResponse>, ApiError> {
     let board = authorize_board(&state, &who, Action::Read, &path_or_400(path)?).await?;
-    let q = query_or_400(query, "prefix, limit and before")?;
+    let q = query_or_400(query, CHANNELS_TAKES)?;
     let prefix = q
         .prefix
         .as_deref()
@@ -90,7 +96,7 @@ async fn list_channels<S: Store, A: Authorize>(
     query: Result<Query<ChannelListQuery>, QueryRejection>,
 ) -> Result<Json<ChannelListResponse>, ApiError> {
     let board = authorize_board(&state, &who, Action::Read, &path_or_400(path)?).await?;
-    let q = query_or_400(query, "prefix and limit")?;
+    let q = query_or_400(query, CHANNEL_LIST_TAKES)?;
     let prefix = q.prefix.as_deref().map(ChannelPath::new).transpose()?;
     let limit = parse_limit(q.limit.as_deref(), CHANNEL_LIST_DEFAULT_LIMIT)?;
     let channels = state
@@ -107,7 +113,7 @@ async fn read_thread<S: Store, A: Authorize>(
 ) -> Result<Json<Thread>, ApiError> {
     let (board, id) = path_or_400(path)?;
     let board = authorize_board(&state, &who, Action::Read, &board).await?;
-    let id = MessageId::new(&id)?;
+    let id = message_id(&id, "thread id")?;
     let thread = state.store.read_thread(&board, &id).await?;
     Ok(Json(thread))
 }
@@ -141,10 +147,7 @@ async fn read_events_route<S: Store + IdentityStore, A: Authorize>(
     query: Result<Query<EventsQuery>, QueryRejection>,
 ) -> Result<Json<EventsResponse>, ApiError> {
     let board = authorize_board(&state, &who, Action::Read, &path_or_400(path)?).await?;
-    let q = query_or_400(
-        query,
-        "after, from_now, channel, thread, label, timeout_s and limit",
-    )?;
+    let q = query_or_400(query, EVENTS_TAKES)?;
     let from_now = parse_from_now(q.from_now.as_deref())?;
     if from_now && q.after.is_some() {
         return Err(ApiError::invalid_input(
@@ -205,5 +208,41 @@ async fn read_events_route<S: Store + IdentityStore, A: Authorize>(
         Read::Events(response) => Ok(Json(response)),
         // The same 401 as any refused credential.
         Read::NoLongerAllowed => Err(ApiError::unauthorized()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::de::DeserializeOwned;
+
+    /// The fields `Q` accepts, read from serde's refusal of an unknown one.
+    fn fields<Q: DeserializeOwned>() -> Vec<String> {
+        let err = serde_json::from_value::<Q>(serde_json::json!({"zz_unknown": "1"}))
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        let expected = err.split("expected").nth(1).unwrap_or_default();
+        expected
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn listed(takes: &str) -> Vec<String> {
+        takes
+            .replace(" and ", ", ")
+            .split(", ")
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn each_refusal_lists_exactly_the_parameters_its_route_takes() {
+        assert_eq!(listed(CHANNELS_TAKES), fields::<ChannelsQuery>());
+        assert_eq!(listed(CHANNEL_LIST_TAKES), fields::<ChannelListQuery>());
+        assert_eq!(listed(EVENTS_TAKES), fields::<EventsQuery>());
     }
 }

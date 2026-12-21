@@ -1492,7 +1492,11 @@ async fn invalid_input_is_never_echoed() {
             get(&format!("channel-list?{MARKER}=1")),
             "prefix",
         ),
-        ("thread bad id", get(&format!("threads/{MARKER}")), "id"),
+        (
+            "thread bad id",
+            get(&format!("threads/{MARKER}")),
+            "thread id",
+        ),
         (
             "thread unknown id",
             get(&format!("threads/{unknown_id}")),
