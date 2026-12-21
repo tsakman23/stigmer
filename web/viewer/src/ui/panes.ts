@@ -293,7 +293,7 @@ export function panesView(state: BoardState, options: PanesOptions): { root: HTM
     setLiveText(conversationPane.sub, `${displayText(thread.root.channel)} · ${count(thread.replies.length, "reply", "replies")}`);
     // The same thread with only new replies: append them, keeping everything drawn and the place.
     if (conversation !== null && conversation.id === s.threadId && conversation.view.update(thread)) return;
-    conversation = { id: s.threadId, view: conversationView(thread, conversationPane.root, conversationPane.heading) };
+    conversation = { id: s.threadId, view: conversationView(thread, conversationPane.root, conversationPane.heading, () => state.loadEarlier()) };
     redraw(conversationPane, [conversation.view.root]);
   };
 

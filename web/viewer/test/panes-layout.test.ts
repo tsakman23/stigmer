@@ -239,7 +239,7 @@ describe("which board opens", () => {
         "GET /v1/whoami": ok(WHOAMI_LOCAL),
         [channelListUrl]: ok({ channels: CHANNELS }),
         [threadsUrl("research/tls")]: ok({ threads: [summary(1)] }),
-        [threadUrl(mid(1))]: ok({ root: local(THREAD.root), replies: THREAD.replies.map(local) }),
+        [threadUrl(mid(1))]: ok({ ...THREAD, root: local(THREAD.root), replies: THREAD.replies.map(local) }),
       },
       { [LOCAL_NAME_KEY]: "bob" },
     );

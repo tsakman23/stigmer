@@ -6,6 +6,7 @@ import type {
   Label as SdkLabel,
   Message as SdkMessage,
   Thread as SdkThread,
+  ThreadPage as SdkThreadPage,
   ThreadSummary as SdkThreadSummary,
   WhoAmI as SdkWhoAmI,
   Event as SdkEvent,
@@ -20,6 +21,8 @@ export type WhoAmI = SdkWhoAmI;
 export type Label = SdkLabel;
 export type Message = SdkMessage;
 export type Thread = SdkThread;
+/** One page of a thread (ADR 0025): a Thread, plus whether replies lie beyond it and the cursors to read them. */
+export type ThreadPage = SdkThreadPage;
 export type ThreadSummary = SdkThreadSummary;
 export type ChannelSummary = SdkChannelSummary;
 
@@ -154,8 +157,19 @@ export function isMessage(v: unknown): v is Message {
   );
 }
 
-export function isThread(v: unknown): v is Thread {
-  return isObject(v) && isMessage(v.root) && Array.isArray(v.replies) && v.replies.every(isMessage);
+const isCursorField = (v: unknown): boolean => v === undefined || typeof v === "string";
+
+export function isThread(v: unknown): v is ThreadPage {
+  return (
+    isObject(v) &&
+    isMessage(v.root) &&
+    Array.isArray(v.replies) &&
+    v.replies.every(isMessage) &&
+    typeof v.has_more_after === "boolean" &&
+    typeof v.has_more_before === "boolean" &&
+    isCursorField(v.next_after) &&
+    isCursorField(v.prev_before)
+  );
 }
 
 export function isThreadSummary(v: unknown): v is ThreadSummary {

@@ -1,8 +1,11 @@
 // The conversation: a thread's messages, oldest first (the root, then the replies in log order).
 //
 // Only the latest MESSAGE_PAGE messages are drawn at first; "Show earlier messages" adds the
-// MESSAGE_PAGE before them each time, above the ones shown, keeping the reader's place. A
-// refresh that only adds replies appends them; nothing already drawn is drawn again.
+// MESSAGE_PAGE before them each time, above the ones shown, keeping the reader's place. The
+// thread may hold only its newest replies (ADR 0025): once the ones held are all drawn, the
+// button asks for the page before them (loadEarlier), and the root is drawn only when no earlier
+// reply is left on the server. A refresh that only adds replies appends them, and earlier ones
+// read go above unseen until revealed; nothing already drawn is drawn again.
 //
 // The person's own reply (follow()) always scrolls to the bottom, where it appears. Other new
 // replies (live updates or a refresh) keep the reader's place: a reader at the bottom follows
@@ -13,19 +16,25 @@
 // covers it.
 
 import type { Message, Thread } from "../api";
+import { MESSAGE_PAGE } from "../board";
 import { h, setAttr } from "../dom";
 import { messageItem } from "./message";
 
-/** How many messages are drawn at first, and added per "Show earlier messages". */
-export const MESSAGE_PAGE = 200;
+export { MESSAGE_PAGE };
+
+/** A thread as the conversation gets it: `has_more_before` when earlier replies are on the server only. */
+type Held = Thread & { has_more_before?: boolean };
 
 /** How close to the bottom (px) still counts as at the bottom. */
 const BOTTOM_SLACK_PX = 32;
 
 export type ConversationView = {
   root: HTMLElement;
-  /** Shows `thread` by appending its new replies; false when that is not possible (draw anew). */
-  update(thread: Thread): boolean;
+  /**
+   * Shows `thread` by appending its new replies and holding its earlier ones; false when that is
+   * not possible (draw anew).
+   */
+  update(thread: Held): boolean;
   /** Call when the scroller scrolls: reaching the bottom clears the new-messages button. */
   scrolled(): void;
   /** The next update follows its new messages to the bottom wherever the reader is (after posting). */
@@ -49,12 +58,21 @@ const newMessages = (n: number): string => `${n} new ${n === 1 ? "message" : "me
 
 /**
  * The view of `thread`. `scroller` is the element that scrolls it (kept in place when earlier
- * messages are added above); `heading` takes the focus when a focused button goes away.
+ * messages are added above); `heading` takes the focus when a focused button goes away;
+ * `loadEarlier` reads the page before the held replies, which then arrives through update().
  */
-export function conversationView(thread: Thread, scroller: HTMLElement, heading: HTMLElement): ConversationView {
+export function conversationView(
+  thread: Held,
+  scroller: HTMLElement,
+  heading: HTMLElement,
+  loadEarlier: () => Promise<void> = async () => {},
+): ConversationView {
   const pane = scroller as Scroller;
   let messages: Message[] = [thread.root, ...thread.replies];
-  let start = Math.max(0, messages.length - MESSAGE_PAGE);
+  /** Earlier replies are on the server only, so the root (index 0) is not drawn yet. */
+  let more = thread.has_more_before === true;
+  const first = (): number => (more ? 1 : 0);
+  let start = Math.max(first(), messages.length - MESSAGE_PAGE);
   /** Replies that arrived while the reader was scrolled up. */
   let unseen = 0;
   /** Set by follow(): the next update scrolls to its new messages. */
@@ -70,7 +88,8 @@ export function conversationView(thread: Thread, scroller: HTMLElement, heading:
   const mark = (): void => {
     setAttr(list, "class", start > 0 ? "messages has-earlier" : "messages");
     if (start > 0) {
-      setAttr(earlier, "aria-label", `Show earlier messages (${start} not shown)`);
+      // With earlier replies on the server only, how many are not shown is not known here.
+      setAttr(earlier, "aria-label", more ? "Show earlier messages" : `Show earlier messages (${start} not shown)`);
       if (top.childNodes.length === 0) top.append(earlier);
     } else {
       top.replaceChildren();
@@ -88,8 +107,9 @@ export function conversationView(thread: Thread, scroller: HTMLElement, heading:
     if (bottom.childNodes.length === 0) bottom.append(jump);
   };
 
-  earlier.addEventListener("click", () => {
-    const n = Math.min(MESSAGE_PAGE, start);
+  const reveal = (): void => {
+    const n = Math.min(MESSAGE_PAGE, start - first());
+    if (n === 0) return;
     const before = scroller.scrollHeight;
     list.prepend(...messages.slice(start - n, start).map(messageItem));
     start -= n;
@@ -98,6 +118,15 @@ export function conversationView(thread: Thread, scroller: HTMLElement, heading:
     if (typeof before === "number" && typeof scroller.scrollHeight === "number") scroller.scrollTop += scroller.scrollHeight - before;
     // The button is gone: focus its pane's heading without scrolling away from the place kept.
     if (start === 0) heading.focus({ preventScroll: true });
+  };
+
+  earlier.addEventListener("click", () => {
+    if (start > first()) return reveal();
+    earlier.disabled = true;
+    void loadEarlier().finally(() => {
+      earlier.disabled = false;
+      reveal();
+    });
   });
 
   jump.addEventListener("click", () => {
@@ -110,16 +139,27 @@ export function conversationView(thread: Thread, scroller: HTMLElement, heading:
 
   return {
     root,
-    update(next: Thread): boolean {
+    update(next: Held): boolean {
       const all = [next.root, ...next.replies];
-      if (all.length < messages.length || messages.some((m, i) => all[i]?.id !== m.id)) return false;
-      const added = all.length - messages.length;
-      if (added === 0) return true;
+      // Where the replies held start in `all`: after any earlier ones read since.
+      const k = messages.length > 1 ? all.findIndex((m) => m.id === messages[1]?.id) : 1;
+      if (all[0]?.id !== messages[0]?.id || k < 1 || messages.slice(1).some((m, i) => all[k + i]?.id !== m.id)) return false;
+      // Earlier replies go above the drawn ones, not drawn until revealed.
+      start += k - 1;
+      more = next.has_more_before === true;
+      const held = messages.length + k - 1;
+      const added = all.length - held;
+      if (added === 0) {
+        messages = all;
+        mark();
+        return true;
+      }
       // Measured before the new messages make the list taller.
       const toEnd = following || atBottom(pane);
       following = false;
-      list.append(...all.slice(messages.length).map(messageItem));
+      list.append(...all.slice(held).map(messageItem));
       messages = all;
+      mark();
       if (toEnd) {
         unseen = 0;
         markUnseen();

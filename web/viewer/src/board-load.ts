@@ -1,6 +1,6 @@
 // The loading states the board's lists go through, and the small rules shared by its reloads.
 
-import type { ThreadSummary } from "./api";
+import type { ThreadPage, ThreadSummary } from "./api";
 
 /**
  * Something being loaded: under way with nothing to show yet, there (and possibly being
@@ -42,6 +42,18 @@ export const ready = <T>(value: T): Loadable<T> => ({ state: "ready", value, ref
 
 /** True when `channel` is `path` or a channel below it. */
 export const isUnder = (channel: string, path: string): boolean => channel === path || channel.startsWith(`${path}/`);
+
+/**
+ * The open thread after a read of its newest page: the replies it holds (earlier pages read
+ * included), then the page's replies after them, when the page reaches back to the last one
+ * held; otherwise the page alone (more arrived than one page holds, so it is drawn anew).
+ */
+export function withLatest(held: ThreadPage, page: ThreadPage): ThreadPage {
+  const last = held.replies.at(-1);
+  const i = last === undefined || held.root.id !== page.root.id ? -1 : page.replies.findIndex((m) => m.id === last.id);
+  if (i < 0) return page;
+  return { ...held, replies: [...held.replies, ...page.replies.slice(i + 1)], has_more_after: page.has_more_after, next_after: page.next_after };
+}
 
 /**
  * `listed` with the next page added. The server pages by the current position of the thread the

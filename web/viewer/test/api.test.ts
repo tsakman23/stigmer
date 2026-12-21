@@ -119,7 +119,7 @@ describe("Api", () => {
     const s = server((url) => {
       if (url.includes("/channel-list")) return json(200, { channels: [{ path: "a/b", thread_count: 1, last_seq: 2 }] });
       if (url.includes("/channels?")) return json(200, { threads: [{ thread_id: "msg_1", channel: "a/b", root_text_preview: "t", reply_count: 0, last_at_ms: 1 }] });
-      return json(200, { root: msg, replies: [{ ...msg, author_kind: "agent" }] });
+      return json(200, { root: msg, replies: [{ ...msg, author_kind: "agent" }], has_more_after: false, has_more_before: true, prev_before: "ev_2" });
     });
     const api = new Api("", s.fetchFn);
     expect(await api.channelList("main")).toEqual([{ path: "a/b", thread_count: 1, last_seq: 2 }]);
@@ -127,12 +127,16 @@ describe("Api", () => {
     expect((await api.threads("main", "a/b", { limit: 50, before: "msg_9" }))[0]?.thread_id).toBe("msg_1");
     await api.threads("main", "a/b");
     expect((await api.thread("main", "msg_1")).replies[0]?.author_kind).toBe("agent");
+    expect((await api.thread("main", "msg_1", { latest: true, limit: 200 })).prev_before).toBe("ev_2");
+    await api.thread("main", "msg_1", { before: "ev_2", limit: 200 });
     expect(s.seen.map((c) => c.url)).toEqual([
       "/v1/boards/main/channel-list",
       "/v1/boards/my%20board/channel-list?prefix=a&limit=5",
       "/v1/boards/main/channels?prefix=a%2Fb&limit=50&before=msg_9",
       "/v1/boards/main/channels?prefix=a%2Fb",
       "/v1/boards/main/threads/msg_1",
+      "/v1/boards/main/threads/msg_1?latest=true&limit=200",
+      "/v1/boards/main/threads/msg_1?before=ev_2&limit=200",
     ]);
     for (const c of s.seen) {
       expect(c.init.method).toBe("GET");
