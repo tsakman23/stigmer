@@ -12,15 +12,16 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use serde::Deserialize;
 use stigmer_core::{
-    BoardId, BoardInfo, ErrorCode, NewMessage, PostRequest, Posted, Principal, Target,
+    BoardId, BoardInfo, ChannelPath, ErrorCode, MessageId, NewMessage, Posted, Principal, Target,
 };
 use stigmer_store::{
     CredentialScope, IdentityStore, Mode, SecurityEvent, Store, StoreError, TaskStore,
 };
 use tokio::sync::watch;
 
-use crate::admin_routes;
+use crate::admin_routes::{self, body_bytes};
 use crate::auth::{authenticate, require_peer, PeerGuard, StampFailures};
 use crate::authz::{Action, Authenticated, Authorize, Scope};
 use crate::body_deadline::limit_body_idle;
@@ -275,15 +276,22 @@ pub(crate) fn author(
     }
 }
 
-pub(crate) fn query_or_400<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
-    query
-        .map(|Query(q)| q)
-        .map_err(|e| ApiError::invalid_input(e.body_text()))
+/// The query, or a refusal that lists the route's parameters (`takes`). Axum's own text names
+/// an unknown parameter as sent, so it is never passed on.
+pub(crate) fn query_or_400<T>(
+    query: Result<Query<T>, QueryRejection>,
+    takes: &str,
+) -> Result<T, ApiError> {
+    query.map(|Query(q)| q).map_err(|_| {
+        ApiError::invalid_input(format!(
+            "invalid query: a parameter is unknown, repeated or malformed; this route takes {takes}"
+        ))
+    })
 }
 
 pub(crate) fn path_or_400<T>(path: Result<Path<T>, PathRejection>) -> Result<T, ApiError> {
     path.map(|Path(p)| p)
-        .map_err(|e| ApiError::invalid_input(e.body_text()))
+        .map_err(|_| ApiError::invalid_input("invalid request path"))
 }
 
 pub(crate) fn parse_limit(raw: Option<&str>, default: u32) -> Result<u32, ApiError> {
@@ -291,8 +299,17 @@ pub(crate) fn parse_limit(raw: Option<&str>, default: u32) -> Result<u32, ApiErr
         None => Ok(default),
         Some(s) => s
             .parse()
-            .map_err(|_| ApiError::invalid_input(format!("limit must be a number, got {s:?}"))),
+            .map_err(|_| ApiError::invalid_input("limit must be a whole number, 0 or more")),
     }
+}
+
+/// A message id from a query parameter or a body field named `field`.
+pub(crate) fn message_id(raw: &str, field: &str) -> Result<MessageId, ApiError> {
+    MessageId::new(raw).map_err(|_| {
+        ApiError::invalid_input(format!(
+            "{field} must be a message id (msg_ and 24 lowercase hex digits)"
+        ))
+    })
 }
 
 /// The `Idempotency-Key` header as sent, if any; checking it is the caller's job.
@@ -307,6 +324,18 @@ pub(crate) fn idempotency_key(headers: &HeaderMap) -> Result<Option<String>, Api
         .transpose()
 }
 
+/// `PostRequest` with its fields unchecked, so each bad one is refused by name and never repeated
+/// (the checked types' serde errors quote the value).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PostInput {
+    channel: Option<String>,
+    thread: Option<String>,
+    text: String,
+    #[serde(default)]
+    labels: Vec<task_routes::LabelInput>,
+}
+
 async fn post_message<S: Store, A: Authorize>(
     State(state): State<AppState<S, A>>,
     Extension(who): Extension<Authenticated>,
@@ -317,25 +346,23 @@ async fn post_message<S: Store, A: Authorize>(
     let board = authorize_board(&state, &who, Action::Post, &path_or_400(path)?).await?;
     let author = author(state.config.mode, &who, &headers)?;
     let key = idempotency_key(&headers)?;
-    let bytes = body.map_err(|e| {
-        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            ApiError::new(ErrorCode::TooLarge, "request body too large")
-        } else {
-            ApiError::invalid_input(e.body_text())
-        }
-    })?;
-    let req: PostRequest = serde_json::from_slice(&bytes)
-        .map_err(|e| ApiError::invalid_input(format!("invalid body: {e}")))?;
+    let bytes = body_bytes(body)?;
+    let req: PostInput = serde_json::from_slice(&bytes).map_err(|e| ApiError::bad_json(&e))?;
     let target = match (req.channel, req.thread) {
-        (Some(channel), None) => Target::NewThread { channel },
-        (None, Some(thread)) => Target::Reply { thread },
+        (Some(channel), None) => Target::NewThread {
+            channel: ChannelPath::new(&channel)?,
+        },
+        (None, Some(thread)) => Target::Reply {
+            thread: message_id(&thread, "thread")?,
+        },
         _ => {
             return Err(ApiError::invalid_input(
                 "exactly one of channel or thread is required",
             ))
         }
     };
-    let msg = NewMessage::new(board, target, author, req.text, req.labels, key)?;
+    let labels = task_routes::labels(req.labels)?;
+    let msg = NewMessage::new(board, target, author, req.text, labels, key)?;
     let posted = state.store.post(msg).await?;
     let status = if posted.replayed {
         StatusCode::OK

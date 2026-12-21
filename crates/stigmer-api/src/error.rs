@@ -4,8 +4,12 @@ use axum::http::header::{RETRY_AFTER, WWW_AUTHENTICATE};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use serde_json::error::Category;
 use stigmer_core::task::TaskError;
-use stigmer_core::{CoreError, ErrorBody, ErrorCode, ErrorDetail};
+use stigmer_core::{
+    CoreError, ErrorBody, ErrorCode, ErrorDetail, MAX_CHANNEL_SEGMENTS, MAX_IDEMPOTENCY_KEY_CHARS,
+    MAX_PRINCIPAL_CHARS,
+};
 use stigmer_store::{ConflictKind, Entity, StoreError};
 
 use crate::authz::Denied;
@@ -33,6 +37,25 @@ impl ApiError {
 
     pub(crate) fn not_found(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::NotFound, message)
+    }
+
+    /// A cursor that is not one the server gave out, or is past the board's head.
+    pub(crate) fn invalid_cursor() -> Self {
+        Self::new(ErrorCode::InvalidCursor, INVALID_CURSOR)
+    }
+
+    /// A JSON body that did not parse: where it went wrong, never what was sent (serde's own
+    /// messages quote the offending value or field name).
+    pub(crate) fn bad_json(e: &serde_json::Error) -> Self {
+        let what = match e.classify() {
+            Category::Data => "a field is missing, unknown or of the wrong type",
+            Category::Syntax | Category::Eof | Category::Io => "not valid JSON",
+        };
+        Self::invalid_input(format!(
+            "invalid body: {what} (line {}, column {})",
+            e.line(),
+            e.column()
+        ))
     }
 
     /// A failure of ours that the client cannot act on.
@@ -95,12 +118,10 @@ impl ApiError {
     }
 }
 
+/// Every `CoreError` reaches the client through `plain`: never with the value it refused.
 impl From<CoreError> for ApiError {
     fn from(err: CoreError) -> Self {
-        match err {
-            CoreError::TooLong { .. } => Self::new(ErrorCode::TooLarge, err.to_string()),
-            _ => Self::invalid_input(err.to_string()),
-        }
+        plain_core(&err)
     }
 }
 
@@ -112,8 +133,9 @@ impl From<StoreError> for ApiError {
                 entity: Entity::Task,
                 ..
             } => Self::not_found(NO_SUCH_TASK),
-            StoreError::NotFound { .. } => Self::not_found(err.to_string()),
-            StoreError::InvalidCursor => Self::new(ErrorCode::InvalidCursor, err.to_string()),
+            // The id came from the client: name only the kind of thing that is missing.
+            StoreError::NotFound { entity, .. } => Self::not_found(format!("no such {entity}")),
+            StoreError::InvalidCursor => Self::invalid_cursor(),
             StoreError::Conflict(ConflictKind::BoardArchived) => {
                 Self::new(ErrorCode::BoardArchived, err.to_string())
             }
@@ -127,6 +149,8 @@ impl From<StoreError> for ApiError {
         }
     }
 }
+
+const INVALID_CURSOR: &str = "invalid cursor: pass a cursor the server returned";
 
 /// The answer to an unknown task, whatever the reason (no such id, or not one of this board).
 pub(crate) const NO_SUCH_TASK: &str = "no such task";
@@ -163,18 +187,35 @@ impl From<TaskError> for ApiError {
 }
 
 /// A `CoreError`'s message without the rejected value: some variants quote what the client sent
-/// (a label key, a channel path), and task text and labels are never repeated in an answer.
+/// (a label key, a channel path), and no answer repeats client input (AGENTS.md: untrusted text
+/// must not come back in a message a client may show). It names the field and its rule.
 pub(crate) fn plain(err: &CoreError) -> String {
     match err {
-        CoreError::BadLabel(_) => {
-            "invalid label: a key is a-z, 0-9, '.', '_' or '-', and a value is not empty or too long"
-                .to_owned()
+        // `BadLabel` carries only text; its fixed opening (from `stigmer_core::labels`) says which
+        // part was wrong. A test below pins each opening.
+        CoreError::BadLabel(why) if why.starts_with("value") => {
+            "invalid label value: use 1 to 256 characters".to_owned()
         }
-        CoreError::BadChannel(_) => "invalid channel path".to_owned(),
-        CoreError::BadPrincipal(_) => "invalid principal name".to_owned(),
+        CoreError::BadLabel(why) if why.starts_with("expected") => {
+            "invalid label: write it as key=value".to_owned()
+        }
+        CoreError::BadLabel(_) => {
+            "invalid label key: use 1 to 64 characters of a-z, 0-9, '.', '_' or '-'".to_owned()
+        }
+        CoreError::BadChannel(_) => format!(
+            "invalid channel path: 1 to {MAX_CHANNEL_SEGMENTS} segments of a-z, 0-9, '.', '_' or \
+             '-' joined by '/', at most 128 characters"
+        ),
+        CoreError::BadPrincipal(_) => format!(
+            "invalid principal name: use 1 to {MAX_PRINCIPAL_CHARS} characters of a-z, 0-9, '.', \
+             '_' or '-'"
+        ),
         CoreError::BadId(_) | CoreError::DotsOnlyBoard(_) => "invalid id".to_owned(),
-        CoreError::BadIdempotencyKey(_) => "invalid Idempotency-Key".to_owned(),
-        CoreError::BadCursor(_) => "invalid cursor".to_owned(),
+        CoreError::BadIdempotencyKey(_) => format!(
+            "invalid Idempotency-Key: use 1 to {MAX_IDEMPOTENCY_KEY_CHARS} characters of A-Z, \
+             a-z, 0-9, '.', '_', ':' or '-'"
+        ),
+        CoreError::BadCursor(_) => INVALID_CURSOR.to_owned(),
         CoreError::EmptyText
         | CoreError::TooLong { .. }
         | CoreError::TooManyLabels { .. }
@@ -261,6 +302,18 @@ mod tests {
                 "{what}"
             );
         }
+    }
+
+    #[test]
+    fn each_label_refusal_names_its_part() {
+        use stigmer_core::{parse_labels, Label};
+        let message = |err: CoreError| plain_core(&err).message;
+        let key = message(Label::new("Bad", "v").unwrap_err());
+        let value = message(Label::new("k", "").unwrap_err());
+        let shape = message(parse_labels(&["no-equals".to_owned()]).unwrap_err());
+        assert!(key.starts_with("invalid label key"), "{key}");
+        assert!(value.starts_with("invalid label value"), "{value}");
+        assert!(shape.contains("key=value"), "{shape}");
     }
 
     #[test]

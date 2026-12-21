@@ -27,7 +27,10 @@ pub(super) async fn list<S: Store + IdentityStore + TaskStore, A: Authorize>(
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Result<Json<TasksResponse>, ApiError> {
     let board = authorize_board(&state, &who, Action::Read, &path_or_400(path)?).await?;
-    let filter = filter(query_or_400(query)?)?;
+    let filter = filter(query_or_400(
+        query,
+        "state, channel, label, for, limit and after",
+    )?)?;
     let tasks = match state.store.list_tasks(&board, &filter).await {
         // `after` is a paging parameter: one that names no task of the board is a bad request.
         Err(StoreError::NotFound {

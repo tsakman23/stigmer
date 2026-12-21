@@ -23,7 +23,6 @@ use axum::routing::{get, post};
 use axum::Router;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use serde_json::error::Category;
 use stigmer_core::task::{Actor, TaskError, TaskId, DEFAULT_LEASE_MS, MAX_LEASE_MS, MIN_LEASE_MS};
 use stigmer_core::{CoreError, Label, MessageId};
 use stigmer_store::{IdentityStore, Store, TaskStore};
@@ -52,12 +51,12 @@ pub(crate) fn authenticated<S: Store + IdentityStore + TaskStore, A: Authorize>(
 /// A label as a request sends it; checked by `Label::new` into a plain refusal.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LabelInput {
+pub(crate) struct LabelInput {
     key: String,
     value: String,
 }
 
-fn labels(raw: Vec<LabelInput>) -> Result<Vec<Label>, CoreError> {
+pub(crate) fn labels(raw: Vec<LabelInput>) -> Result<Vec<Label>, CoreError> {
     raw.into_iter()
         .map(|l| Label::new(&l.key, &l.value))
         .collect()
@@ -103,17 +102,7 @@ fn json_body<T: DeserializeOwned + Default>(
     if empty_ok && bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(T::default());
     }
-    serde_json::from_slice(&bytes).map_err(|e| {
-        let what = match e.classify() {
-            Category::Data => "a field is missing, unknown or of the wrong type",
-            Category::Syntax | Category::Eof | Category::Io => "not valid JSON",
-        };
-        ApiError::invalid_input(format!(
-            "invalid body: {what} (line {}, column {})",
-            e.line(),
-            e.column()
-        ))
-    })
+    serde_json::from_slice(&bytes).map_err(|e| ApiError::bad_json(&e))
 }
 
 /// A `CoreError` from checking request input, answered without the input.
