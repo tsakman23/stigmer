@@ -9,7 +9,7 @@ use std::time::Duration;
 use rusqlite::Connection;
 use stigmer_core::task::TaskError;
 use stigmer_core::task::{Actor, NewTaskSpec, TaskAction, TaskState, LEASE_GRACE_MS, MIN_LEASE_MS};
-use stigmer_core::{BoardId, ChannelPath, Principal, PrincipalKind, Role};
+use stigmer_core::{BoardId, ChannelPath, IdempotencyKey, Principal, PrincipalKind, Role};
 use stigmer_store::{
     SecurityEvent, SecurityEventKind, Store, StoreError, TaskChange, TaskFilter, TaskStore,
 };
@@ -107,7 +107,14 @@ async fn one_damaged_board_does_not_stop_the_sweep() {
             .await
             .unwrap();
         let claimed = store
-            .claim_next(&board, &worker, &TaskFilter::default(), MIN_LEASE_MS, NOW)
+            .claim_next(
+                &board,
+                &worker,
+                &TaskFilter::default(),
+                MIN_LEASE_MS,
+                NOW,
+                None,
+            )
             .await
             .unwrap()
             .unwrap();
@@ -161,7 +168,7 @@ async fn a_claim_with_nothing_to_claim_takes_no_write_lock() {
     };
     let bob = actor("bob", PrincipalKind::Agent, Role::Member);
     let qa = only("qa");
-    let held = store.claim_next(&main, &bob, &qa, MIN_LEASE_MS, NOW);
+    let held = store.claim_next(&main, &bob, &qa, MIN_LEASE_MS, NOW, None);
     let held = held.await.unwrap().unwrap();
     let end_of_grace = NOW + MIN_LEASE_MS + LEASE_GRACE_MS;
 
@@ -176,7 +183,7 @@ async fn a_claim_with_nothing_to_claim_takes_no_write_lock() {
         ),
     ] {
         let claim = store
-            .claim_next(&main, &me, &filter, MIN_LEASE_MS, now)
+            .claim_next(&main, &me, &filter, MIN_LEASE_MS, now, None)
             .await;
         assert_eq!(claim, Ok(None), "{why}: answered without the lock");
     }
@@ -184,7 +191,7 @@ async fn a_claim_with_nothing_to_claim_takes_no_write_lock() {
     let anything = TaskFilter::default();
     assert_eq!(
         store
-            .claim_next(&main, &relay, &anything, MIN_LEASE_MS, NOW)
+            .claim_next(&main, &relay, &anything, MIN_LEASE_MS, NOW, None)
             .await,
         Err(StoreError::Task(TaskError::BridgeCannotClaim))
     );
@@ -217,7 +224,7 @@ async fn a_claim_with_nothing_to_claim_takes_no_write_lock() {
             let (store, main, me) = (Arc::clone(&store), main.clone(), me.clone());
             tokio::spawn(async move {
                 store
-                    .claim_next(&main, &me, &filter, MIN_LEASE_MS, now)
+                    .claim_next(&main, &me, &filter, MIN_LEASE_MS, now, None)
                     .await
             })
         };
@@ -261,12 +268,12 @@ async fn a_claim_with_no_lease_end_is_expired_like_a_dead_one() {
         .unwrap();
     let anything = TaskFilter::default();
     for _ in &tasks {
-        let claim = store.claim_next(&main, &w, &anything, MIN_LEASE_MS, NOW);
+        let claim = store.claim_next(&main, &w, &anything, MIN_LEASE_MS, NOW, None);
         claim.await.unwrap().unwrap();
     }
     sql(&path, "UPDATE tasks SET lease_expires_at_ms = NULL");
     let again = store
-        .claim_next(&main, &x, &TaskFilter::default(), MIN_LEASE_MS, NOW)
+        .claim_next(&main, &x, &TaskFilter::default(), MIN_LEASE_MS, NOW, None)
         .await
         .unwrap()
         .unwrap();
@@ -282,4 +289,40 @@ async fn a_claim_with_no_lease_end_is_expired_like_a_dead_one() {
         Ok(vec![(main.clone(), tasks[0].id.clone())]),
         "the sweep too"
     );
+}
+
+/// A replay is a read (audit item 9): while another connection holds the write lock, a keyed
+/// claim asked again answers its live claim at once, even with another ready task it could
+/// claim; a claim without the key, which must take the lock, cannot.
+#[tokio::test]
+async fn a_replayed_claim_takes_no_write_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    let store = SqliteStore::open(&path).await.unwrap();
+    let main = BoardId::main();
+    let lead = actor("lead", PrincipalKind::Agent, Role::Member);
+    let me = actor("me", PrincipalKind::Agent, Role::Member);
+    store
+        .create_tasks(&main, &lead, vec![spec("a"), spec("b")], None, NOW)
+        .await
+        .unwrap();
+    let key = IdempotencyKey::new("attempt-1").unwrap();
+    let anything = TaskFilter::default();
+    let held = store
+        .claim_next(&main, &me, &anything, MIN_LEASE_MS, NOW, Some(&key))
+        .await
+        .unwrap();
+    // From here the store's connection gives up at once when the database is locked.
+    store.busy_handler_for_tests(|_| false).await.unwrap();
+    let holder = Connection::open(&path).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let replay = store
+        .claim_next(&main, &me, &anything, MIN_LEASE_MS, NOW + 1, Some(&key))
+        .await;
+    assert_eq!(replay, Ok(held), "answered without the lock");
+    let fresh = store
+        .claim_next(&main, &me, &anything, MIN_LEASE_MS, NOW + 1, None)
+        .await;
+    assert!(matches!(fresh, Err(StoreError::Backend(_))), "{fresh:?}");
+    holder.execute_batch("ROLLBACK").unwrap();
 }

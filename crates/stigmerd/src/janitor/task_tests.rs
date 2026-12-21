@@ -59,7 +59,7 @@ pub(super) async fn create<S: TaskStore>(store: &S, board: &BoardId, text: &str)
 /// `w` claims the oldest ready task on `board` at `at`.
 pub(super) async fn claim<S: TaskStore>(store: &S, board: &BoardId, at: i64) -> Task {
     store
-        .claim_next(board, &agent("w"), &TaskFilter::default(), LEASE, at)
+        .claim_next(board, &agent("w"), &TaskFilter::default(), LEASE, at, None)
         .await
         .unwrap()
         .expect("a ready task")

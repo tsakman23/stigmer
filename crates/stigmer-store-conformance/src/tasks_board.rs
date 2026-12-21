@@ -39,7 +39,7 @@ pub(crate) async fn an_archived_board_refuses_task_writes<S: TaskStore>(store: S
         .await;
     assert_eq!(create.map(drop), archived, "{SCENARIO}: create");
     let claim = store
-        .claim_next(&old, &w, &TaskFilter::default(), LEASE, NOW + DEAD)
+        .claim_next(&old, &w, &TaskFilter::default(), LEASE, NOW + DEAD, None)
         .await;
     assert_eq!(
         claim.map(drop),

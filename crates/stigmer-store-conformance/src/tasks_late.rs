@@ -284,7 +284,7 @@ where
                 let (store, main, new) = (Arc::clone(&store), main.clone(), new.clone());
                 async move {
                     let any = TaskFilter::default();
-                    store.claim_next(&main, &new, &any, LEASE, late).await
+                    store.claim_next(&main, &new, &any, LEASE, late, None).await
                 }
             };
             let ((got, seen), taken) = match order {

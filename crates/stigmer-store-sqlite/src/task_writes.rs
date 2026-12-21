@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use stigmer_core::task::{
     check_claimer, dependent_move, expire, transition, Actor, Task, TaskAction, TaskId, Transition,
 };
-use stigmer_core::{BoardId, EventKind, MessageId, NewMessage, Principal, Target};
+use stigmer_core::{BoardId, EventKind, IdempotencyKey, MessageId, NewMessage, Principal, Target};
 use stigmer_store::{ConflictKind, Mode, StoreError, TaskChange, TaskFilter};
 
 use crate::append::{append_event, Head, NewEvent};
@@ -117,7 +117,8 @@ impl<'a> Writer<'a> {
 /// See `TaskStore::claim_next`.
 ///
 /// It looks before it locks (audit finding 5): a claim that would find nothing to claim and
-/// no lease to expire answers `None` from plain reads, without `BEGIN IMMEDIATE`. Here that
+/// no lease to expire answers `None` from one read transaction, without `BEGIN IMMEDIATE`;
+/// so does a keyed claim asked again while its lease lives (it returns that claim). Here that
 /// saves little: every call of this store already runs in turn on its one connection (the
 /// mutex in `SqliteStore::run`), so an idle claim only skips an empty write transaction and its
 /// expiry scan; the real gain is on Postgres, where it no longer queues on the board row. The
@@ -134,32 +135,63 @@ pub(crate) fn claim_next(
     filter: &TaskFilter,
     lease_ms: i64,
     now_ms: i64,
+    key: Option<&IdempotencyKey>,
 ) -> Result<(Option<Task>, Moved), StoreError> {
-    // The same refusals, in the same order, as under the lock below.
-    writable_head(conn, board)?;
-    check_claimer(actor).map_err(StoreError::Task)?;
-    if !task_rows::any_dead_lease(conn, board, now_ms)?
-        && claimable(conn, board, actor, filter, 1)?.is_empty()
     {
-        return Ok((None, None));
+        // One read transaction (no write lock) for the replay and the look.
+        let look = conn.transaction().map_err(backend)?;
+        // The same refusals, in the same order, as under the lock below.
+        writable_head(&look, board)?;
+        check_claimer(actor).map_err(StoreError::Task)?;
+        if let Some(live) = replay(&look, board, actor, now_ms, key)? {
+            return Ok((Some(live), None));
+        }
+        if !task_rows::any_dead_lease(&look, board, now_ms)?
+            && claimable(&look, board, actor, filter, 1)?.is_empty()
+        {
+            return Ok((None, None));
+        }
     }
+    #[cfg(test)]
+    tests::between_look_and_lock();
     let tx = immediate(conn)?;
     let mut w = Writer::open(&tx, board, now_ms)?;
     // Before the scan: a bridge learns nothing about the queue, and no expiry is rolled back.
     check_claimer(actor).map_err(StoreError::Task)?;
     w.expire_overdue()?;
-    let candidate = claimable(&tx, board, actor, filter, 1)?.pop();
-    let claimed = match candidate {
-        Some(task) => {
-            let t = transition(&task, TaskAction::Claim { lease_ms }, actor, now_ms)
-                .map_err(StoreError::Task)?;
-            Some(w.record(&task, t, &actor.principal)?)
-        }
-        None => None,
+    // Again under the lock: the same key may have claimed since the look.
+    let claimed = match replay(&tx, board, actor, now_ms, key)? {
+        Some(live) => Some(live),
+        None => match claimable(&tx, board, actor, filter, 1)?.pop() {
+            Some(task) => {
+                let t = transition(&task, TaskAction::Claim { lease_ms }, actor, now_ms)
+                    .map_err(StoreError::Task)?;
+                let claimed = w.record(&task, t, &actor.principal)?;
+                if let Some(key) = key {
+                    task_rows::set_claim_key(&tx, &claimed.id, key)?;
+                }
+                Some(claimed)
+            }
+            None => None,
+        },
     };
     let moved = w.moved();
     tx.commit().map_err(backend)?;
     Ok((claimed, moved))
+}
+
+/// The live claim `actor` took with `key`, returned as it is: a keyed claim asked again.
+fn replay(
+    conn: &Connection,
+    board: &BoardId,
+    actor: &Actor,
+    now_ms: i64,
+    key: Option<&IdempotencyKey>,
+) -> Result<Option<Task>, StoreError> {
+    match key {
+        Some(key) => task_rows::live_claim(conn, board, &actor.principal, key, now_ms),
+        None => Ok(None),
+    }
 }
 
 /// The oldest ready tasks matching `filter` that `actor` may claim: for nobody or for them.
@@ -360,6 +392,105 @@ mod tests {
     use crate::SqliteStore;
 
     const NOW: i64 = 1_700_000_000_000;
+
+    thread_local! {
+        /// Run once, on this thread, by the next `claim_next` between its look and its lock.
+        static GATE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn between_look_and_lock() {
+        if let Some(gate) = GATE.with(|g| g.borrow_mut().take()) {
+            gate();
+        }
+    }
+
+    /// Two claims with one key, interleaved at the worst point: both look (no replay yet, a
+    /// task to claim), then the second claims all the way through before the first takes the
+    /// lock. The first must replay the second's claim under the lock: one claim, one event, the
+    /// same task for both, the other task left ready.
+    #[tokio::test]
+    async fn a_key_claimed_between_the_look_and_the_lock_is_replayed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("board.db");
+        let store = SqliteStore::open(&path).await.unwrap();
+        let main = BoardId::main();
+        let tasks = store
+            .create_tasks(
+                &main,
+                &agent("lead"),
+                vec![spec("a", &[]), spec("b", &[])],
+                None,
+                NOW,
+            )
+            .await
+            .unwrap();
+        let head = store.head(&main).await.unwrap();
+        let key = IdempotencyKey::new("attempt-1").unwrap();
+        let (w, anything) = (agent("w"), TaskFilter::default());
+        let mut other = Connection::open(&path).unwrap();
+        let second = std::rc::Rc::new(std::cell::RefCell::new(None));
+        {
+            let (second, key, w, anything, main) = (
+                second.clone(),
+                key.clone(),
+                w.clone(),
+                anything.clone(),
+                main.clone(),
+            );
+            GATE.with(|g| {
+                *g.borrow_mut() = Some(Box::new(move || {
+                    let got = claim_next(
+                        &mut other,
+                        &main,
+                        &w,
+                        &anything,
+                        MIN_LEASE_MS,
+                        NOW,
+                        Some(&key),
+                    );
+                    *second.borrow_mut() = Some(got.unwrap().0);
+                }));
+            });
+        }
+        let mut conn = Connection::open(&path).unwrap();
+        let (first, _) = claim_next(
+            &mut conn,
+            &main,
+            &w,
+            &anything,
+            MIN_LEASE_MS,
+            NOW,
+            Some(&key),
+        )
+        .unwrap();
+        let second = second.borrow_mut().take().expect("the gate ran");
+        let ids = (
+            first.map(|t| (t.id, t.claim_epoch)),
+            second.map(|t| (t.id, t.claim_epoch)),
+        );
+        let one = Some((tasks[0].id.clone(), 1));
+        assert_eq!(ids, (one.clone(), one), "both get the one claim");
+        let kinds: Vec<_> = store
+            .events_after(
+                &main,
+                head.as_ref(),
+                &stigmer_core::EventFilter::default(),
+                50,
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kinds, [EventKind::TaskClaimed], "one claim recorded");
+        let b = store.get_task(&main, &tasks[1].id).await.unwrap();
+        assert_eq!(
+            b.state,
+            stigmer_core::task::TaskState::Ready,
+            "the other task is left"
+        );
+    }
     const DEAD: i64 = MIN_LEASE_MS + LEASE_GRACE_MS + 1;
 
     fn agent(name: &str) -> Actor {
@@ -428,7 +559,7 @@ mod tests {
             async move {
                 for _ in 0..count {
                     let w = agent("w");
-                    let claim = store.claim_next(main, &w, anything, MIN_LEASE_MS, now);
+                    let claim = store.claim_next(main, &w, anything, MIN_LEASE_MS, now, None);
                     claim.await.unwrap().unwrap();
                 }
             }
@@ -444,6 +575,7 @@ mod tests {
             &anything,
             MIN_LEASE_MS,
             NOW + DEAD,
+            None,
         );
         assert!(claimed.unwrap().0.is_some());
         let claim = reads.load(Ordering::Relaxed);
@@ -470,7 +602,7 @@ mod tests {
             .await
             .unwrap();
         let w = agent("w");
-        let dep = store.claim_next(&board, &w, &anything, MIN_LEASE_MS, NOW);
+        let dep = store.claim_next(&board, &w, &anything, MIN_LEASE_MS, NOW, None);
         let dep = dep.await.unwrap().unwrap();
         reads.store(0, Ordering::Relaxed);
         let done = TaskChange::plain(TaskAction::Complete {

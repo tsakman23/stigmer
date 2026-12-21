@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use stigmer_core::task::{Actor, NewTaskSpec, TaskError, LEASE_GRACE_MS, MIN_LEASE_MS};
-use stigmer_core::{BoardId, ChannelPath, Principal, PrincipalKind, Role};
+use stigmer_core::{BoardId, ChannelPath, IdempotencyKey, Principal, PrincipalKind, Role};
 use stigmer_store::{StoreError, TaskFilter, TaskStore};
 use stigmer_store_postgres::testing::{backend_pid, database_url, queued_behind, TestSchema};
 use stigmer_store_postgres::PgStore;
@@ -76,7 +76,14 @@ async fn a_claim_with_nothing_to_claim_does_not_wait_for_the_board_lock() {
         .await
         .unwrap();
     let held = store
-        .claim_next(&main, &agent("bob"), &in_channel("qa"), MIN_LEASE_MS, NOW)
+        .claim_next(
+            &main,
+            &agent("bob"),
+            &in_channel("qa"),
+            MIN_LEASE_MS,
+            NOW,
+            None,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -100,13 +107,13 @@ async fn a_claim_with_nothing_to_claim_does_not_wait_for_the_board_lock() {
         ("nothing in the channel", in_channel("docs"), NOW),
     ];
     for (why, filter, now) in idle {
-        let attempt = store.claim_next(&main, &me, &filter, MIN_LEASE_MS, now);
+        let attempt = store.claim_next(&main, &me, &filter, MIN_LEASE_MS, now, None);
         let result = tokio::time::timeout(LIMIT, attempt).await;
         assert_eq!(result, Ok(Ok(None)), "{why}: not queued behind the lock");
     }
     let relay = actor("relay", PrincipalKind::Bridge, Role::Bridge);
     let anything = TaskFilter::default();
-    let refused = store.claim_next(&main, &relay, &anything, MIN_LEASE_MS, NOW);
+    let refused = store.claim_next(&main, &relay, &anything, MIN_LEASE_MS, NOW, None);
     assert_eq!(
         tokio::time::timeout(LIMIT, refused).await,
         Ok(Err(StoreError::Task(TaskError::BridgeCannotClaim)))
@@ -121,7 +128,7 @@ async fn a_claim_with_nothing_to_claim_does_not_wait_for_the_board_lock() {
         let filter = in_channel(channel);
         let claim = tokio::spawn(async move {
             store
-                .claim_next(&main, &me, &filter, MIN_LEASE_MS, now)
+                .claim_next(&main, &me, &filter, MIN_LEASE_MS, now, None)
                 .await
         });
         let queued = tokio::time::timeout(LIMIT, async {
@@ -150,4 +157,48 @@ async fn a_claim_with_nothing_to_claim_does_not_wait_for_the_board_lock() {
         [Some(tasks[1].id.clone()), Some(held.id.clone())],
         "both claim once the lock is free"
     );
+}
+
+/// A replay is a read (audit item 9): while the board row is held, a keyed claim asked again
+/// answers its live claim at once without queueing, even with another ready task it could claim.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replayed_claim_does_not_wait_for_the_board_lock() {
+    const TEST: &str = "a_replayed_claim_does_not_wait_for_the_board_lock";
+    let Some(url) = database_url(TEST).unwrap() else {
+        return;
+    };
+    let schema = TestSchema::create(&url).await.unwrap();
+    let store = PgStore::connect(schema.url(), schema.options())
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let main = BoardId::main();
+    let (lead, me) = (agent("lead"), agent("me"));
+    let specs = vec![spec("eng", None), spec("eng", None)];
+    store
+        .create_tasks(&main, &lead, specs, None, NOW)
+        .await
+        .unwrap();
+    let key = IdempotencyKey::new("attempt-1").unwrap();
+    let anything = TaskFilter::default();
+    let held = store
+        .claim_next(&main, &me, &anything, MIN_LEASE_MS, NOW, Some(&key))
+        .await
+        .unwrap();
+    assert!(held.is_some());
+    let blocker = schema.client().await.unwrap();
+    let pid = backend_pid(&blocker).await.unwrap();
+    let watcher = schema.client().await.unwrap();
+    blocker
+        .batch_execute("BEGIN; SELECT 1 FROM boards WHERE id = 'main' FOR UPDATE")
+        .await
+        .unwrap();
+    let replay = store.claim_next(&main, &me, &anything, MIN_LEASE_MS, NOW + 1, Some(&key));
+    assert_eq!(
+        tokio::time::timeout(LIMIT, replay).await,
+        Ok(Ok(held)),
+        "answered without queueing"
+    );
+    assert_eq!(queued_behind(&watcher, pid).await.unwrap(), 0);
+    blocker.batch_execute("ROLLBACK").await.unwrap();
 }

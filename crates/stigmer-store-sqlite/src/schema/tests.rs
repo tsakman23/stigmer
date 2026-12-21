@@ -569,3 +569,57 @@ async fn v9_database_upgrades_to_v10_with_an_empty_sessions_table_and_old_rows_u
         .unwrap();
     assert_eq!(store.find_session(&session.id).await, Ok(Some(session)));
 }
+
+/// Migration 12 (the claim key) on a v11 database holding a ready task: the task is kept as it
+/// was, its claim key is empty, and a keyed claim then claims it and replays.
+#[tokio::test]
+async fn v11_database_upgrades_to_v12_and_keyed_claims_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("board.db");
+    write_old_database(&path, 11);
+    let conn = Connection::open(&path).unwrap();
+    let id: String = conn
+        .query_row("SELECT id FROM messages", [], |row| row.get(0))
+        .unwrap();
+    conn.execute(
+        "INSERT INTO tasks (id, board_id, channel, created_seq, state, creator, creator_kind,
+                            claim_epoch, expiries, revision, created_at_ms, updated_at_ms)
+         VALUES (?1, 'main', 'eng', 1, 'ready', 'alice', 'agent', 0, 0, 1, 1000, 1000)",
+        [&id],
+    )
+    .unwrap();
+    let before = dump_tables(&conn);
+    drop(conn);
+
+    let store = SqliteStore::open(&path).await.unwrap();
+
+    let conn = Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 12);
+    let mut expected = before;
+    for (table, rows) in &mut expected {
+        if table == "tasks" {
+            for row in rows {
+                row.push_str("|Null");
+            }
+        }
+    }
+    assert_eq!(dump_tables(&conn), expected, "every row kept, no claim key");
+
+    use stigmer_store::TaskStore;
+    let main = BoardId::main();
+    let worker = stigmer_core::task::Actor {
+        principal: Principal::new("w").unwrap(),
+        kind: PrincipalKind::Agent,
+        role: stigmer_core::Role::Member,
+    };
+    let key = stigmer_core::IdempotencyKey::new("first").unwrap();
+    let anything = stigmer_store::TaskFilter::default();
+    let lease = stigmer_core::task::MIN_LEASE_MS;
+    let claim = || store.claim_next(&main, &worker, &anything, lease, 2_000, Some(&key));
+    let held = claim().await.unwrap().unwrap();
+    assert_eq!((held.id.as_str(), held.claim_epoch), (id.as_str(), 1));
+    assert_eq!(claim().await.unwrap(), Some(held), "replayed");
+}

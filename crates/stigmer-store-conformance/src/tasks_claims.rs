@@ -38,7 +38,7 @@ where
             async move {
                 let me = agent(&format!("w{i}"));
                 store
-                    .claim_next(&main, &me, &TaskFilter::default(), LEASE, NOW)
+                    .claim_next(&main, &me, &TaskFilter::default(), LEASE, NOW, None)
                     .await
             }
         })
@@ -196,6 +196,7 @@ pub(crate) async fn claim_next_expires_overdue_claims_first<S: TaskStore>(store:
             &TaskFilter::default(),
             LEASE,
             now + DEAD,
+            None,
         )
         .await;
     assert_eq!(none, Ok(None), "{SCENARIO}: blocked, nothing to claim");
@@ -277,7 +278,14 @@ pub(crate) async fn bridges_and_other_principals_cannot_claim<S: TaskStore>(stor
     let task = create_one(&store, &main, &agent("lead"), for_bob, SCENARIO).await;
     assert_eq!(
         store
-            .claim_next(&main, &agent("carol"), &TaskFilter::default(), LEASE, NOW)
+            .claim_next(
+                &main,
+                &agent("carol"),
+                &TaskFilter::default(),
+                LEASE,
+                NOW,
+                None
+            )
             .await,
         Ok(None),
         "{SCENARIO}: not for carol"
@@ -296,7 +304,14 @@ pub(crate) async fn bridges_and_other_principals_cannot_claim<S: TaskStore>(stor
     create_one(&store, &main, &agent("lead"), for_anyone, SCENARIO).await;
     assert_eq!(
         store
-            .claim_next(&main, &bridge("relay"), &TaskFilter::default(), LEASE, NOW)
+            .claim_next(
+                &main,
+                &bridge("relay"),
+                &TaskFilter::default(),
+                LEASE,
+                NOW,
+                None
+            )
             .await,
         Err(StoreError::Task(TaskError::BridgeCannotClaim)),
         "{SCENARIO}: a bridge"

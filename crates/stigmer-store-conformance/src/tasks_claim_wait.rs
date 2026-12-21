@@ -82,7 +82,7 @@ pub(crate) async fn a_waiting_claim_never_misses_a_task<S: TaskStore>(store: S) 
             }
             let first = ok(
                 store
-                    .claim_next(&main, &me, &TaskFilter::default(), LEASE, my_now)
+                    .claim_next(&main, &me, &TaskFilter::default(), LEASE, my_now, None)
                     .await,
                 format_args!("{round}: first attempt"),
             );
@@ -112,7 +112,7 @@ pub(crate) async fn a_waiting_claim_never_misses_a_task<S: TaskStore>(store: S) 
                     let woke = ok(waiter.await, format_args!("{round}: waiter"));
                     assert_eq!(woke, Ok(true), "{round}: the wait wakes");
                     let again = store
-                        .claim_next(&main, &me, &TaskFilter::default(), LEASE, my_now)
+                        .claim_next(&main, &me, &TaskFilter::default(), LEASE, my_now, None)
                         .await;
                     match ok(again, format_args!("{round}: attempt after the wake")) {
                         Some(task) => task,
@@ -235,7 +235,7 @@ pub(crate) async fn a_lease_is_dead_only_past_its_grace<S: TaskStore>(store: S) 
     let head = head_of(&store, &main, SCENARIO).await;
     let anything = TaskFilter::default();
     let at_end = store
-        .claim_next(&main, &agent("x"), &anything, LEASE, NOW + DEAD - 1)
+        .claim_next(&main, &agent("x"), &anything, LEASE, NOW + DEAD - 1, None)
         .await;
     assert_eq!(at_end, Ok(None), "{SCENARIO}: at the end of the grace");
     assert_eq!(
