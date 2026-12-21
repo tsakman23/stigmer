@@ -167,6 +167,11 @@ pub trait TaskStore: Store {
     /// ended, `dependent_move` for each waiting dependent (`task.ready` or `task.blocked`). A
     /// heartbeat or a replay records nothing and posts no note. The store fills
     /// `TaskAction::Unblock`'s dependency states itself; what the caller passes is ignored.
+    ///
+    /// A refused action (`StoreError::Task`) writes nothing of its own: no note, no audit row.
+    /// If this call expired the task's claim first, that expiry still commits (its event, the
+    /// head, the waiters woken) before the refusal is returned, so a late worker's refused
+    /// heartbeat or complete leaves the task expired. Any other error rolls everything back.
     fn act(
         &self,
         board: &BoardId,
