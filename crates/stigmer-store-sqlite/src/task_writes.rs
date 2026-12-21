@@ -152,6 +152,8 @@ pub(crate) fn claim_next(
             return Ok((None, None));
         }
     }
+    #[cfg(test)]
+    tests::between_look_and_lock();
     let tx = immediate(conn)?;
     let mut w = Writer::open(&tx, board, now_ms)?;
     // Before the scan: a bridge learns nothing about the queue, and no expiry is rolled back.
@@ -390,6 +392,105 @@ mod tests {
     use crate::SqliteStore;
 
     const NOW: i64 = 1_700_000_000_000;
+
+    thread_local! {
+        /// Run once, on this thread, by the next `claim_next` between its look and its lock.
+        static GATE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn between_look_and_lock() {
+        if let Some(gate) = GATE.with(|g| g.borrow_mut().take()) {
+            gate();
+        }
+    }
+
+    /// Two claims with one key, interleaved at the worst point: both look (no replay yet, a
+    /// task to claim), then the second claims all the way through before the first takes the
+    /// lock. The first must replay the second's claim under the lock: one claim, one event, the
+    /// same task for both, the other task left ready.
+    #[tokio::test]
+    async fn a_key_claimed_between_the_look_and_the_lock_is_replayed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("board.db");
+        let store = SqliteStore::open(&path).await.unwrap();
+        let main = BoardId::main();
+        let tasks = store
+            .create_tasks(
+                &main,
+                &agent("lead"),
+                vec![spec("a", &[]), spec("b", &[])],
+                None,
+                NOW,
+            )
+            .await
+            .unwrap();
+        let head = store.head(&main).await.unwrap();
+        let key = IdempotencyKey::new("attempt-1").unwrap();
+        let (w, anything) = (agent("w"), TaskFilter::default());
+        let mut other = Connection::open(&path).unwrap();
+        let second = std::rc::Rc::new(std::cell::RefCell::new(None));
+        {
+            let (second, key, w, anything, main) = (
+                second.clone(),
+                key.clone(),
+                w.clone(),
+                anything.clone(),
+                main.clone(),
+            );
+            GATE.with(|g| {
+                *g.borrow_mut() = Some(Box::new(move || {
+                    let got = claim_next(
+                        &mut other,
+                        &main,
+                        &w,
+                        &anything,
+                        MIN_LEASE_MS,
+                        NOW,
+                        Some(&key),
+                    );
+                    *second.borrow_mut() = Some(got.unwrap().0);
+                }));
+            });
+        }
+        let mut conn = Connection::open(&path).unwrap();
+        let (first, _) = claim_next(
+            &mut conn,
+            &main,
+            &w,
+            &anything,
+            MIN_LEASE_MS,
+            NOW,
+            Some(&key),
+        )
+        .unwrap();
+        let second = second.borrow_mut().take().expect("the gate ran");
+        let ids = (
+            first.map(|t| (t.id, t.claim_epoch)),
+            second.map(|t| (t.id, t.claim_epoch)),
+        );
+        let one = Some((tasks[0].id.clone(), 1));
+        assert_eq!(ids, (one.clone(), one), "both get the one claim");
+        let kinds: Vec<_> = store
+            .events_after(
+                &main,
+                head.as_ref(),
+                &stigmer_core::EventFilter::default(),
+                50,
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kinds, [EventKind::TaskClaimed], "one claim recorded");
+        let b = store.get_task(&main, &tasks[1].id).await.unwrap();
+        assert_eq!(
+            b.state,
+            stigmer_core::task::TaskState::Ready,
+            "the other task is left"
+        );
+    }
     const DEAD: i64 = MIN_LEASE_MS + LEASE_GRACE_MS + 1;
 
     fn agent(name: &str) -> Actor {

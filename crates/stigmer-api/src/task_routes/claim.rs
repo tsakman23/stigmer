@@ -59,9 +59,9 @@ pub(super) struct ClaimResponse {
 
 /// A body may be empty (claim anything, default lease, no wait). An optional `Idempotency-Key`
 /// names this claim attempt: asked again by the same caller while that claim's lease lives, it
-/// answers the same task, unchanged (ADR 0023), so a client whose answer was cut off can retry. `wait_seconds` is capped at
-/// `MAX_WAIT_SECS` like `timeout_s`; a request that may wait takes one of the open-wait slots
-/// the events read uses, else 429.
+/// answers the same task, unchanged (ADR 0023), so a client whose answer was cut off can retry.
+/// `wait_seconds` is capped at `MAX_WAIT_SECS` like `timeout_s`; a request that may wait takes
+/// one of the open-wait slots the events read uses, else 429.
 pub(super) async fn claim<S: Store + IdentityStore + TaskStore, A: Authorize>(
     State(state): State<AppState<S, A>>,
     Extension(who): Extension<Authenticated>,

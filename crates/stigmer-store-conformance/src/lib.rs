@@ -121,6 +121,7 @@ where
     tasks_claim_key::without_a_key_a_second_claim_takes_another_task(fresh().await).await;
     tasks_claim_key::a_new_claim_of_the_task_drops_its_key(fresh().await).await;
     tasks_claim_key::a_replay_wakes_no_waiter(fresh().await).await;
+    tasks_claim_key::two_claims_with_one_key_claim_once(fixture).await;
     tasks_claim_wait::a_lease_is_dead_only_past_its_grace(fresh().await).await;
     tasks_late::a_refused_late_call_keeps_the_expiry(fresh().await).await;
     tasks_late::a_refused_late_call_writes_nothing_of_its_own(fresh().await).await;

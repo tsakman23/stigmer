@@ -9,6 +9,7 @@ use stigmer_core::task::{Task, TaskAction, TaskState, LEASE_GRACE_MS};
 use stigmer_core::{BoardId, EventKind, IdempotencyKey};
 use stigmer_store::{TaskFilter, TaskStore};
 
+use crate::fixture::Fixture;
 use crate::support::{channel, fail, ok, yield_times, YIELDS};
 use crate::tasks_support::{
     act_ok, agent, create_one, head_of, kinds_since, reload, spec, DEAD, LEASE, NOW,
@@ -282,5 +283,59 @@ pub(crate) async fn a_replay_wakes_no_waiter<S: TaskStore>(store: S) {
     for (yields, waiter) in waiters {
         let woke = ok(waiter.await, format_args!("{SCENARIO}: waiter task"));
         assert_eq!(woke, Ok(false), "{SCENARIO}: no wake ({yields} yields)");
+    }
+}
+
+/// Two claims with one key race across two handles, at every interleaving up to `YIELDS`:
+/// exactly one claim is made (one `task.claimed`, epoch 1), both callers get that same task,
+/// and the other ready task is left alone.
+pub(crate) async fn two_claims_with_one_key_claim_once<X: Fixture>(fixture: &X)
+where
+    X::Store: TaskStore,
+{
+    const SCENARIO: &str = "two_claims_with_one_key_claim_once";
+    let a = Arc::new(fixture.fresh().await);
+    let b = Arc::new(fixture.second_handle(&a).await);
+    let (main, lead) = (BoardId::main(), agent("lead"));
+    for yields in 0..=YIELDS {
+        let path = format!("race{yields}");
+        create_one(&*a, &main, &lead, spec(&path, "first"), SCENARIO).await;
+        let spare = create_one(&*a, &main, &lead, spec(&path, "spare"), SCENARIO).await;
+        let head = head_of(&*a, &main, SCENARIO).await;
+        let k = key(&format!("race-{yields}"));
+        let racer = {
+            let (b, path, k) = (Arc::clone(&b), path.clone(), k.clone());
+            tokio::spawn(async move {
+                let (main, w) = (BoardId::main(), agent("w"));
+                b.claim_next(&main, &w, &only(&path), LEASE, NOW, Some(&k))
+                    .await
+            })
+        };
+        yield_times(yields).await;
+        let mine = claim_in(&*a, "w", &path, NOW, Some(&k), SCENARIO).await;
+        let theirs = ok(
+            ok(racer.await, format_args!("{SCENARIO}: racer task")),
+            format_args!("{SCENARIO}: racer claim ({yields} yields)"),
+        );
+        let mine = some(mine, SCENARIO);
+        assert_eq!(
+            theirs.as_ref(),
+            Some(&mine),
+            "{SCENARIO}: the same task ({yields} yields)"
+        );
+        assert_eq!(
+            mine.claim_epoch, 1,
+            "{SCENARIO}: one epoch bump ({yields} yields)"
+        );
+        assert_eq!(
+            kinds_since(&*a, &main, head.as_ref(), SCENARIO).await,
+            [EventKind::TaskClaimed],
+            "{SCENARIO}: one claim ({yields} yields)"
+        );
+        assert_eq!(
+            reload(&*a, &main, &spare, SCENARIO).await.state,
+            TaskState::Ready,
+            "{SCENARIO}: the spare task is left ({yields} yields)"
+        );
     }
 }
