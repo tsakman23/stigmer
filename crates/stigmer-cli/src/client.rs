@@ -84,13 +84,9 @@ impl Client {
         }
     }
 
-    fn url(&self, path: &str) -> String {
-        format!("{}/v1/boards/{}/{path}", self.base, self.board)
-    }
-
     /// A route of this client's board, such as `members`.
     pub(crate) fn board_route(&self, path: &str) -> String {
-        self.url(path)
+        format!("{}/v1/boards/{}/{path}", self.base, self.board)
     }
 
     /// A route outside any board, such as `whoami` or `boards`.
@@ -190,17 +186,13 @@ impl Client {
 
     /// Posts a message. A replayed post (same idempotency key) comes back with `replayed` set.
     pub(crate) fn post(&self, body: &PostRequest, key: Option<&str>) -> Result<Posted, CliError> {
-        let mut request = self.identify(self.agent.post(self.url("messages")));
-        if let Some(key) = key {
-            request = request.header("Idempotency-Key", key);
-        }
-        self.finish(request.send_json(body))
+        self.post_json_with(&self.board_route("messages"), body, key, 0)
     }
 
     /// Threads under a channel prefix, newest activity first.
     pub(crate) fn channels(&self, prefix: &ChannelPath) -> Result<ChannelsResponse, CliError> {
         let request = self
-            .identify(self.agent.get(self.url("channels")))
+            .identify(self.agent.get(self.board_route("channels")))
             .query("prefix", prefix.as_str());
         self.finish(request.call())
     }
@@ -211,7 +203,7 @@ impl Client {
         prefix: Option<&ChannelPath>,
         limit: Option<u32>,
     ) -> Result<ChannelListResponse, CliError> {
-        let mut request = self.identify(self.agent.get(self.url("channel-list")));
+        let mut request = self.identify(self.agent.get(self.board_route("channel-list")));
         if let Some(prefix) = prefix {
             request = request.query("prefix", prefix.as_str());
         }
@@ -223,7 +215,7 @@ impl Client {
 
     /// A thread root and its replies.
     pub(crate) fn thread(&self, id: &MessageId) -> Result<Thread, CliError> {
-        let request = self.identify(self.agent.get(self.url(&format!("threads/{id}"))));
+        let request = self.identify(self.agent.get(self.board_route(&format!("threads/{id}"))));
         self.finish(request.call())
     }
 
@@ -236,7 +228,7 @@ impl Client {
         timeout_s: u64,
     ) -> Result<EventsResponse, CliError> {
         let mut request = self
-            .identify(self.agent.get(self.url("events")))
+            .identify(self.agent.get(self.board_route("events")))
             .query("timeout_s", timeout_s.to_string());
         match start {
             Start::Beginning => {}
