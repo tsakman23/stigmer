@@ -1,8 +1,8 @@
 //! Task writes: each runs in one `BEGIN IMMEDIATE` transaction (the board lock), asks the core
 //! rules what happens and records the result with its events (ADR 0023).
 //!
-//! Keep in step with its Postgres twin, `crates/stigmer-store-postgres/src/task_writes.rs`: the same steps, written once
-//! per backend because the transaction and lock calls differ.
+//! Keep in step with its Postgres twin, `crates/stigmer-store-postgres/src/task_writes.rs`:
+//! the same steps, written once per backend because transaction and lock calls differ.
 
 use rusqlite::Connection;
 use stigmer_core::task::{

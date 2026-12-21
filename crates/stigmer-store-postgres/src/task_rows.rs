@@ -1,7 +1,7 @@
 //! Task rows: reading, inserting and updating the `tasks` and `task_deps` tables.
 //!
-//! Keep in step with its SQLite twin, `crates/stigmer-store-sqlite/src/task_rows.rs`: the same steps, written once
-//! per backend because the transaction and lock calls differ.
+//! Keep in step with its SQLite twin, `crates/stigmer-store-sqlite/src/task_rows.rs`:
+//! the same steps, written once per backend because the row types differ by driver.
 
 use std::collections::HashMap;
 

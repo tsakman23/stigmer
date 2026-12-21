@@ -3,8 +3,8 @@
 //! records the result with its events (ADR 0023). The NOTIFY that wakes other replicas is the
 //! last statement before the commit, as in a post.
 //!
-//! Keep in step with its SQLite twin, `crates/stigmer-store-sqlite/src/task_writes.rs`: the same steps, written once
-//! per backend because the transaction and lock calls differ.
+//! Keep in step with its SQLite twin, `crates/stigmer-store-sqlite/src/task_writes.rs`:
+//! the same steps, written once per backend because transaction and lock calls differ.
 
 use deadpool_postgres::Pool;
 use stigmer_core::task::{
