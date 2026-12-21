@@ -8,18 +8,10 @@ use stigmer_core::task::{Actor, NewTaskSpec, Task, TaskId};
 use stigmer_core::{BoardId, IdempotencyKey};
 use stigmer_store::{StoreError, TaskChange, TaskFilter, TaskStore, TASK_LIST_MAX_LIMIT};
 
-use crate::notify::Notifier;
 use crate::task_create;
 use crate::task_rows::{self, bind_value};
-use crate::task_writes::{self, Moved};
+use crate::task_writes::{self, wake};
 use crate::{backend, boards, SqliteStore};
-
-/// Wakes the waiters of a board whose head a committed write moved.
-fn wake(notifier: &Notifier, moved: Moved) {
-    if let Some((board, seq)) = moved {
-        notifier.bump(&board, seq);
-    }
-}
 
 impl TaskStore for SqliteStore {
     fn create_tasks(
@@ -88,11 +80,7 @@ impl TaskStore for SqliteStore {
     ) -> impl Future<Output = Result<Task, StoreError>> + Send {
         let (board, id, actor) = (board.clone(), id.clone(), actor.clone());
         let notifier = Arc::clone(&self.notifier);
-        self.run(move |conn| {
-            let (task, moved) = task_writes::act(conn, &board, &id, &actor, change, now_ms)?;
-            wake(&notifier, moved);
-            Ok(task)
-        })
+        self.run(move |conn| task_writes::act(conn, &board, &id, &actor, change, now_ms, &notifier))
     }
 
     fn expire_overdue(
