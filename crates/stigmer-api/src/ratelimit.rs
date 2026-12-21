@@ -18,7 +18,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Mutex, PoisonError};
 
-const MINUTE_MS: i64 = 60_000;
+pub(crate) const MINUTE_MS: i64 = 60_000;
 
 /// Where a request comes from, for limiting and the security log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
