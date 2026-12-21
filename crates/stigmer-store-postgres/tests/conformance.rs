@@ -1,12 +1,15 @@
 //! Runs the shared conformance suites (store, identity, cross-instance and tasks) against Postgres,
 //! each store in a schema of its own on the test database (`STIGMER_TEST_DATABASE_URL`).
 
+use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 
 use stigmer_core::BoardId;
+use stigmer_store::{ChainReport, StoreError};
 use stigmer_store_conformance::Fixture;
 use stigmer_store_postgres::testing::{database_url, TestSchema, HOURLY_POLL};
 use stigmer_store_postgres::PgStore;
+use tokio_postgres::types::ToSql;
 
 /// Makes each store on a new schema and owns the schemas for its whole life, so every schema
 /// outlives its stores and is dropped, with everything in it, when the fixture is.
@@ -48,6 +51,71 @@ impl Fixture for PgFixture {
     /// post after this reaches them only through a wake-up (not their own head read).
     fn waiters(&self, store: &PgStore, board: &BoardId) -> usize {
         store.sleeping_waiters_for_tests(board)
+    }
+
+    async fn verify_chain_in_batches<F, Fut>(
+        &self,
+        store: &PgStore,
+        board: &BoardId,
+        batch: u64,
+        between: F,
+    ) -> Result<ChainReport, StoreError>
+    where
+        F: FnMut(u64) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        store
+            .verify_chain_in_batches_for_tests(board, batch, between)
+            .await
+    }
+
+    async fn corrupt_event(&self, board: &BoardId, seq: u64) {
+        self.tamper(
+            "UPDATE events SET hash = decode(repeat('ff', 32), 'hex')
+              WHERE board_id = $1 AND seq = $2",
+            &[&board.as_str(), &i64::try_from(seq).expect("seq fits")],
+        )
+        .await;
+    }
+
+    async fn delete_event(&self, board: &BoardId, seq: u64) {
+        self.tamper(
+            "DELETE FROM events WHERE board_id = $1 AND seq = $2",
+            &[&board.as_str(), &i64::try_from(seq).expect("seq fits")],
+        )
+        .await;
+    }
+
+    async fn copy_event(&self, board: &BoardId, from: u64, to: i64) {
+        self.tamper(
+            "INSERT INTO events
+                 (board_id, seq, kind, actor, message_id, thread_id, channel, at_ms, hash)
+             SELECT board_id, $3, kind, actor, message_id, thread_id, channel, at_ms, hash
+               FROM events WHERE board_id = $1 AND seq = $2",
+            &[
+                &board.as_str(),
+                &i64::try_from(from).expect("seq fits"),
+                &to,
+            ],
+        )
+        .await;
+    }
+}
+
+impl PgFixture {
+    /// Runs `sql` in the schema of the store `fresh` made last, through a client of its own
+    /// (the store has no way to edit its log), and checks it changed exactly one row.
+    async fn tamper(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) {
+        let url = {
+            let schemas = self.schemas.lock().unwrap_or_else(PoisonError::into_inner);
+            schemas.last().expect("a store was made").url().to_owned()
+        };
+        let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+            .await
+            .expect("test client connects");
+        tokio::spawn(connection);
+        let changed = client.execute(sql, params).await.expect("tampering runs");
+        assert_eq!(changed, 1, "tampering changes one event");
     }
 }
 
