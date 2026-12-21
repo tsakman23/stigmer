@@ -105,6 +105,44 @@ impl SqliteStore {
             .map_err(backend)?
         }
     }
+
+    /// Checks `board`'s chain `batch` events per hold of the connection lock, so a long chain
+    /// never stalls writes and head reads for more than one batch. `between(checked)` runs
+    /// after each full batch, with the lock free.
+    async fn verify_chain_in_batches<F, Fut>(
+        &self,
+        board: &BoardId,
+        batch: u64,
+        mut between: F,
+    ) -> Result<ChainReport, StoreError>
+    where
+        F: FnMut(u64) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        let batch = batch.max(1);
+        let start = board.clone();
+        let mut check = match self
+            .run(move |conn| posts::chain_start(conn, &start))
+            .await?
+        {
+            Ok(check) => check,
+            Err(report) => return Ok(report),
+        };
+        loop {
+            let board = board.clone();
+            let (next, report) = self
+                .run(move |conn| {
+                    let report = posts::chain_batch(conn, &board, &mut check, batch)?;
+                    Ok((check, report))
+                })
+                .await?;
+            if let Some(report) = report {
+                return Ok(report);
+            }
+            check = next;
+            between(check.last_seq).await;
+        }
+    }
 }
 
 impl Store for SqliteStore {
@@ -161,8 +199,7 @@ impl Store for SqliteStore {
         &self,
         board: &BoardId,
     ) -> impl Future<Output = Result<ChainReport, StoreError>> + Send {
-        let board = board.clone();
-        self.run(move |conn| posts::verify_chain(conn, &board))
+        self.verify_chain_in_batches(board, posts::VERIFY_BATCH, |_| async {})
     }
 
     fn read_channel(

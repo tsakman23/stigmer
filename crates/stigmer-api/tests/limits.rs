@@ -25,6 +25,7 @@ fn api_config_defaults() {
         local.limits,
         Limits {
             max_waits: 256,
+            max_waits_per_credential: 16,
             auth_failures_per_minute: 10,
             join_per_minute: 10,
             max_tracked_sources: 10_000,

@@ -1,11 +1,12 @@
 //! Test support for the conformance suites: a second handle on a store's database file, and
 //! the number of waiters subscribed to a board.
 
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use stigmer_core::BoardId;
-use stigmer_store::StoreError;
+use stigmer_store::{ChainReport, StoreError};
 
 use crate::SqliteStore;
 
@@ -49,6 +50,23 @@ impl SqliteStore {
     #[doc(hidden)]
     pub fn waiters_for_tests(&self, board: &BoardId) -> usize {
         self.notifier.receiver_count(board)
+    }
+
+    /// Test support, not API: [`stigmer_store::Store::verify_chain`] with `batch` events per
+    /// hold of the connection lock, awaiting `between(checked)` after each full batch with the
+    /// lock free.
+    #[doc(hidden)]
+    pub async fn verify_chain_in_batches_for_tests<F, Fut>(
+        &self,
+        board: &BoardId,
+        batch: u64,
+        between: F,
+    ) -> Result<ChainReport, StoreError>
+    where
+        F: FnMut(u64) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        self.verify_chain_in_batches(board, batch, between).await
     }
 }
 
