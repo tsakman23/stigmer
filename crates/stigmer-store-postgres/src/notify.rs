@@ -13,34 +13,35 @@
 //! Archiving a board drops its entry: its head can no longer move.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use stigmer_core::BoardId;
 use tokio::sync::watch;
 
+/// A board's channel, and how many of its waits sleep on it (test support, kept lock-free).
+type Entry = (watch::Sender<u64>, Arc<AtomicUsize>);
+
 #[derive(Default)]
 pub(crate) struct Notifier {
-    boards: Mutex<HashMap<BoardId, watch::Sender<u64>>>,
+    boards: Mutex<HashMap<BoardId, Entry>>,
     /// Notifications for this store's schema the listener has handled, applied or not.
     handled: AtomicU64,
-    /// Waits per board that have read the head and are now sleeping on their subscription.
-    sleeping: Mutex<HashMap<BoardId, usize>>,
 }
 
 impl Notifier {
     /// Subscribes to `board`, creating its entry if it has none. Take it BEFORE reading the head
     /// from the database.
     pub(crate) fn subscribe(self: &Arc<Self>, board: &BoardId) -> Subscription {
-        let rx = self
-            .lock()
+        let mut boards = self.lock();
+        let (sender, sleeping) = boards
             .entry(board.clone())
-            .or_insert_with(|| watch::channel(0).0)
-            .subscribe();
+            .or_insert_with(|| (watch::channel(0).0, Arc::default()));
         Subscription {
             notifier: Arc::clone(self),
             board: board.clone(),
-            rx: Some(rx),
+            rx: Some(sender.subscribe()),
+            sleeping: Arc::clone(sleeping),
             asleep: false,
         }
     }
@@ -48,7 +49,7 @@ impl Notifier {
     /// Records that `board`'s head has reached `seq` (committed). Only a board with waiters
     /// has an entry to update: anything else is ignored and creates no entry.
     pub(crate) fn bump(&self, board: &BoardId, seq: u64) {
-        if let Some(sender) = self.lock().get(board) {
+        if let Some((sender, _)) = self.lock().get(board) {
             sender.send_if_modified(|current| {
                 let newer = seq > *current;
                 if newer {
@@ -74,7 +75,7 @@ impl Notifier {
     pub(crate) fn receiver_count(&self, board: &BoardId) -> usize {
         self.lock()
             .get(board)
-            .map_or(0, watch::Sender::receiver_count)
+            .map_or(0, |(sender, _)| sender.receiver_count())
     }
 
     /// Number of boards with an entry.
@@ -92,18 +93,16 @@ impl Notifier {
         self.handled.load(Ordering::SeqCst)
     }
 
-    /// Number of waits on `board` that have read the head and are sleeping on their
-    /// subscription: they can now be woken only through the notifier.
+    /// Number of waits on `board`'s entry that have read the head and are sleeping on their
+    /// subscription: they can now be woken only through the notifier. 0 when it has no entry
+    /// (a forgotten board's waits can no longer be woken at all).
     pub(crate) fn sleeping(&self, board: &BoardId) -> usize {
-        self.lock_sleeping().get(board).copied().unwrap_or(0)
+        self.lock()
+            .get(board)
+            .map_or(0, |(_, sleeping)| sleeping.load(Ordering::Relaxed))
     }
 
-    fn lock_sleeping(&self) -> MutexGuard<'_, HashMap<BoardId, usize>> {
-        // Every update is one statement, so a poisoned lock is still consistent.
-        self.sleeping.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn lock(&self) -> MutexGuard<'_, HashMap<BoardId, watch::Sender<u64>>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<BoardId, Entry>> {
         // The map stays consistent even if a holder panicked, so a poisoned lock is still usable.
         self.boards.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -114,7 +113,9 @@ pub(crate) struct Subscription {
     notifier: Arc<Notifier>,
     board: BoardId,
     rx: Option<watch::Receiver<u64>>,
-    /// Counted in the notifier's `sleeping` (from the first poll of [`Self::moved_past`]).
+    /// The sleeping count of the entry this subscription was taken on.
+    sleeping: Arc<AtomicUsize>,
+    /// Counted in `sleeping` (from the first poll of [`Self::moved_past`]).
     asleep: bool,
 }
 
@@ -125,11 +126,7 @@ impl Subscription {
     pub(crate) async fn moved_past(&mut self, after: u64) -> bool {
         if !self.asleep {
             self.asleep = true;
-            *self
-                .notifier
-                .lock_sleeping()
-                .entry(self.board.clone())
-                .or_default() += 1;
+            self.sleeping.fetch_add(1, Ordering::Relaxed);
         }
         let Some(rx) = self.rx.as_mut() else {
             return std::future::pending().await;
@@ -148,20 +145,14 @@ impl Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         if self.asleep {
-            let mut sleeping = self.notifier.lock_sleeping();
-            if let Some(count) = sleeping.get_mut(&self.board) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    sleeping.remove(&self.board);
-                }
-            }
+            self.sleeping.fetch_sub(1, Ordering::Relaxed);
         }
         // Under the map's lock, so no subscribe can slip in between the count and the removal.
         let mut boards = self.notifier.lock();
         drop(self.rx.take());
         if boards
             .get(&self.board)
-            .is_some_and(|sender| sender.receiver_count() == 0)
+            .is_some_and(|(sender, _)| sender.receiver_count() == 0)
         {
             boards.remove(&self.board);
         }
@@ -205,6 +196,81 @@ mod tests {
         assert_eq!(notifier.sleeping(&BoardId::new("other").unwrap()), 0);
         drop(sub);
         assert_eq!(notifier.sleeping(&main), 0);
+    }
+
+    #[tokio::test]
+    async fn sleeping_counts_each_wait_on_its_board_and_falls_as_they_end() {
+        let notifier = notifier();
+        let (main, other) = (BoardId::main(), BoardId::new("other").unwrap());
+        let mut subs = [
+            notifier.subscribe(&main),
+            notifier.subscribe(&main),
+            notifier.subscribe(&other),
+        ];
+        for sub in &mut subs {
+            let slept =
+                tokio::time::timeout(std::time::Duration::from_millis(10), sub.moved_past(0));
+            assert!(slept.await.is_err());
+        }
+        // A second poll of the same wait does not count it again.
+        let again =
+            tokio::time::timeout(std::time::Duration::from_millis(10), subs[0].moved_past(0));
+        assert!(again.await.is_err());
+        assert_eq!(
+            (notifier.sleeping(&main), notifier.sleeping(&other)),
+            (2, 1)
+        );
+        let [first, second, third] = subs;
+        drop(first);
+        assert_eq!(
+            (notifier.sleeping(&main), notifier.sleeping(&other)),
+            (1, 1),
+            "the entry lives on and counts the wait left"
+        );
+        drop(third);
+        assert_eq!(
+            (notifier.sleeping(&main), notifier.sleeping(&other)),
+            (1, 0)
+        );
+        drop(second);
+        assert_eq!(notifier.sleeping(&main), 0);
+    }
+
+    #[tokio::test]
+    async fn a_wait_dropped_before_its_first_poll_never_counts() {
+        let notifier = notifier();
+        let board = BoardId::main();
+        let kept = notifier.subscribe(&board);
+        drop(notifier.subscribe(&board));
+        assert_eq!(
+            notifier.sleeping(&board),
+            0,
+            "no underflow, nothing counted"
+        );
+        drop(kept);
+        assert_eq!(notifier.sleeping(&board), 0);
+    }
+
+    #[tokio::test]
+    async fn a_wait_ending_after_its_board_was_forgotten_is_harmless() {
+        let notifier = notifier();
+        let board = BoardId::main();
+        let mut sub = notifier.subscribe(&board);
+        let slept = tokio::time::timeout(std::time::Duration::from_millis(10), sub.moved_past(0));
+        assert!(slept.await.is_err());
+        assert_eq!(notifier.sleeping(&board), 1);
+        notifier.forget(&board);
+        assert_eq!(
+            notifier.sleeping(&board),
+            0,
+            "a forgotten board counts none"
+        );
+        drop(sub);
+        assert_eq!(
+            notifier.sleeping(&board),
+            0,
+            "no underflow on the dead entry"
+        );
     }
 
     #[test]
