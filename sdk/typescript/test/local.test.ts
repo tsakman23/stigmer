@@ -36,6 +36,28 @@ test("post_then_read_thread_roundtrip", async () => {
   assert.ok(listing.some((t) => t.thread_id === posted.message.id && t.root_text_preview === "hello board"));
 });
 
+test("a_thread_past_one_page_reads_whole_with_read_thread_all_and_backwards_with_before", async () => {
+  const alice = as("alice");
+  const root = await alice.post("rt/long", "long one");
+  const texts = Array.from({ length: 1_005 }, (_, i) => `r${i}`);
+  for (const text of texts) await alice.reply(root.message.id, text);
+
+  const first = await alice.readThread(root.message.id);
+  assert.equal(first.replies.length, 1_000);
+  assert.equal(first.has_more_after, true);
+  assert.equal(first.has_more_before, false);
+
+  const whole = await alice.readThreadAll(root.message.id);
+  assert.equal(whole.root.text, "long one");
+  assert.deepEqual(whole.replies.map((m) => m.text), texts);
+
+  const latest = await alice.readThread(root.message.id, { latest: true, limit: 3 });
+  assert.deepEqual(latest.replies.map((m) => m.text), texts.slice(-3));
+  const earlier = await alice.readThread(root.message.id, { before: latest.prev_before!, limit: 3 });
+  assert.deepEqual(earlier.replies.map((m) => m.text), texts.slice(-6, -3));
+  assert.equal(earlier.has_more_after, true);
+});
+
 test("list_channels_lists_channels_latest_activity_first", async () => {
   const alice = as("alice");
   await alice.post("lc/one", "first");

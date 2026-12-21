@@ -126,6 +126,60 @@ test("board_is_in_the_path_and_thread_ids_are_url_encoded", async () => {
   assert.equal(seen[1]!.url.pathname, "/v1/boards/a.b_c-1/threads/msg_1%2F..%2Fx");
 });
 
+test("read_thread_sends_the_page_options_and_returns_the_page_fields", async () => {
+  const page = { root: {}, replies: [], has_more_after: true, has_more_before: false, next_after: "ev_n" };
+  const { fetch, seen } = scriptedFetch([json(page), json(page), json(page)]);
+  const c = client(fetch);
+  const got = await c.readThread("msg_1");
+  assert.equal(got.has_more_after, true);
+  assert.equal(got.next_after, "ev_n");
+  await c.readThread("msg_1", { limit: 5, after: "ev_a" });
+  await c.readThread("msg_1", { latest: true, limit: 2, before: "ev_b" });
+  assert.deepEqual(seen.map((s) => [s.url.pathname, [...s.url.searchParams]]), [
+    ["/v1/boards/main/threads/msg_1", []],
+    ["/v1/boards/main/threads/msg_1", [["limit", "5"], ["after", "ev_a"]]],
+    ["/v1/boards/main/threads/msg_1", [["limit", "2"], ["before", "ev_b"], ["latest", "true"]]],
+  ]);
+});
+
+test("read_thread_all_pages_after_each_next_after_until_no_more", async () => {
+  const m = (n: number) => ({ id: `msg_${n}` });
+  const { fetch, seen } = scriptedFetch([
+    json({ root: m(0), replies: [m(1), m(2)], has_more_after: true, has_more_before: false, next_after: "ev_2", prev_before: "ev_1" }),
+    json({ root: m(0), replies: [m(3), m(4)], has_more_after: true, has_more_before: true, next_after: "ev_4", prev_before: "ev_3" }),
+    json({ root: m(0), replies: [m(5)], has_more_after: false, has_more_before: true, next_after: "ev_5", prev_before: "ev_5" }),
+  ]);
+  const thread = await client(fetch).readThreadAll("msg_0", { limit: 2 });
+  assert.deepEqual(thread, { root: m(0), replies: [m(1), m(2), m(3), m(4), m(5)] });
+  assert.deepEqual(seen.map((s) => [...s.url.searchParams]), [
+    [["limit", "2"]],
+    [["limit", "2"], ["after", "ev_2"]],
+    [["limit", "2"], ["after", "ev_4"]],
+  ]);
+});
+
+test("read_thread_all_stops_at_max_replies_with_a_clear_error", async () => {
+  const page = (next: string) => json({ root: {}, replies: [{}, {}], has_more_after: true, has_more_before: false, next_after: next });
+  const { fetch, seen } = scriptedFetch([page("ev_2"), page("ev_4"), page("ev_6")]);
+  await assert.rejects(client(fetch).readThreadAll("msg_0", { maxReplies: 3 }), (e: unknown) => {
+    assert.ok(e instanceof StigmerError);
+    assert.equal(e.code, "too_many_replies");
+    assert.match(e.message, /more than 3 replies/);
+    return true;
+  });
+  assert.equal(seen.length, 2, "no page past the bound is read");
+});
+
+test("read_thread_all_ends_on_an_empty_page_whatever_it_says", async () => {
+  const { fetch, seen } = scriptedFetch([
+    json({ root: {}, replies: [{}], has_more_after: true, has_more_before: false, next_after: "ev_1" }),
+    json({ root: {}, replies: [], has_more_after: true, has_more_before: true }),
+  ]);
+  const thread = await client(fetch).readThreadAll("msg_0");
+  assert.equal(thread.replies.length, 1);
+  assert.equal(seen.length, 2);
+});
+
 test("events_asks_the_server_to_hold_at_most_240_s_below_nodes_headers_timeout", async () => {
   const { fetch, seen } = scriptedFetch(json(EMPTY_EVENTS));
   await client(fetch).events({ timeoutS: 300 });
