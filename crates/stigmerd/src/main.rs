@@ -129,6 +129,8 @@ pub enum Failure {
     Config(String),
     /// Opening the database or binding the port failed.
     Runtime(String),
+    /// `admin verify-chain` found a board whose hash chain does not check out (exit 3).
+    ChainInvalid(String),
 }
 
 #[tokio::main]
@@ -146,6 +148,10 @@ async fn main() -> ExitCode {
         Err(Failure::Runtime(msg)) => {
             eprintln!("stigmerd: {msg}");
             ExitCode::from(1)
+        }
+        Err(Failure::ChainInvalid(msg)) => {
+            eprintln!("stigmerd: {msg}");
+            ExitCode::from(3)
         }
     }
 }

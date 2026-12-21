@@ -633,6 +633,60 @@ mod with_postgres {
     }
 
     #[test]
+    fn admin_verify_chain_runs_next_to_a_server_and_finds_a_corrupt_event() {
+        let Some(db) =
+            PgDb::create("admin_verify_chain_runs_next_to_a_server_and_finds_a_corrupt_event")
+        else {
+            return;
+        };
+        migrated(&db);
+        let (server, _stderr) = spawn_capturing(serve(&db.url()));
+        for _ in 0..3 {
+            let (status, body) = http(
+                &server.addr,
+                "POST",
+                "/v1/boards/main/messages",
+                &[
+                    ("X-Stigmer-As", "alice"),
+                    ("Content-Type", "application/json"),
+                ],
+                r#"{"channel":"eng","text":"do-not-print-this-text"}"#,
+            );
+            assert_eq!(status, 201, "body: {body}");
+        }
+
+        // The server keeps running: on Postgres there is no lock to wait for.
+        let valid = run_with_url(&["admin", "verify-chain"], &db.url());
+        assert_eq!(valid.code, Some(0), "{}", valid.stderr);
+        assert_eq!(valid.stdout, "board main: valid, 3 events\n");
+
+        db.execute(
+            "UPDATE events SET hash = decode(repeat('ff', 32), 'hex')
+              WHERE board_id = 'main' AND seq = 2",
+        );
+        let invalid = run_with_url(&["admin", "verify-chain", "--json"], &db.url());
+        assert_eq!(invalid.code, Some(3), "{}", invalid.stderr);
+        let json: serde_json::Value = serde_json::from_str(&invalid.stdout).expect("json");
+        assert_eq!(
+            json,
+            serde_json::json!({"boards": [
+                {"board": "main", "valid": false, "checked": 2, "first_bad_seq": 2},
+            ]})
+        );
+        let unknown = run_with_url(&["admin", "verify-chain", "--board", "nope"], &db.url());
+        assert_eq!(unknown.code, Some(2), "{}", unknown.stderr);
+        assert!(unknown.stdout.is_empty(), "{}", unknown.stdout);
+        for out in [&valid, &invalid, &unknown] {
+            for text in [&out.stdout, &out.stderr] {
+                assert_no_password(&db, "verify-chain", text);
+                assert!(!text.contains("do-not-print-this-text"), "{text}");
+            }
+        }
+        let (status, _) = http(&server.addr, "GET", "/healthz", &[], "");
+        assert_eq!(status, 200);
+    }
+
+    #[test]
     fn admin_commands_run_while_a_server_is_running_on_postgres() {
         let Some(db) = PgDb::create("admin_commands_run_while_a_server_is_running_on_postgres")
         else {

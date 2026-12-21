@@ -457,6 +457,10 @@ Errors have their own codes: 409 `task_claimed`, `stale_claim` (your claim ended
 
 The rate limits are kept in memory and start empty when the server restarts. See [ADR 0011](docs/adr/0011-authentication-policy-401-403-404.md) for how they are applied.
 
+### Checking the event log
+
+Every board's events are hash-chained, so an edit made to the database behind the server's back shows up. `stigmerd admin verify-chain` recomputes the chain of every board, archived ones included (or only those named with `--board`, repeatable), and prints one line per board: `board NAME: valid, N events`, or `board NAME: INVALID at event SEQ after N events` (`at the board head` when only the board's head disagrees with its events). It prints board names and counts only, never message text. `--json` prints `{"boards":[{"board","valid","checked","first_bad_seq"}]}` instead, with `first_bad_seq` `null` when there is none. It exits 0 when every board checks out, 3 when any does not, 2 for an unknown board (before checking any) and 1 when the database cannot be read. Like every admin command it takes the data directory or database settings; on SQLite the server must be stopped, on Postgres it may run (a check on a busy board covers the events up to the head it saw when it started; newer posts are not checked).
+
 ### Running on Postgres
 
 By default `stigmerd` keeps its data in SQLite in a data directory, which one server process locks. To run several servers on one database, give them a Postgres URL instead (CI tests Postgres 18, and the tests also pass on 17; the TLS tests start a throwaway server from whatever Postgres the CI runner has installed. The database must exist, and the user needs to create tables in it). Give the URL in `STIGMER_DATABASE_URL` or a file named by `--database-url-file`; `--database-url <url>` works too, but only for a URL without a password, since anyone on the machine can read command lines. With a URL there is no data directory and no lock file, and `--data-dir` is ignored with a warning. See [ADR 0012](docs/adr/0012-postgres-backend-and-selection.md) for the rules.

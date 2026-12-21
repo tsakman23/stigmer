@@ -8,7 +8,7 @@
 
 use clap::Subcommand;
 use stigmer_core::{generate_secret, BoardId, NewSecret, Principal, SecretKind};
-use stigmer_store::{IdentityStore, Mode, SecurityEvent, SecurityEventKind, StoreError};
+use stigmer_store::{IdentityStore, Mode, SecurityEvent, SecurityEventKind, Store, StoreError};
 
 use crate::backend::{Backend, Plan, StoreArgs};
 use crate::Failure;
@@ -16,10 +16,12 @@ use crate::Failure;
 mod output;
 mod principals;
 mod tokens;
+mod verify;
 
 use output::{format_security_log, print_stdout, write_once};
 use principals::{map_local_principals, MappedNames};
 use tokens::{enable_auth, issue_instance_token, issue_member_token, revoke_token};
+use verify::verify_chain;
 
 const DAY_MS: i64 = 86_400_000;
 const INSTANCE_ADMIN: &str = "instance-admin";
@@ -119,6 +121,18 @@ pub enum StoreCommand {
         #[command(flatten)]
         store: StoreArgs,
     },
+    /// Recompute each board's hash chain (archived boards too) and print one line per board.
+    /// Exits 0 when every board checks out, 3 when any does not, 2 for an unknown board.
+    VerifyChain {
+        /// Check only this board (repeatable); by default every board.
+        #[arg(long = "board", value_name = "NAME")]
+        boards: Vec<String>,
+        /// Print {"boards":[{"board","valid","checked","first_bad_seq"}]} instead of text.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        store: StoreArgs,
+    },
 }
 
 /// Runs one admin subcommand to completion.
@@ -137,7 +151,8 @@ async fn run_store_command(command: StoreCommand) -> Result<(), Failure> {
         | StoreCommand::RevokeToken { store, .. }
         | StoreCommand::IssueMemberToken { store, .. }
         | StoreCommand::MapLocalPrincipals { store, .. }
-        | StoreCommand::SecurityLog { store, .. } => store.plan()?,
+        | StoreCommand::SecurityLog { store, .. }
+        | StoreCommand::VerifyChain { store, .. } => store.plan()?,
     };
     let backend = plan.open().await?;
     backend.check_schema().await?;
@@ -189,7 +204,7 @@ async fn migrate(plan: Plan) -> Result<(), Failure> {
 }
 
 /// Runs a subcommand against an open store.
-async fn run_on<S: IdentityStore>(store: &S, command: StoreCommand) -> Result<(), Failure> {
+async fn run_on<S: Store + IdentityStore>(store: &S, command: StoreCommand) -> Result<(), Failure> {
     let now = stigmer_core::now_ms();
     match command {
         StoreCommand::EnableAuth { no_main_invite, .. } => {
@@ -261,6 +276,7 @@ async fn run_on<S: IdentityStore>(store: &S, command: StoreCommand) -> Result<()
                 .map_err(|e| store_failure("cannot read the security log", &e))?;
             print_stdout(&format_security_log(&events))
         }
+        StoreCommand::VerifyChain { boards, json, .. } => verify_chain(store, &boards, json).await,
     }
 }
 
