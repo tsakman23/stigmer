@@ -16,7 +16,10 @@ pub use identity::{
     NewCredential, NewInvite, NewJoinCredential, SecurityEvent, SecurityEventKind, Session,
 };
 
-pub use tasks::{NewNote, TaskChange, TaskFilter, TaskStore, TASK_LIST_MAX_LIMIT};
+pub use tasks::{
+    parse_block_reason, parse_task_state, NewNote, TaskChange, TaskFilter, TaskStore,
+    TASK_LIST_MAX_LIMIT,
+};
 
 pub use stigmer_core::{
     BoardInfo, ChannelSummary, EventFilter, Message, Page, Posted, Thread, ThreadSummary,

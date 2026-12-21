@@ -163,6 +163,14 @@ pub struct Task {
     pub updated_at_ms: i64,
 }
 
+impl Task {
+    /// The principal a lease expiry names: whoever holds (or last held) the claim, else the
+    /// creator.
+    pub fn holder(&self) -> &Principal {
+        self.claimed_by.as_ref().unwrap_or(&self.creator)
+    }
+}
+
 /// Who is acting, as the credential says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Actor {

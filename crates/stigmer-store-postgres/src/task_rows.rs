@@ -1,10 +1,13 @@
 //! Task rows: reading, inserting and updating the `tasks` and `task_deps` tables.
+//!
+//! Keep in step with its SQLite twin, `crates/stigmer-store-sqlite/src/task_rows.rs`: the same steps, written once
+//! per backend because the transaction and lock calls differ.
 
 use std::collections::HashMap;
 
 use stigmer_core::task::{BlockReason, Task, TaskId, TaskState, LEASE_GRACE_MS};
 use stigmer_core::{BoardId, ChannelPath, IdempotencyKey, Label, MessageId, Principal};
-use stigmer_store::{Entity, StoreError, TaskFilter};
+use stigmer_store::{parse_block_reason, parse_task_state, Entity, StoreError, TaskFilter};
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Row, Transaction};
 
@@ -136,7 +139,7 @@ pub(crate) async fn state_on(
         )
         .await
         .map_err(db)?;
-    row.map(|row| parse_state(row.try_get(0).map_err(db)?))
+    row.map(|row| parse_task_state(row.try_get(0).map_err(db)?))
         .transpose()
 }
 
@@ -174,7 +177,7 @@ pub(crate) async fn dep_states_of(
             .await
             .map_err(db)?;
         for row in &rows {
-            let state = parse_state(row.try_get(1).map_err(db)?)?;
+            let state = parse_task_state(row.try_get(1).map_err(db)?)?;
             states.insert(row.try_get(0).map_err(db)?, state);
         }
     }
@@ -435,8 +438,8 @@ fn task_from_row(row: &Row) -> Result<Task, StoreError> {
     Ok(Task {
         id: MessageId::new(text(0)?).map_err(backend)?,
         channel: ChannelPath::new(text(1)?).map_err(backend)?,
-        state: parse_state(text(2)?)?,
-        block_reason: opt(3)?.map(parse_reason).transpose()?,
+        state: parse_task_state(text(2)?)?,
+        block_reason: opt(3)?.map(parse_block_reason).transpose()?,
         creator: Principal::new(text(4)?).map_err(backend)?,
         creator_kind: parse_kind(text(5)?)?,
         assignee: principal(opt(6)?)?,
@@ -450,22 +453,6 @@ fn task_from_row(row: &Row) -> Result<Task, StoreError> {
         created_at_ms: row.try_get(12).map_err(db)?,
         updated_at_ms: row.try_get(13).map_err(db)?,
     })
-}
-
-pub(crate) fn parse_state(raw: &str) -> Result<TaskState, StoreError> {
-    TaskState::ALL
-        .iter()
-        .copied()
-        .find(|s| s.as_str() == raw)
-        .ok_or_else(|| StoreError::Backend(format!("unknown task state {raw:?}")))
-}
-
-fn parse_reason(raw: &str) -> Result<BlockReason, StoreError> {
-    BlockReason::ALL
-        .iter()
-        .copied()
-        .find(|r| r.as_str() == raw)
-        .ok_or_else(|| StoreError::Backend(format!("unknown block reason {raw:?}")))
 }
 
 #[cfg(test)]
