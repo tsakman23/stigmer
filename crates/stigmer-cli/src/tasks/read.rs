@@ -4,9 +4,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use stigmer_core::task::Task;
-use stigmer_core::{parse_labels, Label, Message, MAX_WAIT_SECS};
+use stigmer_core::{now_ms, parse_labels, Label, Message, MAX_WAIT_SECS};
 
-use super::view::{emit_task, emit_tasks, now_ms, render_task};
+use super::view::{emit_task, emit_tasks, render_task};
 use super::{ClaimArgs, Filter, ListArgs};
 use crate::client::Client;
 use crate::commands::{channel, message_id, principal};

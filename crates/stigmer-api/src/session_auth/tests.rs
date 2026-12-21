@@ -104,7 +104,7 @@ fn an_unknown_session_costs_exactly_one_comparison_against_the_fixed_hash() {
         !matched,
         "even a comparison that says yes cannot admit an unknown id"
     );
-    assert_eq!(seen, vec![("a-secret".to_owned(), UNKNOWN_SESSION_HASH)]);
+    assert_eq!(seen, vec![("a-secret".to_owned(), DUMMY_HASH)]);
 
     // A known session: one comparison, against its own hash.
     let s = generate_session_secret().unwrap();

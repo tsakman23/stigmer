@@ -82,9 +82,9 @@ pub(crate) async fn require_peer(
     ApiError::internal().into_response()
 }
 
-/// Compared against when a token id is unknown, so a miss costs the same hash work as a wrong
-/// secret.
-const DUMMY_HASH: [u8; 32] = [0x5a; 32];
+/// Compared against when a token or session id is unknown, so a miss costs the same hash work
+/// as a wrong secret (ADR 0009, ADR 0018).
+pub(crate) const DUMMY_HASH: [u8; 32] = [0x5a; 32];
 
 /// Middleware on the board routes: puts the caller's `Authenticated` (and, for a cookie, its
 /// `CookieSession`) in the request extensions, or answers 429 or 401 (network mode), 403 (a

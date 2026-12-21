@@ -20,7 +20,7 @@ use stigmer_core::{
 };
 use stigmer_store::{Credential, CredentialScope, IdentityStore, Session, Store, StoreError};
 
-use crate::auth::{credential_caller, still_authenticated};
+use crate::auth::{credential_caller, still_authenticated, DUMMY_HASH};
 use crate::authz::Authenticated;
 use crate::config::ApiConfig;
 use crate::error::ApiError;
@@ -35,9 +35,6 @@ pub(crate) const CSRF_HEADER: &str = "x-stigmer-csrf";
 const CSRF_CONTEXT: &str = "stigmer-csrf-v1:";
 /// `last_seen_ms` is written at most this often per session or bearer token.
 pub(crate) const TOUCH_AFTER_MS: i64 = 60_000;
-/// Compared against when a session id is unknown, so a miss costs the same hash work as a wrong
-/// secret (ADR 0009).
-const UNKNOWN_SESSION_HASH: [u8; 32] = [0xa5; 32];
 
 /// The session a request was authenticated by, put in the request extensions next to its
 /// `Authenticated`. `Debug` redacts the request token.
@@ -142,7 +139,7 @@ async fn session_owner<S: Store + IdentityStore>(
 }
 
 /// True when `secret` belongs to `found`. Exactly one hash comparison either way: an unknown
-/// session is compared against `UNKNOWN_SESSION_HASH`, so it costs what a wrong secret costs.
+/// session is compared against `DUMMY_HASH`, so it costs what a wrong secret costs.
 fn secret_matches(found: Option<&Session>, secret: &str) -> bool {
     secret_matches_with(found, secret, secrets_match)
 }
@@ -154,7 +151,7 @@ fn secret_matches_with(
     secret: &str,
     compare: impl FnOnce(&str, &[u8; 32]) -> bool,
 ) -> bool {
-    let stored = found.map_or(&UNKNOWN_SESSION_HASH, |s| &s.secret_hash);
+    let stored = found.map_or(&DUMMY_HASH, |s| &s.secret_hash);
     black_box(compare(secret, stored)) && found.is_some()
 }
 

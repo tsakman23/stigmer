@@ -1,8 +1,7 @@
 //! Text and JSON output for tasks: one block per task, labels framed as untrusted data.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use serde::Serialize;
+use stigmer_core::now_ms;
 use stigmer_core::task::Task;
 
 use crate::ctx::Ctx;
@@ -40,13 +39,6 @@ pub(crate) fn emit_tasks(ctx: &Ctx, tasks: &[Task], empty: &str) -> Result<(), C
             .join("\n")
     };
     ctx.emit(&TasksOutput { tasks }, &text)
-}
-
-/// The local clock in ms since the Unix epoch, for the time left on a lease.
-pub(crate) fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// One task:

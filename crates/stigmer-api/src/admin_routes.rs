@@ -28,12 +28,11 @@ use crate::audit::Audit;
 use crate::auth::{client_source, PeerAddr};
 use crate::authz::{Action, Authenticated, Authorize, Scope};
 use crate::error::ApiError;
-use crate::ratelimit::Source;
+use crate::ratelimit::{Source, MINUTE_MS};
 use crate::routes::{
     authorize_board, board_scope, path_or_400, visible_board, visible_board_info, AppState,
 };
 
-const MINUTE_MS: i64 = 60_000;
 const DEFAULT_INVITE_MINUTES: u32 = 60;
 const MAX_INVITE_MINUTES: u32 = 7 * 24 * 60;
 const LOCAL_MODE_MESSAGE: &str = "this server is in local mode; run stigmerd admin enable-auth";
