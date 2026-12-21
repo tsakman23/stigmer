@@ -33,6 +33,7 @@ mod message_author_kind;
 mod message_seq;
 mod posts;
 mod reads;
+mod reads_thread_page_edges;
 mod reads_thread_pages;
 mod reads_threads;
 mod support;
@@ -166,6 +167,24 @@ where
     reads_thread_pages::replies_posted_between_pages_follow_the_cursor(factory().await).await;
     reads_thread_pages::a_paged_read_of_anything_but_a_thread_root_is_not_found(factory().await)
         .await;
+    reads_thread_page_edges::a_thread_of_exactly_the_limit_is_one_page_and_one_more_is_two(
+        factory().await,
+    )
+    .await;
+    reads_thread_page_edges::a_limit_of_one_walks_every_reply_once_both_ways(factory().await).await;
+    reads_thread_page_edges::a_root_alone_reads_an_empty_page_at_limit_one(factory().await).await;
+    reads_thread_page_edges::a_page_before_the_first_reply_is_empty_with_the_thread_after(
+        factory().await,
+    )
+    .await;
+    reads_thread_page_edges::a_position_past_what_sql_stores_neither_panics_nor_wraps(
+        factory().await,
+    )
+    .await;
+    reads_thread_page_edges::threads_of_other_and_archived_boards_read_as_read_thread_does(
+        factory().await,
+    )
+    .await;
     reads_threads::read_channel_orders_by_last_event_sequence_not_wall_clock(factory().await).await;
     reads_threads::reply_moves_its_thread_to_the_top_and_updates_count_and_preview_stays_the_root(
         factory().await,

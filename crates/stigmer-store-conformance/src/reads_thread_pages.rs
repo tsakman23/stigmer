@@ -11,11 +11,11 @@ use stigmer_store::{Entity, IdentityStore, Store, StoreError};
 use crate::identity::NOW;
 use crate::support::{channel, label, message, new_thread, ok, post_ok, principal, reply};
 
-fn request(limit: u32, position: ThreadPosition) -> ThreadPageRequest {
+pub(crate) fn request(limit: u32, position: ThreadPosition) -> ThreadPageRequest {
     ThreadPageRequest { limit, position }
 }
 
-async fn page_ok<S: Store>(
+pub(crate) async fn page_ok<S: Store>(
     store: &S,
     thread: &MessageId,
     request: ThreadPageRequest,
@@ -30,12 +30,12 @@ async fn page_ok<S: Store>(
     )
 }
 
-fn seqs(messages: &[Message]) -> Vec<u64> {
+pub(crate) fn seqs(messages: &[Message]) -> Vec<u64> {
     messages.iter().map(|m| m.seq).collect()
 }
 
 /// The cursors a page must carry for its replies.
-fn assert_cursors(page: &ThreadPage, scenario: &str) {
+pub(crate) fn assert_cursors(page: &ThreadPage, scenario: &str) {
     let replies = &page.thread.replies;
     assert_eq!(
         page.prev_before,

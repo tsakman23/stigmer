@@ -227,9 +227,11 @@ pub trait Store: Send + Sync + 'static {
         request: ThreadPageRequest,
     ) -> impl Future<Output = Result<ThreadPage, StoreError>> + Send;
 
-    /// The first page of a thread at the default limit: the root and its oldest
-    /// [`THREAD_PAGE_DEFAULT_LIMIT`](stigmer_core::THREAD_PAGE_DEFAULT_LIMIT) replies, in event
-    /// order. A longer thread is cut there; read it with `read_thread_page`. Errors as there.
+    /// Only the first page of a thread, at the default limit: the root and its oldest
+    /// [`THREAD_PAGE_DEFAULT_LIMIT`](stigmer_core::THREAD_PAGE_DEFAULT_LIMIT) replies (at most
+    /// 1000), in event order. The page's `has_more_after` and `has_more_before` are dropped, so a
+    /// longer thread is cut there without saying so: a caller that needs every reply, or needs to
+    /// know whether it has them all, must use `read_thread_page`. Errors as there.
     fn read_thread(
         &self,
         board: &BoardId,
