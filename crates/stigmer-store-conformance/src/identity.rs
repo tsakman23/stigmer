@@ -38,6 +38,10 @@ where
     identity_members::remove_member_revokes_their_credentials(factory().await).await;
     identity_members::instance_admin_is_a_reserved_member_name(factory().await).await;
     message_author_kind::posts_carry_the_kind_of_the_authors_membership(factory().await).await;
+    crate::reads_thread_pages::a_short_thread_reads_as_it_did_with_no_more_either_way(
+        factory().await,
+    )
+    .await;
     message_author_kind::a_removed_members_messages_keep_their_kind(factory().await).await;
     message_author_kind::idempotent_replay_returns_the_original_author_kind(factory().await).await;
     message_author_kind::adopting_local_authors_sets_the_kind_of_their_messages(factory().await)

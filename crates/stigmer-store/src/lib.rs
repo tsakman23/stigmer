@@ -19,7 +19,8 @@ pub use identity::{
 pub use tasks::{NewNote, TaskChange, TaskFilter, TaskStore, TASK_LIST_MAX_LIMIT};
 
 pub use stigmer_core::{
-    BoardInfo, ChannelSummary, EventFilter, Message, Page, Posted, Thread, ThreadSummary,
+    BoardInfo, ChannelSummary, EventFilter, Message, Page, Posted, Thread, ThreadPage,
+    ThreadPageRequest, ThreadPosition, ThreadSummary,
 };
 
 /// The kind of thing a lookup did not find.
@@ -113,7 +114,7 @@ pub struct ChainReport {
 ///
 /// Every `NotFound` names the entity that is missing, as each method states below. Every method
 /// that takes a board reports an unknown board as `NotFound` with `Entity::Board`, except
-/// `read_thread`, which reports the thread.
+/// `read_thread_page` and `read_thread`, which report the thread.
 ///
 /// The two board mutations take the security log row that records them (`audit`) and write it
 /// in the same transaction, as the `IdentityStore` mutations do; the instant is `audit.at_ms`
@@ -208,14 +209,37 @@ pub trait Store: Send + Sync + 'static {
         limit: u32,
     ) -> impl Future<Output = Result<Vec<ChannelSummary>, StoreError>> + Send;
 
-    /// Reads a thread root and its replies in event order. `NotFound` with `Entity::Thread`
-    /// unless `thread` is a thread root on `board`: an id that does not exist, a reply's id, and
-    /// any id on an unknown board all report the thread, not the board. Works on archived boards.
+    /// Reads one page of a thread (ADR 0025): the root, and up to `request.limit` replies
+    /// (clamped to 1..=[`THREAD_PAGE_MAX_LIMIT`](stigmer_core::THREAD_PAGE_MAX_LIMIT)) in event
+    /// order, oldest first, from where `request.position` says. The root is never counted in the
+    /// limit. A cursor is any position in the log, a reply of this thread or not; one that does
+    /// not decode is `InvalidCursor`. One page is one short read: the backend's connection or
+    /// lock is held for that page only, and its labels are read in one statement, never one per
+    /// message.
+    ///
+    /// `NotFound` with `Entity::Thread` unless `thread` is a thread root on `board`: an id
+    /// that does not exist, a reply's id, and any id on an unknown board all report the thread,
+    /// not the board. Works on archived boards.
+    fn read_thread_page(
+        &self,
+        board: &BoardId,
+        thread: &MessageId,
+        request: ThreadPageRequest,
+    ) -> impl Future<Output = Result<ThreadPage, StoreError>> + Send;
+
+    /// Only the first page of a thread, at the default limit: the root and its oldest
+    /// [`THREAD_PAGE_DEFAULT_LIMIT`](stigmer_core::THREAD_PAGE_DEFAULT_LIMIT) replies (at most
+    /// 1000), in event order. The page's `has_more_after` and `has_more_before` are dropped, so a
+    /// longer thread is cut there without saying so: a caller that needs every reply, or needs to
+    /// know whether it has them all, must use `read_thread_page`. Errors as there.
     fn read_thread(
         &self,
         board: &BoardId,
         thread: &MessageId,
-    ) -> impl Future<Output = Result<Thread, StoreError>> + Send;
+    ) -> impl Future<Output = Result<Thread, StoreError>> + Send {
+        let page = self.read_thread_page(board, thread, ThreadPageRequest::default());
+        async move { page.await.map(|page| page.thread) }
+    }
 
     /// Events with a sequence number greater than `after`'s (all events when `None`), oldest
     /// first, matching `filter`. `limit` is clamped to 1..=500. A cursor that does not decode or
@@ -370,6 +394,7 @@ mod tests {
         assert_send(store.read_channel(board, &prefix, page));
         assert_send(store.list_channels(board, Some(&prefix), 1));
         assert_send(store.read_thread(board, &thread));
+        assert_send(store.read_thread_page(board, &thread, ThreadPageRequest::default()));
         let filter = EventFilter::default();
         assert_send(store.events_after(board, None, &filter, 1));
         assert_send(store.head(board));

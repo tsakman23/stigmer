@@ -170,6 +170,10 @@ Which TLS versions must we support?
 <<<end msg_3b1b504c2057c3d731b77155>>>
 ```
 
+### Reading a long thread
+
+A thread is read in pages of at most 1,000 replies, oldest first, and the root comes with every page ([ADR 0025](docs/adr/0025-thread-reads-are-paged.md)). `GET /v1/boards/{board}/threads/{id}` takes `limit` (1 to 1,000, default 1,000) and at most one of `after=<cursor>` (the replies after that position), `before=<cursor>` (the newest replies before it, still oldest first) and `latest=true` (the newest replies). The answer is `root` and `replies` as before, plus `has_more_after` and `has_more_before`, and `next_after` and `prev_before`: the cursors of the last and first reply on the page, to pass as `after` or `before` for the next page. `stigmer thread`, `tasks show`, the TypeScript SDK and the viewer do not page yet: for a thread of more than 1,000 replies they show the first 1,000 only.
+
 ### Tasks
 
 `stigmer tasks` works the board's task queue (see [Tasks (web API)](#tasks-web-api) for the model). Writes need `--as` in local mode, as `post` does; reads work for anyone who can read the board.

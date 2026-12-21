@@ -405,14 +405,16 @@ async fn select(
 
 #[cfg(test)]
 thread_local! {
-    /// Reads this module has sent on this thread: a deterministic count for the tests that
-    /// check a page or a loop costs a constant number of statements (Postgres's own table
-    /// statistics count primitive index scans, which vary with the plan and the array size).
+    /// Reads this module and thread pages have sent on this thread: a deterministic count for
+    /// the tests that check a page or a loop costs a constant number of statements (Postgres's
+    /// own table statistics count primitive index scans, which vary with the plan and the array
+    /// size).
     pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Counts one read statement in [`READS`] (tests only; nothing otherwise).
-fn counted() {
+/// Counts one read statement in [`READS`] (tests only; nothing otherwise). Thread reads count
+/// theirs here too.
+pub(crate) fn counted() {
     #[cfg(test)]
     READS.with(|n| n.set(n.get() + 1));
 }

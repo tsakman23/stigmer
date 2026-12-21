@@ -8,7 +8,7 @@ use std::time::Duration;
 use stigmer_core::{BoardId, ChannelPath, Cursor, Event, MessageId, NewMessage, Principal};
 use stigmer_store::{
     BoardInfo, ChainReport, ChannelSummary, EventFilter, Page, Posted, SecurityEvent, Store,
-    StoreError, Thread, ThreadSummary,
+    StoreError, ThreadPage, ThreadPageRequest, ThreadSummary,
 };
 
 use crate::{boards, chain, events, posts, reads, wait, PgStore};
@@ -90,13 +90,14 @@ impl Store for PgStore {
         async move { reads::list_channels(&pool, &board, prefix.as_ref(), limit).await }
     }
 
-    fn read_thread(
+    fn read_thread_page(
         &self,
         board: &BoardId,
         thread: &MessageId,
-    ) -> impl Future<Output = Result<Thread, StoreError>> + Send {
+        request: ThreadPageRequest,
+    ) -> impl Future<Output = Result<ThreadPage, StoreError>> + Send {
         let (pool, board, thread) = (self.pool.clone(), board.clone(), thread.clone());
-        async move { reads::read_thread(&pool, &board, &thread).await }
+        async move { reads::read_thread_page(&pool, &board, &thread, &request).await }
     }
 
     fn events_after(

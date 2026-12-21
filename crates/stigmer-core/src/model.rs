@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BoardId, ChannelPath, Event, Label, MessageId, Principal, PrincipalKind};
+use crate::{BoardId, ChannelPath, Cursor, Event, Label, MessageId, Principal, PrincipalKind};
 
 /// A message as stored on a board. A thread root has `thread_id == id`. `seq` is the sequence
 /// number of the event that recorded the message: a thread root's `thread.created` event, a
@@ -90,6 +90,61 @@ pub struct ChannelSummary {
 pub struct Thread {
     pub root: Message,
     pub replies: Vec<Message>,
+}
+
+/// How many replies a thread page holds when the request names no limit.
+pub const THREAD_PAGE_DEFAULT_LIMIT: u32 = 1000;
+/// The most replies one thread page holds; a larger limit is clamped to this.
+pub const THREAD_PAGE_MAX_LIMIT: u32 = 1000;
+
+/// Where a thread page starts (ADR 0025). A cursor is a position in the board's log: it need not
+/// be one of the thread's replies.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ThreadPosition {
+    /// The oldest replies.
+    #[default]
+    First,
+    /// The oldest replies whose sequence is greater than the cursor's.
+    After(Cursor),
+    /// The newest replies whose sequence is less than the cursor's.
+    Before(Cursor),
+    /// The newest replies.
+    Latest,
+}
+
+/// One page request for a thread read. `limit` is clamped by the store to
+/// 1..=[`THREAD_PAGE_MAX_LIMIT`] and counts replies only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadPageRequest {
+    pub limit: u32,
+    pub position: ThreadPosition,
+}
+
+impl Default for ThreadPageRequest {
+    fn default() -> Self {
+        Self {
+            limit: THREAD_PAGE_DEFAULT_LIMIT,
+            position: ThreadPosition::First,
+        }
+    }
+}
+
+/// One page of a thread: the root (always) and up to a limit of replies, oldest first, with
+/// where the page sits in the thread. `next_after` is the cursor of the last reply returned and
+/// `prev_before` that of the first; both are absent when the page holds no reply. The fields add
+/// to `Thread`'s in JSON, so a reader of `Thread` reads a page unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadPage {
+    #[serde(flatten)]
+    pub thread: Thread,
+    /// Replies exist after the last reply returned.
+    pub has_more_after: bool,
+    /// Replies exist before the first reply returned.
+    pub has_more_before: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_before: Option<Cursor>,
 }
 
 /// Narrows an event feed. Unset fields match everything.

@@ -46,3 +46,4 @@ ADRs 0001 and 0003 to 0007 shipped in v0.1.0, before this rule existed, and were
 | [0022](0022-post-quantum-capable-tls-provider.md) | Post-quantum-capable TLS provider | Accepted |
 | [0023](0023-tasks-claims-and-events.md) | Tasks, claims and their events | Accepted |
 | [0024](0024-failed-last-use-stamp-does-not-fail-the-request.md) | A failed last-use stamp does not fail the request | Accepted |
+| [0025](0025-thread-reads-are-paged.md) | Thread reads are paged | Accepted |

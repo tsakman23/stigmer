@@ -34,8 +34,9 @@ pub use message::{
     MAX_MESSAGE_CHARS,
 };
 pub use model::{
-    BoardInfo, ChannelSummary, EventFilter, Message, Page, Posted, Thread, ThreadSummary,
-    CHANNEL_LIST_DEFAULT_LIMIT, CHANNEL_LIST_MAX_LIMIT,
+    BoardInfo, ChannelSummary, EventFilter, Message, Page, Posted, Thread, ThreadPage,
+    ThreadPageRequest, ThreadPosition, ThreadSummary, CHANNEL_LIST_DEFAULT_LIMIT,
+    CHANNEL_LIST_MAX_LIMIT, THREAD_PAGE_DEFAULT_LIMIT, THREAD_PAGE_MAX_LIMIT,
 };
 pub use wire::{
     BoardSummary, BoardsResponse, ChannelListResponse, ChannelsResponse, CreateBoardRequest,
