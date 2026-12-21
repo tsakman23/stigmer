@@ -158,16 +158,39 @@ test("read_thread_all_pages_after_each_next_after_until_no_more", async () => {
   ]);
 });
 
-test("read_thread_all_stops_at_max_replies_with_a_clear_error", async () => {
-  const page = (next: string) => json({ root: {}, replies: [{}, {}], has_more_after: true, has_more_before: false, next_after: next });
-  const { fetch, seen } = scriptedFetch([page("ev_2"), page("ev_4"), page("ev_6")]);
-  await assert.rejects(client(fetch).readThreadAll("msg_0", { maxReplies: 3 }), (e: unknown) => {
+test("read_thread_all_stops_at_max_replies_with_the_cursor_to_read_on", async () => {
+  const page = (n: number, next: string) =>
+    json({ root: {}, replies: Array.from({ length: n }, () => ({})), has_more_after: true, has_more_before: false, next_after: next });
+  const { fetch, seen } = scriptedFetch([page(2, "ev_2"), page(1, "ev_3")]);
+  await assert.rejects(client(fetch).readThreadAll("msg_0", { limit: 2, maxReplies: 3 }), (e: unknown) => {
     assert.ok(e instanceof StigmerError);
     assert.equal(e.code, "too_many_replies");
-    assert.match(e.message, /more than 3 replies/);
+    assert.equal(
+      e.message,
+      'the thread has more than 3 replies; read on with readThread(id, { after: "ev_3" }), or raise maxReplies',
+    );
     return true;
   });
-  assert.equal(seen.length, 2, "no page past the bound is read");
+  // Never more than the bound: the last page asks only for the room left.
+  assert.deepEqual(seen.map((s) => [...s.url.searchParams]), [
+    [["limit", "2"]],
+    [["limit", "1"], ["after", "ev_2"]],
+  ]);
+});
+
+test("read_thread_all_refuses_a_page_that_does_not_move_on", async () => {
+  const page = json({ root: {}, replies: [{}], has_more_after: true, has_more_before: false, next_after: "ev_1" });
+  const { fetch, seen } = scriptedFetch([page, page, page]);
+  await assert.rejects(client(fetch).readThreadAll("msg_0"), (e: unknown) => e instanceof StigmerError && e.code === "bad_response");
+  assert.equal(seen.length, 2);
+});
+
+test("read_thread_checks_the_page_cursors", async () => {
+  const bad = [{ next_after: 3 }, { prev_before: null }];
+  const { fetch } = scriptedFetch(bad.map((b) => json({ root: {}, replies: [], has_more_after: false, has_more_before: false, ...b })));
+  for (const b of bad) {
+    await assert.rejects(client(fetch).readThread("msg_0"), (e: unknown) => e instanceof StigmerError && e.code === "bad_response", JSON.stringify(b));
+  }
 });
 
 test("read_thread_all_ends_on_an_empty_page_whatever_it_says", async () => {

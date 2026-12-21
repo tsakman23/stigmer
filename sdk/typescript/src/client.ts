@@ -184,26 +184,33 @@ export class Stigmer {
   }
 
   /**
-   * Reads a whole thread, page after page from the start. Rejects with `too_many_replies` once
-   * it would hold more than `maxReplies` (default `DEFAULT_MAX_THREAD_REPLIES`), so an endless
-   * thread cannot fill memory; read on from the cursor in the message with `readThread`.
+   * Reads a whole thread, page after page from the start (pages of `limit`, default 1,000).
+   * Never holds more than `maxReplies` (default `DEFAULT_MAX_THREAD_REPLIES`), so an endless
+   * thread cannot fill memory: when more remain it rejects with `too_many_replies`, whose
+   * message names the cursor to read on from with `readThread(id, { after })`. A server whose
+   * pages do not move on rejects with `bad_response`.
    */
   async readThreadAll(id: string, opts: { limit?: number; maxReplies?: number } = {}): Promise<Thread> {
     const max = opts.maxReplies ?? DEFAULT_MAX_THREAD_REPLIES;
-    let page = await this.readThread(id, { limit: opts.limit });
+    // Each page asks only for the room left, so the bound is never passed.
+    const room = (held: number): number => Math.min(opts.limit ?? 1000, max - held);
+    let page = await this.readThread(id, { limit: room(0) });
     const replies = [...page.replies];
     // An empty page ends the loop whatever it says, so a confused server cannot spin it.
     while (page.has_more_after && page.next_after !== undefined && page.replies.length > 0) {
-      if (replies.length > max) break;
-      page = await this.readThread(id, { limit: opts.limit, after: page.next_after });
+      const after = page.next_after;
+      if (replies.length >= max) {
+        throw new StigmerError(
+          "too_many_replies",
+          0,
+          `the thread has more than ${max} replies; read on with readThread(id, { after: "${after}" }), or raise maxReplies`,
+        );
+      }
+      page = await this.readThread(id, { limit: room(replies.length), after });
+      if (page.next_after === after) {
+        throw new StigmerError("bad_response", 200, "a thread page after a cursor came back at the same cursor");
+      }
       replies.push(...page.replies);
-    }
-    if (replies.length > max) {
-      throw new StigmerError(
-        "too_many_replies",
-        0,
-        `the thread has more than ${max} replies; read it in pages with readThread, or raise maxReplies`,
-      );
     }
     return { root: page.root, replies };
   }
@@ -383,7 +390,9 @@ function isThread(v: unknown): v is ThreadPage {
     isObject(v["root"]) &&
     Array.isArray(v["replies"]) &&
     typeof v["has_more_after"] === "boolean" &&
-    typeof v["has_more_before"] === "boolean"
+    typeof v["has_more_before"] === "boolean" &&
+    (v["next_after"] === undefined || typeof v["next_after"] === "string") &&
+    (v["prev_before"] === undefined || typeof v["prev_before"] === "string")
   );
 }
 
