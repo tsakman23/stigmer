@@ -277,7 +277,7 @@ fn a_claim_cut_off_after_sending_says_it_may_have_succeeded() {
     assert_eq!((lost.exit, lost.code), (Exit::Failure, "network"));
     // Refused: the request never left, so nothing can have been claimed.
     let refused = maybe_claimed(
-        CliError::new(Exit::Failure, "unavailable", "refused", "start it"),
+        CliError::new(Exit::Failure, "unavailable", "refused", "start it").not_sent(),
         None,
     );
     assert!(!refused.render(false).contains("may have succeeded"));

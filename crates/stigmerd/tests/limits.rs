@@ -1,5 +1,5 @@
-//! The serve flags that set request limits: --max-waits, --auth-failures-per-minute and
-//! --join-per-minute, applied through the real server.
+//! The serve flags that set request limits: --max-waits, --max-waits-per-credential,
+//! --auth-failures-per-minute and --join-per-minute, applied through the real server.
 
 mod common;
 
@@ -102,6 +102,87 @@ fn max_waits_bounds_concurrent_waits() {
     assert!(body.contains("thread.created"), "{body}");
 }
 
+/// A long wait made as `name` (`X-Stigmer-As`), which holds its slot until a post wakes it.
+fn spawn_long_wait_as(addr: &str, name: &'static str) -> std::thread::JoinHandle<(u16, String)> {
+    let addr = addr.to_owned();
+    std::thread::spawn(move || {
+        http(
+            &addr,
+            "GET",
+            "/v1/boards/main/events?timeout_s=30",
+            &[("X-Stigmer-As", name)],
+            "",
+        )
+    })
+}
+
+/// Of two waits started at once, the one refused at once (429); returns the other, which holds
+/// a slot. Fails if neither is refused within 10 s.
+fn one_refused(
+    a: std::thread::JoinHandle<(u16, String)>,
+    b: std::thread::JoinHandle<(u16, String)>,
+    who: &str,
+) -> std::thread::JoinHandle<(u16, String)> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (refused, held) = if a.is_finished() {
+            (a, b)
+        } else if b.is_finished() {
+            (b, a)
+        } else {
+            assert!(
+                Instant::now() < deadline,
+                "{who}'s second wait was never refused"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        };
+        let (status, body) = refused.join().expect("refused wait");
+        assert_eq!(status, 429, "only a refused wait ends this early: {body}");
+        return held;
+    }
+}
+
+#[test]
+fn max_waits_per_credential_bounds_one_callers_waits_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start_with(
+        &dir.path().join("data"),
+        &["--max-waits-per-credential", "1"],
+    );
+    // Two waits by alice at once: exactly one is refused at once, the other holds her slot.
+    let alice = one_refused(
+        spawn_long_wait_as(&server.addr, "alice"),
+        spawn_long_wait_as(&server.addr, "alice"),
+        "alice",
+    );
+    // While alice holds hers, bob gets a slot of his own: of two waits by him, again exactly one
+    // is refused, because the other holds his one slot (a refusal by the global cap or by a
+    // shared key would refuse both).
+    let bob = one_refused(
+        spawn_long_wait_as(&server.addr, "bob"),
+        spawn_long_wait_as(&server.addr, "bob"),
+        "bob",
+    );
+    // A post by a third name wakes both held waits, which return the event.
+    let (status, body) = http(
+        &server.addr,
+        "POST",
+        "/v1/boards/main/messages",
+        &[
+            ("X-Stigmer-As", "carol"),
+            ("Content-Type", "application/json"),
+        ],
+        r#"{"channel":"eng","text":"wake"}"#,
+    );
+    assert_eq!(status, 201, "{body}");
+    for wait in [alice, bob] {
+        let (status, body) = wait.join().expect("wait");
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("thread.created"), "{body}");
+    }
+}
+
 #[test]
 fn limit_flags_reject_out_of_range_values() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -109,6 +190,8 @@ fn limit_flags_reject_out_of_range_values() {
     for (flag, value) in [
         ("--max-waits", "0"),
         ("--max-waits", "100001"),
+        ("--max-waits-per-credential", "0"),
+        ("--max-waits-per-credential", "100001"),
         ("--auth-failures-per-minute", "0"),
         ("--auth-failures-per-minute", "10001"),
         ("--join-per-minute", "0"),
@@ -145,23 +228,40 @@ fn help_documents_the_limit_flags_and_their_defaults() {
         .output()
         .expect("run help");
     let help = String::from_utf8_lossy(&out.stdout);
-    for (flag, default) in [
-        ("--max-waits", "[default: 256]"),
-        ("--auth-failures-per-minute", "[default: 10]"),
-        ("--join-per-minute", "[default: 10]"),
-        ("--session-idle-hours", "[default: 8]"),
-        ("--session-max-days", "[default: 7]"),
+    // Each flag's default, and words its paragraph must use: claims share the wait caps.
+    for (flag, default, words) in [
+        ("--max-waits ", "[default: 256]", &["event", "claim"][..]),
+        (
+            "--max-waits-per-credential",
+            "[default: 16]",
+            &["claim"][..],
+        ),
+        ("--auth-failures-per-minute", "[default: 10]", &[][..]),
+        ("--join-per-minute", "[default: 10]", &[][..]),
+        ("--session-idle-hours", "[default: 8]", &[][..]),
+        ("--session-max-days", "[default: 7]", &[][..]),
     ] {
         let line = help
             .lines()
             .position(|l| l.trim_start().starts_with(flag))
             .unwrap_or_else(|| panic!("{flag} missing from help: {help}"));
-        // clap puts the default at the end of the flag's description paragraph.
+        // clap puts the default at the end of the flag's description, which ends at the next
+        // flag's line (or a blank line), so one flag's text never vouches for another's.
         let paragraph: String = help
             .lines()
             .skip(line)
-            .take_while(|l| !l.trim().is_empty())
+            .enumerate()
+            .take_while(|(i, l)| {
+                !l.trim().is_empty() && (*i == 0 || !l.trim_start().starts_with('-'))
+            })
+            .map(|(_, l)| l)
             .collect();
         assert!(paragraph.contains(default), "{flag}: {paragraph}");
+        for word in words {
+            assert!(
+                paragraph.contains(word),
+                "{flag} must mention {word}: {paragraph}"
+            );
+        }
     }
 }

@@ -60,3 +60,5 @@ pub(crate) async fn migrate(pool: &Pool) -> Result<MigrationReport, StoreError> 
 mod tests;
 #[cfg(test)]
 mod tests_v11;
+#[cfg(test)]
+mod tests_v12;

@@ -481,9 +481,10 @@ impl TaskStore for LogFailingStore {
         filter: &TaskFilter,
         lease_ms: i64,
         now_ms: i64,
+        key: Option<&IdempotencyKey>,
     ) -> impl Future<Output = Result<Option<Task>, StoreError>> + Send {
         self.inner
-            .claim_next(board, actor, filter, lease_ms, now_ms)
+            .claim_next(board, actor, filter, lease_ms, now_ms, key)
     }
 
     fn act(

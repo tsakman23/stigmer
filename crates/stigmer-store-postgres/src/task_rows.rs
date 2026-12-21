@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use stigmer_core::task::{BlockReason, Task, TaskId, TaskState, LEASE_GRACE_MS};
-use stigmer_core::{BoardId, ChannelPath, Label, MessageId, Principal};
+use stigmer_core::{BoardId, ChannelPath, IdempotencyKey, Label, MessageId, Principal};
 use stigmer_store::{Entity, StoreError, TaskFilter};
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Row, Transaction};
@@ -71,6 +71,41 @@ pub(crate) async fn any_dead_lease(
     .map_err(db)?
     .try_get(0)
     .map_err(db)
+}
+
+/// The claim of `board` that `holder` took with `key`, if its lease is not dead at `now_ms`
+/// (the opposite of [`any_dead_lease`]): what a keyed claim replays.
+pub(crate) async fn live_claim(
+    tx: &Transaction<'_>,
+    board: &BoardId,
+    holder: &Principal,
+    key: &IdempotencyKey,
+    now_ms: i64,
+) -> Result<Option<Task>, StoreError> {
+    let sql = format!(
+        "{TASK_COLUMNS} WHERE t.board_id = $1 AND t.state = 'claimed' AND t.claimed_by = $2
+            AND t.claim_key = $3 AND t.lease_expires_at_ms >= $4
+          ORDER BY t.created_seq LIMIT 1"
+    );
+    let live_from = now_ms.saturating_sub(LEASE_GRACE_MS);
+    let params: [&(dyn ToSql + Sync); 4] =
+        [&board.as_str(), &holder.as_str(), &key.as_str(), &live_from];
+    Ok(select(tx, &sql, &params).await?.pop())
+}
+
+/// Records `key` as the key of task `id`'s claim, just taken.
+pub(crate) async fn set_claim_key(
+    tx: &Transaction<'_>,
+    id: &TaskId,
+    key: &IdempotencyKey,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE tasks SET claim_key = $1 WHERE id = $2",
+        &[&key.as_str(), &id.as_str()],
+    )
+    .await
+    .map_err(db)?;
+    Ok(())
 }
 
 /// The waiting tasks of `board` that depend on `id`, in creation order.
@@ -267,13 +302,14 @@ pub(crate) async fn insert_deps(tx: &Transaction<'_>, task: &Task) -> Result<(),
 }
 
 /// Writes `new` over `old`. The revision guard can only fail on a damaged database: every
-/// writer holds the board's row lock.
+/// writer holds the board's row lock. A new claim epoch drops the old claim's key.
 pub(crate) async fn update(tx: &Transaction<'_>, old: &Task, new: &Task) -> Result<(), StoreError> {
     let updated = tx
         .execute(
             "UPDATE tasks SET state = $1, block_reason = $2, assignee = $3, claimed_by = $4,
                     claim_epoch = $5, lease_expires_at_ms = $6, expiries = $7, revision = $8,
-                    updated_at_ms = $9
+                    updated_at_ms = $9,
+                    claim_key = CASE WHEN claim_epoch = $5 THEN claim_key END
               WHERE id = $10 AND revision = $11",
             &[
                 &new.state.as_str(),

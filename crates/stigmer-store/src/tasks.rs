@@ -152,6 +152,12 @@ pub trait TaskStore: Store {
     /// Such a look can only be stale in a way a waiter recovers from: anything
     /// that makes a task claimable records an event, which wakes a wait on the head read before
     /// the claim (ADR 0005).
+    ///
+    /// **With `key`** (audit item 9): if the actor holds a claim on the board taken with this
+    /// key whose lease is not dead (not past its end plus the grace), that task is returned as
+    /// stored, with no event, no new epoch and no longer lease, from the look without the lock.
+    /// Otherwise the claim goes on as above and the key is recorded on the task it claims. A
+    /// later claim of the task drops the key. Another actor's key never matches.
     fn claim_next(
         &self,
         board: &BoardId,
@@ -159,6 +165,7 @@ pub trait TaskStore: Store {
         filter: &TaskFilter,
         lease_ms: i64,
         now_ms: i64,
+        key: Option<&IdempotencyKey>,
     ) -> impl Future<Output = Result<Option<Task>, StoreError>> + Send;
 
     /// Applies `change.action` by `actor` to task `id`, in one transaction: an overdue claim on
@@ -167,6 +174,11 @@ pub trait TaskStore: Store {
     /// ended, `dependent_move` for each waiting dependent (`task.ready` or `task.blocked`). A
     /// heartbeat or a replay records nothing and posts no note. The store fills
     /// `TaskAction::Unblock`'s dependency states itself; what the caller passes is ignored.
+    ///
+    /// A refused action (`StoreError::Task`) writes nothing of its own: no note, no audit row.
+    /// If this call expired the task's claim first, that expiry still commits (its event, the
+    /// head, the waiters woken) before the refusal is returned, so a late worker's refused
+    /// heartbeat or complete leaves the task expired. Any other error rolls everything back.
     fn act(
         &self,
         board: &BoardId,

@@ -146,7 +146,7 @@ pub(crate) fn claim_ok<'a, S: TaskStore>(
         let claimed = ok_from(
             caller,
             store
-                .claim_next(board, by, &TaskFilter::default(), LEASE, now)
+                .claim_next(board, by, &TaskFilter::default(), LEASE, now, None)
                 .await,
             format_args!("{scenario}: claim"),
         );

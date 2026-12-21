@@ -167,6 +167,7 @@ async fn prepare(store: &PgStore, round: usize, board: &BoardId) -> Vec<Option<T
                         &TaskFilter::default(),
                         MIN_LEASE_MS,
                         NOW,
+                        None,
                     )
                     .await
                     .unwrap();
@@ -300,7 +301,7 @@ async fn operate(
         7 => {
             let me = agent(&format!("w-{i}"));
             let result = store
-                .claim_next(&board, &me, &TaskFilter::default(), MIN_LEASE_MS, NOW)
+                .claim_next(&board, &me, &TaskFilter::default(), MIN_LEASE_MS, NOW, None)
                 .await;
             if let Err(e) = result {
                 refused_as(&e, &archived, "claim");

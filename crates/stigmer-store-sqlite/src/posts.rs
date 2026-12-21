@@ -277,38 +277,99 @@ fn replay(
     })
 }
 
-/// Recomputes the board's chain from genesis, in seq order, and compares it with the board head.
-pub(crate) fn verify_chain(
+/// Events read per hold of the connection lock while checking a chain.
+pub(crate) const VERIFY_BATCH: u64 = 1000;
+
+/// A chain check between two batches: the board head and the last seq to check, both read
+/// when it started, and the hash and seq of the last event that checked out.
+pub(crate) struct ChainCheck {
+    head_seq: u64,
+    head_hash: String,
+    stop: u64,
+    prev: String,
+    pub(crate) last_seq: u64,
+}
+
+/// Starts a check of the board's chain: reads its head and the first and last stored events in
+/// one read transaction. The check stops at the later of the head and the last event, so it
+/// never reaches events appended after it started, while events stored past the head are still
+/// checked and reported. `Err` holds the report when the check is already over: an event at
+/// seq 0 or below comes before genesis, so seq 1 is bad.
+pub(crate) fn chain_start(
     conn: &mut Connection,
     board: &BoardId,
-) -> Result<ChainReport, StoreError> {
-    // One read transaction, so the head and the events come from the same snapshot.
+) -> Result<Result<ChainCheck, ChainReport>, StoreError> {
     let tx = conn.transaction().map_err(backend)?;
     let (head_seq, head_hash) =
         board_head(&tx, board)?.ok_or_else(|| not_found(Entity::Board, board))?;
-
-    let mut stmt = tx
-        .prepare(
-            "SELECT seq, kind, actor, message_id, thread_id, channel, at_ms, hash
-             FROM events WHERE board_id = ?1 ORDER BY seq",
+    let (first_stored, last_stored): (Option<i64>, Option<i64>) = tx
+        .query_row(
+            "SELECT min(seq), max(seq) FROM events WHERE board_id = ?1",
+            [board.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(backend)?;
-    let mut rows = stmt.query([board.as_str()]).map_err(backend)?;
+    if first_stored.is_some_and(|seq| seq <= 0) {
+        return Ok(Err(BAD_GENESIS));
+    }
+    Ok(Ok(ChainCheck {
+        stop: head_seq.max(
+            last_stored
+                .and_then(|seq| u64::try_from(seq).ok())
+                .unwrap_or(0),
+        ),
+        head_seq,
+        head_hash,
+        prev: GENESIS_HASH.to_owned(),
+        last_seq: 0,
+    }))
+}
 
-    let mut prev = GENESIS_HASH.to_owned();
-    let mut last_seq = 0u64;
+/// The report for a chain with an event at seq 0 or below: seq 1 is the first bad one.
+const BAD_GENESIS: ChainReport = ChainReport {
+    valid: false,
+    checked: 1,
+    first_bad_seq: Some(1),
+};
+
+/// Recomputes the next `batch` events of the chain, in seq order. Returns the report when the
+/// check is over (a bad event, or the end), `None` while events remain.
+pub(crate) fn chain_batch(
+    conn: &Connection,
+    board: &BoardId,
+    check: &mut ChainCheck,
+    batch: u64,
+) -> Result<Option<ChainReport>, StoreError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT seq, kind, actor, message_id, thread_id, channel, at_ms, hash
+             FROM events WHERE board_id = ?1 AND seq > ?2 AND seq <= ?3 ORDER BY seq LIMIT ?4",
+        )
+        .map_err(backend)?;
+    let to_sql = |n: u64| i64::try_from(n).map_err(backend);
+    let mut rows = stmt
+        .query((
+            board.as_str(),
+            to_sql(check.last_seq)?,
+            to_sql(check.stop)?,
+            to_sql(batch)?,
+        ))
+        .map_err(backend)?;
+
+    let mut read = 0u64;
     while let Some(row) = rows.next().map_err(backend)? {
-        let expected_seq = last_seq + 1;
+        read += 1;
+        let expected_seq = check.last_seq + 1;
         let report_bad = || ChainReport {
             valid: false,
             checked: expected_seq,
             first_bad_seq: Some(expected_seq),
         };
         let Some(event) = event_from_row(row)? else {
-            return Ok(report_bad());
+            return Ok(Some(report_bad()));
         };
         let recomputed = event_hash(&HashInput {
-            prev: &prev,
+            prev: &check.prev,
             seq: event.seq,
             kind: event.kind,
             actor: &event.actor,
@@ -318,20 +379,23 @@ pub(crate) fn verify_chain(
             at_ms: event.at_ms,
         });
         if event.seq != expected_seq || event.hash != recomputed {
-            return Ok(report_bad());
+            return Ok(Some(report_bad()));
         }
-        prev = recomputed;
-        last_seq = event.seq;
+        check.prev = recomputed;
+        check.last_seq = event.seq;
+    }
+    if read == batch && check.last_seq < check.stop {
+        return Ok(None);
     }
 
-    let head_matches = head_seq == last_seq && head_hash == prev;
-    Ok(ChainReport {
-        valid: head_matches,
+    let (head_seq, last_seq) = (check.head_seq, check.last_seq);
+    Ok(Some(ChainReport {
+        valid: head_seq == last_seq && check.head_hash == check.prev,
         checked: last_seq,
         // Events past the head, or a head past the last event: the first seq they disagree on.
         // When only the head hash is wrong every event checks out, so there is no bad seq.
         first_bad_seq: (head_seq != last_seq).then(|| head_seq.min(last_seq) + 1),
-    })
+    }))
 }
 
 /// Rebuilds an event from a stored row, re-validating every field.

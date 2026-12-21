@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, OptionalExtension};
 use stigmer_core::task::{BlockReason, Task, TaskId, TaskState, LEASE_GRACE_MS};
-use stigmer_core::{BoardId, ChannelPath, Label, MessageId, Principal};
+use stigmer_core::{BoardId, ChannelPath, IdempotencyKey, Label, MessageId, Principal};
 use stigmer_store::{Entity, StoreError, TaskFilter};
 
 use crate::members::parse_kind;
@@ -178,6 +178,43 @@ pub(crate) fn any_dead_lease(
     .map_err(backend)
 }
 
+/// The claim of `board` that `holder` took with `key`, if its lease is not dead at `now_ms`
+/// (the opposite of [`any_dead_lease`]): what a keyed claim replays.
+pub(crate) fn live_claim(
+    conn: &Connection,
+    board: &BoardId,
+    holder: &Principal,
+    key: &IdempotencyKey,
+    now_ms: i64,
+) -> Result<Option<Task>, StoreError> {
+    let mut params = Vec::new();
+    let extra = format!(
+        " AND t.state = 'claimed' AND t.claimed_by = {} AND t.claim_key = {}
+          AND t.lease_expires_at_ms >= {}",
+        bind(&mut params, holder.as_str()),
+        bind(&mut params, key.as_str()),
+        bind_value(
+            &mut params,
+            Value::Integer(now_ms.saturating_sub(LEASE_GRACE_MS))
+        )
+    );
+    Ok(matching(conn, board, &TaskFilter::default(), &extra, params, 1)?.pop())
+}
+
+/// Records `key` as the key of task `id`'s claim, just taken.
+pub(crate) fn set_claim_key(
+    conn: &Connection,
+    id: &TaskId,
+    key: &IdempotencyKey,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "UPDATE tasks SET claim_key = ?1 WHERE id = ?2",
+        (key.as_str(), id.as_str()),
+    )
+    .map_err(backend)?;
+    Ok(())
+}
+
 /// The waiting tasks of `board` that depend on `id`, in creation order.
 pub(crate) fn waiting_dependents(
     conn: &Connection,
@@ -269,13 +306,14 @@ pub(crate) fn insert_deps(conn: &Connection, task: &Task) -> Result<(), StoreErr
 }
 
 /// Writes `new` over `old`. The revision guard can only fail on a damaged database: every
-/// writer holds the write lock.
+/// writer holds the write lock. A new claim epoch drops the old claim's key.
 pub(crate) fn update(conn: &Connection, old: &Task, new: &Task) -> Result<(), StoreError> {
     let updated = conn
         .execute(
             "UPDATE tasks SET state = ?1, block_reason = ?2, assignee = ?3, claimed_by = ?4,
                     claim_epoch = ?5, lease_expires_at_ms = ?6, expiries = ?7, revision = ?8,
-                    updated_at_ms = ?9
+                    updated_at_ms = ?9,
+                    claim_key = CASE WHEN claim_epoch = ?5 THEN claim_key END
               WHERE id = ?10 AND revision = ?11",
             rusqlite::params![
                 new.state.as_str(),

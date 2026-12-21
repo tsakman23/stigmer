@@ -54,7 +54,7 @@ fn tail_exits_on_a_malformed_url() {
         &["--url", "http://exa mple.invalid"],
         Duration::from_secs(20),
     );
-    assert_eq!(run.code, 1, "{run:?}");
+    assert_eq!(run.code, 2, "a usage error: {run:?}");
     assert!(took < Duration::from_secs(5), "took {took:?}");
     assert!(!run.stderr.contains("retrying"), "{run:?}");
 }

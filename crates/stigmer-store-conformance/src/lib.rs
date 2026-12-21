@@ -10,6 +10,7 @@
 
 mod archive;
 mod boards;
+mod chain_batches;
 mod channels;
 mod cross_instance;
 mod cross_instance_identity;
@@ -36,12 +37,14 @@ mod reads_threads;
 mod support;
 mod tasks_actions;
 mod tasks_board;
+mod tasks_claim_key;
 mod tasks_claim_wait;
 mod tasks_claims;
 mod tasks_create;
 mod tasks_cross;
 mod tasks_edges;
 mod tasks_flow;
+mod tasks_late;
 mod tasks_list;
 mod tasks_support;
 mod wait;
@@ -61,6 +64,8 @@ where
 {
     let factory = || fixture.fresh();
     run_store_suite(factory).await;
+    chain_batches::a_long_chain_verifies_in_batches(fixture).await;
+    chain_batches::chain_edges_verify_at_tiny_batch_sizes(fixture).await;
     identity::run_identity_suite(factory).await;
     cross_instance::run_cross_instance_suite(fixture).await;
     cross_instance::run_cross_instance_identity_suite(fixture).await;
@@ -109,7 +114,19 @@ where
     tasks_board::each_action_records_its_event_and_the_chain_holds(fresh().await).await;
     tasks_board::waits_wake_on_task_events(fresh().await).await;
     tasks_claim_wait::a_waiting_claim_never_misses_a_task(fresh().await).await;
+    tasks_claim_key::a_keyed_claim_replays_while_its_lease_lives(fresh().await).await;
+    tasks_claim_key::a_claim_key_belongs_to_its_actor(fresh().await).await;
+    tasks_claim_key::a_dead_lease_is_not_replayed(fresh().await).await;
+    tasks_claim_key::an_ended_claim_is_not_replayed(fresh().await).await;
+    tasks_claim_key::without_a_key_a_second_claim_takes_another_task(fresh().await).await;
+    tasks_claim_key::a_new_claim_of_the_task_drops_its_key(fresh().await).await;
+    tasks_claim_key::a_replay_wakes_no_waiter(fresh().await).await;
+    tasks_claim_key::two_claims_with_one_key_claim_once(fixture).await;
     tasks_claim_wait::a_lease_is_dead_only_past_its_grace(fresh().await).await;
+    tasks_late::a_refused_late_call_keeps_the_expiry(fresh().await).await;
+    tasks_late::a_refused_late_call_writes_nothing_of_its_own(fresh().await).await;
+    tasks_late::a_refused_late_call_wakes_waiters_only_with_an_expiry(fixture).await;
+    tasks_late::a_late_call_and_a_takeover_record_one_expiry(fixture).await;
 }
 
 /// Runs every `Store` scenario, each against a fresh store from `factory`.

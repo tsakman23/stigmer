@@ -3,7 +3,7 @@
 use stigmer_store_postgres::testing::{database_url, TestSchema};
 use stigmer_store_postgres::{MigrationReport, PgStore, SchemaState};
 
-const LATEST: u32 = 11;
+const LATEST: u32 = 12;
 
 async fn versions(schema: &TestSchema) -> Vec<i32> {
     let client = schema.client().await.unwrap();
@@ -34,7 +34,7 @@ async fn migrate_is_idempotent_and_records_schema_version() {
         }
     );
     assert_eq!(first.applied(), LATEST);
-    assert_eq!(versions(&schema).await, (1..=11).collect::<Vec<i32>>());
+    assert_eq!(versions(&schema).await, (1..=12).collect::<Vec<i32>>());
 
     let again = store.migrate().await.unwrap();
     assert_eq!(
@@ -45,7 +45,7 @@ async fn migrate_is_idempotent_and_records_schema_version() {
         }
     );
     assert_eq!(again.applied(), 0);
-    assert_eq!(versions(&schema).await, (1..=11).collect::<Vec<i32>>());
+    assert_eq!(versions(&schema).await, (1..=12).collect::<Vec<i32>>());
 
     let client = schema.client().await.unwrap();
     let boards: i64 = client
@@ -81,7 +81,7 @@ async fn migrate_is_idempotent_and_records_schema_version() {
     let mut applied = [ra.unwrap().applied(), rb.unwrap().applied()];
     applied.sort_unstable();
     assert_eq!(applied, [0, LATEST]);
-    assert_eq!(versions(&fresh).await, (1..=11).collect::<Vec<i32>>());
+    assert_eq!(versions(&fresh).await, (1..=12).collect::<Vec<i32>>());
 }
 
 #[tokio::test]
@@ -107,13 +107,13 @@ async fn schema_state_reports_behind_and_ahead() {
 
     let client = schema.client().await.unwrap();
     client
-        .batch_execute("INSERT INTO schema_version (version) VALUES (12), (13)")
+        .batch_execute("INSERT INTO schema_version (version) VALUES (13), (14)")
         .await
         .unwrap();
     assert_eq!(
         store.schema_state().await.unwrap(),
         SchemaState::Ahead {
-            have: 13,
+            have: 14,
             need: LATEST
         }
     );
@@ -122,7 +122,7 @@ async fn schema_state_reports_behind_and_ahead() {
     assert_eq!(
         store.schema_state().await.unwrap(),
         SchemaState::Ahead {
-            have: 13,
+            have: 14,
             need: LATEST
         },
         "a refused migrate changes nothing"

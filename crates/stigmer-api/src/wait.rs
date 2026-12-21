@@ -1,11 +1,14 @@
 //! The events read: a plain feed read, or a long poll that waits for a matching event.
 
+use std::collections::HashMap;
 use std::future::{pending, Future};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use stigmer_core::{BoardId, Cursor, EventFilter, EventsResponse};
+use stigmer_core::{BoardId, Cursor, EventFilter, EventsResponse, Principal, TokenId};
 use stigmer_store::{Store, StoreError};
 
+use crate::authz::Authenticated;
 use crate::error::ApiError;
 use tokio::sync::{watch, Semaphore, SemaphorePermit};
 use tokio::time::Instant;
@@ -107,20 +110,105 @@ where
     }
 }
 
+/// Who an open wait is counted against: the credential (a bearer token, or the token a browser
+/// session was started from), or in local mode, which has no credentials and where every caller
+/// shares the loopback trust domain, the name the caller claims (`X-Stigmer-As`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum WaitKey {
+    Credential(TokenId),
+    Principal(Principal),
+}
+
+impl WaitKey {
+    fn of(who: &Authenticated) -> Self {
+        match &who.credential {
+            Some(id) => Self::Credential(id.clone()),
+            None => Self::Principal(who.principal.clone()),
+        }
+    }
+}
+
+/// The open-wait slots: `Limits::max_waits` in all, and at most
+/// `Limits::max_waits_per_credential` of them per `WaitKey`, so one credential cannot take
+/// every slot from the others.
+#[derive(Debug)]
+pub(crate) struct WaitSlots {
+    total: Semaphore,
+    per_credential: usize,
+    /// Slots held per key; a key is removed when it holds none, so the map stays as small as
+    /// the waits in flight.
+    held: Mutex<HashMap<WaitKey, usize>>,
+}
+
+impl WaitSlots {
+    /// A `per_credential` of 0 counts as 1: a cap that refused every wait would be a broken
+    /// server, not a limit.
+    pub(crate) fn new(max_waits: usize, per_credential: usize) -> Self {
+        Self {
+            total: Semaphore::new(max_waits),
+            per_credential: per_credential.max(1),
+            held: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Nothing panics while the lock is held, so a poisoned map is still consistent.
+    fn held(&self) -> MutexGuard<'_, HashMap<WaitKey, usize>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One open-wait slot: a global permit and one count against its key, both given back when it
+/// is dropped (the response sent, the request cancelled, or a panic unwinding).
+#[derive(Debug)]
+pub(crate) struct WaitSlot<'a> {
+    slots: &'a WaitSlots,
+    key: WaitKey,
+    _permit: SemaphorePermit<'a>,
+}
+
+impl Drop for WaitSlot<'_> {
+    fn drop(&mut self) {
+        let mut held = self.slots.held();
+        let count = held.get_mut(&self.key);
+        debug_assert!(count.is_some(), "a held slot's key is counted");
+        if let Some(count) = count {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                held.remove(&self.key);
+            }
+        }
+    }
+}
+
 /// The open-wait slot of a request that may wait (`timeout > 0`), held until its response is
 /// sent or the request is dropped; none for a request that does not wait. 429 when every slot
-/// is taken. The events read and the task claim share the one cap (`Limits::max_waits`).
-pub(crate) fn acquire_wait_slot(
-    waits: &Semaphore,
+/// is taken, or when `who`'s credential already holds its share. The events read and the task
+/// claim share both caps. A refused request holds nothing.
+pub(crate) fn acquire_wait_slot<'a>(
+    slots: &'a WaitSlots,
+    who: &Authenticated,
     timeout: Duration,
-) -> Result<Option<SemaphorePermit<'_>>, ApiError> {
+) -> Result<Option<WaitSlot<'a>>, ApiError> {
     if timeout.is_zero() {
         return Ok(None);
     }
-    waits
+    let permit = slots
+        .total
         .try_acquire()
-        .map(Some)
-        .map_err(|_| ApiError::rate_limited(1))
+        .map_err(|_| ApiError::rate_limited(1))?;
+    let key = WaitKey::of(who);
+    let mut held = slots.held();
+    let count = held.get(&key).copied().unwrap_or(0);
+    if count >= slots.per_credential {
+        return Err(ApiError::too_many_waits());
+    }
+    held.insert(key.clone(), count + 1);
+    drop(held);
+    Ok(Some(WaitSlot {
+        slots,
+        key,
+        _permit: permit,
+    }))
 }
 
 /// Resolves when the shutdown value changes; never resolves if the sender is gone.
@@ -130,5 +218,7 @@ pub(crate) async fn shutdown_changed(shutdown: &mut watch::Receiver<bool>) {
     }
 }
 
+#[cfg(test)]
+mod slot_tests;
 #[cfg(test)]
 mod tests;
