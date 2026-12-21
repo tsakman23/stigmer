@@ -10,14 +10,60 @@ use crate::commands::{mark_untrusted, principal, print_out};
 use crate::exit::{CliError, Exit};
 use crate::logins::{Logins, Scope};
 use crate::tls::check_credential_transport;
+use ureq::http::Uri;
 
 /// The placeholder author a write is validated with when a token names the real one.
 const TOKEN_AUTHOR: &str = "token-holder";
 
 const AS_HINT: &str = "export STIGMER_AS=<name> or pass --as <name>";
 
+const URL_HINT: &str = "pass a URL such as https://board.example.com to --url (or STIGMER_URL)";
+
+/// The server URL as the CLI keeps it: lower-case scheme and host, the port unless it is the
+/// scheme's default, and the path without trailing slashes. A user name and password, a query
+/// and a fragment are dropped, like the TypeScript SDK drops them, so they are never sent, saved
+/// or shown; tests/data/server-url-vectors.json pins the URLs both give the same base for.
+/// Known gaps against the SDK's WHATWG parsing: the CLI refuses a percent-encoded host (`%61`)
+/// and keeps as given dot segments in the path (`/a/./b`, `%2e%2e`), IDN hosts, IPv4 shorthand
+/// (`127.1`) and path characters WHATWG would percent-encode.
+/// Errors never quote `raw`: it may hold a password.
+pub(crate) fn server_url(raw: &str) -> Result<String, CliError> {
+    let invalid = || CliError::usage("--url is not a valid absolute URL", URL_HINT);
+    let uri: Uri = raw.parse().map_err(|_| invalid())?;
+    let scheme = uri.scheme_str().map(str::to_ascii_lowercase);
+    let (Some(scheme @ ("http" | "https")), Some(authority)) = (scheme.as_deref(), uri.authority())
+    else {
+        return Err(CliError::usage(
+            "--url must be an http or https URL",
+            URL_HINT,
+        ));
+    };
+    // The host and port follow the last '@'; anything before it is the user info.
+    let host_port = authority.as_str().rsplit('@').next().unwrap_or_default();
+    let host = authority.host().to_ascii_lowercase();
+    let port = host_port.get(host.len()..).ok_or_else(invalid)?;
+    let port = match port.strip_prefix(':') {
+        None if port.is_empty() => None,
+        None => return Err(invalid()),
+        Some("") => None,
+        Some(digits) => Some(digits.parse::<u16>().map_err(|_| invalid())?),
+    };
+    if host.is_empty() {
+        return Err(invalid());
+    }
+    let port = match (scheme, port) {
+        ("http", Some(80)) | ("https", Some(443)) | (_, None) => String::new(),
+        (_, Some(port)) => format!(":{port}"),
+    };
+    Ok(format!(
+        "{scheme}://{host}{port}{}",
+        uri.path().trim_end_matches('/')
+    ))
+}
+
 /// Global options every command sees.
 pub(crate) struct Ctx {
+    /// The server URL as `server_url` keeps it.
     pub(crate) url: String,
     pub(crate) who: Option<String>,
     pub(crate) json: bool,
@@ -114,6 +160,58 @@ impl Ctx {
             print_out(&format!("{json}\n"))
         } else {
             print_out(text)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_url_keeps_what_the_sdk_keeps() {
+        let raw = include_str!("../tests/data/server-url-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let vectors = file["vectors"].as_array().unwrap();
+        assert!(vectors.len() > 15);
+        for vector in vectors {
+            let input = vector["input"].as_str().unwrap();
+            let kept = server_url(input).ok();
+            assert_eq!(kept.as_deref(), vector["base"].as_str(), "{input}");
+        }
+    }
+
+    #[test]
+    fn known_gaps_against_the_sdk_are_pinned() {
+        // The SDK (WHATWG) would give https://a.test, https://h.test/a/b and https://h.test/b.
+        assert_eq!(
+            server_url("https://%61.test").unwrap_err().exit,
+            Exit::Usage
+        );
+        for (raw, kept) in [
+            ("https://h.test/a/./b", "https://h.test/a/./b"),
+            ("https://h.test/a/%2e%2e/b", "https://h.test/a/%2e%2e/b"),
+        ] {
+            assert_eq!(server_url(raw).as_deref(), Ok(kept), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_bad_server_url_is_a_usage_error_that_never_quotes_it() {
+        for raw in [
+            "not a url",
+            "http://u:hunter2@exa mple.invalid",
+            "ftp://u:hunter2@h",
+            "u:hunter2@h",
+            "//u:hunter2@h",
+            "/v1",
+            "http://u:hunter2@/x",
+            "http://u:hunter2@h:99999",
+            "http://u:hunter2@h:port",
+        ] {
+            let err = server_url(raw).unwrap_err();
+            assert_eq!(err.exit, Exit::Usage, "{raw}");
+            assert!(!format!("{err:?}").contains("hunter2"), "{raw}");
         }
     }
 }

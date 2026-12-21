@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use stigmer_core::BoardId;
 
+use crate::ctx::server_url;
 use crate::exit::{CliError, Exit};
 
 /// The only file format this version reads and writes.
@@ -37,9 +38,25 @@ impl fmt::Display for Scope {
     }
 }
 
-/// The server URL as logins are keyed: without trailing slashes.
-pub(crate) fn normalize_url(url: &str) -> &str {
-    url.trim_end_matches('/')
+/// True when a saved key holds a user name or password (saved before the CLI dropped them).
+fn has_userinfo(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(_, rest)| {
+        rest.split(['/', '?', '#'])
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    })
+}
+
+/// The server URL a saved key stands for (as `server_url` keeps it), or `None` for a key that
+/// no longer parses or holds a user name or password: those are never used again, and `save`
+/// drops them.
+fn key_of(saved: &str) -> Option<String> {
+    server_url(saved).ok().filter(|_| !has_userinfo(saved))
+}
+
+/// A saved key as Debug shows it: without a user name or password.
+fn shown_key(saved: &str) -> String {
+    server_url(saved).unwrap_or_else(|_| "<invalid url>".into())
 }
 
 /// One saved credential. Debug output redacts the token.
@@ -56,7 +73,7 @@ struct Login {
 impl fmt::Debug for Login {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Login")
-            .field("url", &self.url)
+            .field("url", &shown_key(&self.url))
             .field("scope", &self.scope)
             .field("principal", &self.principal)
             .field("token", &"<redacted>")
@@ -141,16 +158,18 @@ impl Logins {
         })
     }
 
-    /// The token saved for `url` and `scope`, if any.
+    /// The token saved for `url` (a `server_url` result) and `scope`, if any.
     pub(crate) fn token(&self, url: &str, scope: &Scope) -> Option<&str> {
-        let (url, scope) = (normalize_url(url), scope.to_string());
+        let (url, scope) = (url.trim_end_matches('/'), scope.to_string());
         self.logins
             .iter()
-            .find(|login| normalize_url(&login.url) == url && login.scope == scope)
+            .find(|login| key_of(&login.url).as_deref() == Some(url) && login.scope == scope)
             .map(|login| login.token.as_str())
     }
 
-    /// Saves `token` for `url` and `scope`, replacing any login with the same key.
+    /// Saves `token` for `url` (a `server_url` result) and `scope`, replacing any login with the
+    /// same key, and drops every login saved for this server under a key with a user name or
+    /// password, so no password stays in the file.
     pub(crate) fn save(
         &mut self,
         url: &str,
@@ -164,9 +183,13 @@ impl Logins {
         let _lock = lock_for_update(&self.path).map_err(|e| io_failure(&self.path, "lock", &e))?;
         // Re-read under the lock; a file that went bad meanwhile is still never overwritten.
         self.logins = Logins::load(&self.path)?.logins;
-        let (url, scope) = (normalize_url(url).to_owned(), scope.to_string());
-        self.logins
-            .retain(|login| !(normalize_url(&login.url) == url && login.scope == scope));
+        let (url, scope) = (url.trim_end_matches('/').to_owned(), scope.to_string());
+        self.logins.retain(|login| {
+            let same_key = key_of(&login.url).as_ref() == Some(&url) && login.scope == scope;
+            let stale =
+                has_userinfo(&login.url) && server_url(&login.url).ok() == Some(url.clone());
+            !(same_key || stale)
+        });
         self.logins.push(Login {
             url,
             scope,
@@ -374,6 +397,48 @@ mod tests {
             let mode = std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn a_save_drops_old_logins_whose_key_holds_a_password() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("stigmer").join("logins.json");
+        let old = |url: &str, scope: &str| {
+            format!(
+                r#"{{"url":"{url}","scope":"{scope}","principal":"p","token":"stg1_old","saved_at_ms":1}}"#
+            )
+        };
+        let file = format!(
+            r#"{{"version":1,"logins":[{},{},{},{}]}}"#,
+            old("https://u:hunter2@h.test/", "board:main"),
+            old("https://u:hunter2@h.test", "instance"),
+            old("https://u:hunter2@other.test", "board:main"),
+            old("HTTPS://H.test:443", "board:lab"),
+        );
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, file).unwrap();
+        let mut logins = Logins::load(&path).unwrap();
+        // A key with a password is never used; an upper-case or default-port key still is.
+        assert_eq!(logins.token("https://h.test", &main_scope()), None);
+        let lab = Scope::Board(BoardId::new("lab").unwrap());
+        assert_eq!(logins.token("https://h.test", &lab), Some("stg1_old"));
+        logins
+            .save("https://h.test", &main_scope(), "p", "stg1_new", 2)
+            .unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            saved.matches("hunter2").count(),
+            1,
+            "only other.test's entry is left"
+        );
+        let back = Logins::load(&path).unwrap();
+        assert_eq!(
+            back.token("https://h.test", &main_scope()),
+            Some("stg1_new")
+        );
+        assert_eq!(back.token("https://h.test", &lab), Some("stg1_old"));
+        assert_eq!(back.logins.len(), 3, "{:?}", back.logins);
+        assert!(!format!("{back:?}").contains("hunter2"));
     }
 
     #[test]
